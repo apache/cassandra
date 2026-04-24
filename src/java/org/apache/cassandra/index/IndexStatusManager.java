@@ -18,14 +18,22 @@
 
 package org.apache.cassandra.index;
 
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -36,6 +44,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.concurrent.ExecutorPlus;
+import org.apache.cassandra.concurrent.ScheduledExecutors;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.Keyspace;
@@ -47,13 +56,20 @@ import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.Endpoints;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.Replica;
+import org.apache.cassandra.schema.KeyspaceMetadata;
+import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.SystemDistributedKeyspace;
+import org.apache.cassandra.schema.SystemDistributedKeyspace.NodeIndexStatuses;
 import org.apache.cassandra.serializers.MarshalException;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.tcm.ClusterMetadata;
+import org.apache.cassandra.tcm.membership.NodeId;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.ExecutorUtils;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JsonUtils;
+import org.apache.cassandra.utils.concurrent.Future;
+import org.apache.cassandra.utils.concurrent.UncheckedInterruptedException;
 
 import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFactory;
 
@@ -61,9 +77,15 @@ import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFac
  * Handles the status of an index across the ring, updating the status per index and endpoint
  * in a per-endpoint map.
  * <p>
- * Peer status changes are recieved via the {@link StorageService} {@link org.apache.cassandra.gms.IEndpointStateChangeSubscriber}.
+ * In a cluster whose minimum version is 6.0 or later, each node writes its own index statuses to one partition of
+ * the {@code system_distributed.index_build_status} table, and every node polls that table. A poll reads the static
+ * version of each partition and re-reads only the partitions whose version changed. Lookups read an in-memory
+ * snapshot and never do I/O.
  * <p>
- * Local status changes are propagated to the {@link Gossiper} using an async executor.
+ * In a mixed-version cluster, status is exchanged through the {@link Gossiper} instead, and peer status changes are
+ * received via the {@link StorageService} {@link org.apache.cassandra.gms.IEndpointStateChangeSubscriber}.
+ * <p>
+ * All table I/O and gossip updates run on a single sequential executor, never on the caller's thread.
  */
 public class IndexStatusManager
 {
@@ -71,14 +93,33 @@ public class IndexStatusManager
 
     public static final IndexStatusManager instance = new IndexStatusManager();
 
-    // executes index status propagation task asynchronously to avoid potential deadlock on SIM
+    private static final int MAX_GOSSIP_VALUE_SIZE = 65535;
+
+    private static final long INITIAL_LOAD_TIMEOUT_SECONDS = 60;
+
+    private volatile ScheduledFuture<?> pollFuture;
+
+    private final AtomicBoolean pollCycleQueued = new AtomicBoolean();
+
+    // runs all index status I/O asynchronously, to avoid deadlock on SIM and to keep it off the callers' locks
     private final ExecutorPlus statusPropagationExecutor = executorFactory().withJmxInternal()
                                                                             .sequential("StatusPropagationExecutor");
 
     /**
-     * A map of per-endpoint index statuses: the key of inner map is the identifier "keyspace.index"
+     * A map of per-node index statuses: the key of inner map is the identifier "keyspace.index". Peer maps are
+     * immutable and replaced whole, so lookups need no lock.
      */
-    public final Map<InetAddressAndPort, Map<String, Index.Status>> peerIndexStatus = new HashMap<>();
+    public final Map<NodeId, Map<String, Index.Status>> peerIndexStatus = new ConcurrentHashMap<>();
+
+    // The fields below are only accessed on statusPropagationExecutor.
+    private final Map<NodeId, UUID> peerVersions = new HashMap<>();
+    private final Map<String, Index.Status> pendingWrites = new HashMap<>();
+    private boolean initialized = false;
+    private boolean republishNeeded = true;
+    private boolean tablesMode = false;
+
+    // Local statuses set before this node had a NodeId. Guarded by this.
+    private final Map<String, Index.Status> unregisteredLocalStatuses = new HashMap<>();
 
     private IndexStatusManager() {}
 
@@ -164,9 +205,16 @@ public class IndexStatusManager
             if (endpoint.equals(FBUtilities.getBroadcastAddressAndPort()))
                 return;
 
-            Map<String, Index.Status> indexStatusMap = statusMapFromString(versionedValue);
+            NodeId nodeId = ClusterMetadata.current().directory.peerId(endpoint);
 
-            Map<String, Index.Status> oldStatus = peerIndexStatus.put(endpoint, indexStatusMap);
+            if (nodeId == null)
+            {
+                logger.warn("Ignoring index status from unknown endpoint {}",  endpoint);
+                return;
+            }
+
+            Map<String, Index.Status> indexStatusMap = Collections.unmodifiableMap(statusMapFromString(versionedValue));
+            Map<String, Index.Status> oldStatus = peerIndexStatus.put(nodeId, indexStatusMap);
             Map<String, Index.Status> updated = updatedIndexStatuses(oldStatus, indexStatusMap);
             Set<String> removed = removedIndexStatuses(oldStatus, indexStatusMap);
             if (!updated.isEmpty() || !removed.isEmpty())
@@ -227,30 +275,46 @@ public class IndexStatusManager
     {
         try
         {
-            Map<String, Index.Status> statusMap = peerIndexStatus.computeIfAbsent(FBUtilities.getBroadcastAddressAndPort(),
-                                                                               k -> new HashMap<>());
             String keyspaceIndex = identifier(keyspace, index);
+            ClusterMetadata metadata = ClusterMetadata.currentNullable();
+            NodeId localNodeId = metadata == null ? NodeId.UNREGISTERED : metadata.myNodeId();
+            if (localNodeId == NodeId.UNREGISTERED)
+            {
+                // Keep the status until this node has an id. The republish after registration writes it.
+                if (status == Index.Status.DROPPED)
+                    unregisteredLocalStatuses.remove(keyspaceIndex);
+                else
+                    unregisteredLocalStatuses.put(keyspaceIndex, status);
+                return;
+            }
 
-            if (status == Index.Status.DROPPED)
-                statusMap.remove(keyspaceIndex);
-            else
-                statusMap.put(keyspaceIndex, status);
+            Map<String, Index.Status> statusMap = peerIndexStatus.computeIfAbsent(localNodeId, k -> new ConcurrentHashMap<>());
+            Index.Status previous = status == Index.Status.DROPPED ? statusMap.remove(keyspaceIndex)
+                                                                   : statusMap.put(keyspaceIndex, status);
+            CassandraVersion minVersion = metadata.directory.clusterMinVersion.cassandraVersion;
 
-            // Don't try and propagate if the gossiper isn't enabled. This is primarily for tests where the
-            // Gossiper has not been started. If we attempt to propagate when not started an exception is
-            // logged and this causes a number of dtests to fail.
+            if (shouldWriteToIndexTables(minVersion))
+            {
+                // Drops are always written, since a row may exist from before this node restarted.
+                if (status == Index.Status.DROPPED || previous != status)
+                    statusPropagationExecutor.submit(() -> writeLocalStatus(keyspace, index, status));
+                return;
+            }
+
+            // Only propagate via gossip when the gossiper is enabled and the cluster is not fully on 6.0+.
+            // Once all nodes are on 6.0+, index status is propagated via table polling instead.
             if (Gossiper.instance.isEnabled())
                 publishLocalIndexStatus(statusMap);
         }
         catch (Exception e)
         {
-            logger.warn("Unable to propagate index status: {}", e.getMessage());
+            logger.warn("Unable to propagate index status", e);
         }
     }
 
     public synchronized void republishLocalIndexStatus()
     {
-        Map<String, Index.Status> statusMap = peerIndexStatus.get(FBUtilities.getBroadcastAddressAndPort());
+        Map<String, Index.Status> statusMap = peerIndexStatus.get(ClusterMetadata.current().myNodeId());
         if (statusMap != null)
             publishLocalIndexStatus(statusMap);
     }
@@ -263,6 +327,18 @@ public class IndexStatusManager
         CassandraVersion minVersion = ClusterMetadata.current().directory.clusterMinVersion.cassandraVersion;
         String newSerializedStatusMap = shouldWriteLegacyStatusFormat(minVersion) ? JsonUtils.writeAsJsonString(statusMap)
                                                                                   : toSerializedFormat(statusMap);
+
+        byte[] utf8Bytes = newSerializedStatusMap.getBytes(StandardCharsets.UTF_8);
+        if (utf8Bytes.length > MAX_GOSSIP_VALUE_SIZE)
+        {
+            logger.error("Index status gossip payload size ({} bytes) exceeds limit ({} bytes), please consider removing unwanted indexes.",
+                         utf8Bytes.length, MAX_GOSSIP_VALUE_SIZE);
+            return;
+        }
+
+        if (utf8Bytes.length > MAX_GOSSIP_VALUE_SIZE * 0.8)
+            logger.warn("Index status gossip payload size ({} bytes) approaching the limit ({} bytes), please consider removing unwanted indexes.",
+                        utf8Bytes.length, MAX_GOSSIP_VALUE_SIZE);
 
         statusPropagationExecutor.submit(() -> {
             // schedule gossiper update asynchronously to avoid potential deadlock when another thread is holding
@@ -278,6 +354,17 @@ public class IndexStatusManager
             return false;
 
         return minVersion == null || (minVersion.major == 5 && minVersion.minor == 0 && minVersion.patch < 3);
+    }
+
+    private static boolean shouldWriteToIndexTables(CassandraVersion minVersion)
+    {
+        return minVersion != null && (minVersion.major >= 6);
+    }
+
+    @VisibleForTesting
+    static boolean shouldWriteToIndexTablesForTesting(CassandraVersion minVersion)
+    {
+        return shouldWriteToIndexTables(minVersion);
     }
 
     /**
@@ -314,10 +401,15 @@ public class IndexStatusManager
     }
 
     @VisibleForTesting
-    public synchronized Index.Status getIndexStatus(InetAddressAndPort peer, String keyspace, String index)
+    public Index.Status getIndexStatus(InetAddressAndPort peer, String keyspace, String index)
     {
-        return peerIndexStatus.getOrDefault(peer, Collections.emptyMap())
-                              .getOrDefault(identifier(keyspace, index), Index.Status.UNKNOWN);
+        NodeId nodeId = ClusterMetadata.current().directory.peerId(peer);
+        if (nodeId == null)
+            return Index.Status.UNKNOWN;
+        Map<String, Index.Status> statuses = peerIndexStatus.get(nodeId);
+        if (statuses == null)
+            return Index.Status.UNKNOWN;
+        return statuses.getOrDefault(identifier(keyspace, index), Index.Status.UNKNOWN);
     }
 
     /**
@@ -353,8 +445,244 @@ public class IndexStatusManager
         return keyspace + '.' + index;
     }
 
+
+    /**
+     * Loads peer index statuses from the table, republishes this node's statuses, and starts polling. Called once
+     * this node is registered. Waits a bounded time for the first load, then lets it finish in the background.
+     */
+    public void start()
+    {
+        Future<?> initialLoad = statusPropagationExecutor.submit(this::runPollCycle);
+
+        int intervalSeconds = DatabaseDescriptor.getIndexStatusPollInterval();
+        if (intervalSeconds > 0)
+            pollFuture = ScheduledExecutors.scheduledTasks.scheduleWithFixedDelay(this::schedulePollCycle,
+                                                                                  intervalSeconds,
+                                                                                  intervalSeconds,
+                                                                                  TimeUnit.SECONDS);
+        try
+        {
+            initialLoad.get(INITIAL_LOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        }
+        catch (TimeoutException e)
+        {
+            logger.warn("Loading index statuses did not finish within {}s, continuing in the background", INITIAL_LOAD_TIMEOUT_SECONDS);
+        }
+        catch (InterruptedException e)
+        {
+            Thread.currentThread().interrupt();
+        }
+        catch (ExecutionException e)
+        {
+            logger.warn("Unable to load index statuses", e.getCause());
+        }
+    }
+
+    @VisibleForTesting
+    public void pollForTesting()
+    {
+        try
+        {
+            statusPropagationExecutor.submit(this::runPollCycle).get(INITIAL_LOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        }
+        catch (Exception e)
+        {
+            throw new RuntimeException(e);
+        }
+    }
+
     public void shutdownAndWait(long interval, TimeUnit unit) throws InterruptedException, TimeoutException
     {
+        ScheduledFuture<?> future = pollFuture;
+        if (future != null)
+            future.cancel(false);
+
         ExecutorUtils.shutdownAndWait(interval, unit, statusPropagationExecutor);
+    }
+
+    private void schedulePollCycle()
+    {
+        // A slow poll should not let cycles queue up behind it.
+        if (pollCycleQueued.compareAndSet(false, true))
+            statusPropagationExecutor.submit(() -> {
+                pollCycleQueued.set(false);
+                runPollCycle();
+            });
+    }
+
+    private void runPollCycle()
+    {
+        ClusterMetadata metadata = ClusterMetadata.currentNullable();
+        if (metadata == null)
+            return;
+
+        if (!shouldWriteToIndexTables(metadata.directory.clusterMinVersion.cassandraVersion))
+        {
+            tablesMode = false;
+            return;
+        }
+
+        // Rows are only written on status changes, so switching to the table needs a full republish.
+        if (!tablesMode)
+        {
+            tablesMode = true;
+            republishNeeded = true;
+        }
+
+        NodeId localNodeId = metadata.myNodeId();
+        if (localNodeId != NodeId.UNREGISTERED)
+        {
+            if (republishNeeded)
+                republish(localNodeId);
+            retryPendingWrites();
+        }
+
+        poll(localNodeId);
+    }
+
+    private void writeLocalStatus(String keyspace, String index, Index.Status status)
+    {
+        String keyspaceIndex = identifier(keyspace, index);
+        NodeId localNodeId = ClusterMetadata.current().myNodeId();
+        try
+        {
+            if (status == Index.Status.DROPPED)
+                SystemDistributedKeyspace.setIndexRemoved(localNodeId, keyspace, index);
+            else
+                SystemDistributedKeyspace.updateIndexStatus(localNodeId, keyspace, index, status);
+            pendingWrites.remove(keyspaceIndex);
+        }
+        catch (UncheckedInterruptedException e)
+        {
+            pendingWrites.put(keyspaceIndex, status);
+            Thread.currentThread().interrupt();
+        }
+        catch (Exception e)
+        {
+            logger.warn("Unable to write status {} for index {}, will retry: {}", status, keyspaceIndex, e.getMessage());
+            pendingWrites.put(keyspaceIndex, status);
+        }
+    }
+
+    private void retryPendingWrites()
+    {
+        for (Map.Entry<String, Index.Status> pending : new ArrayList<>(pendingWrites.entrySet()))
+        {
+            String keyspaceIndex = pending.getKey();
+            int separator = keyspaceIndex.indexOf('.');
+            writeLocalStatus(keyspaceIndex.substring(0, separator), keyspaceIndex.substring(separator + 1), pending.getValue());
+        }
+    }
+
+    private void republish(NodeId localNodeId)
+    {
+        Map<String, Index.Status> localStatuses;
+        synchronized (this)
+        {
+            Map<String, Index.Status> statusMap = peerIndexStatus.computeIfAbsent(localNodeId, k -> new ConcurrentHashMap<>());
+            statusMap.putAll(unregisteredLocalStatuses);
+            unregisteredLocalStatuses.clear();
+            localStatuses = new HashMap<>(statusMap);
+        }
+
+        try
+        {
+            NodeIndexStatuses stored = SystemDistributedKeyspace.readNodeIndexStatuses(localNodeId);
+
+            // Remove rows for indexes dropped while this node was down. Rows for indexes that still exist but have
+            // not reported a status yet are left for their own status change to overwrite.
+            for (String keyspaceIndex : stored.statuses.keySet())
+            {
+                int separator = keyspaceIndex.indexOf('.');
+                String keyspace = keyspaceIndex.substring(0, separator);
+                String index = keyspaceIndex.substring(separator + 1);
+                if (!localStatuses.containsKey(keyspaceIndex) && !indexExists(keyspace, index))
+                    SystemDistributedKeyspace.setIndexRemoved(localNodeId, keyspace, index);
+            }
+
+            for (Map.Entry<String, Index.Status> local : localStatuses.entrySet())
+            {
+                if (stored.statuses.get(local.getKey()) == local.getValue())
+                    continue;
+                int separator = local.getKey().indexOf('.');
+                SystemDistributedKeyspace.updateIndexStatus(localNodeId, local.getKey().substring(0, separator),
+                                                            local.getKey().substring(separator + 1), local.getValue());
+            }
+
+            // The republish wrote the latest local state, which supersedes any failed write.
+            pendingWrites.clear();
+            republishNeeded = false;
+        }
+        catch (UncheckedInterruptedException e)
+        {
+            Thread.currentThread().interrupt();
+        }
+        catch (Exception e)
+        {
+            logger.warn("Unable to republish local index statuses, will retry: {}", e.getMessage());
+        }
+    }
+
+    private static boolean indexExists(String keyspace, String index)
+    {
+        KeyspaceMetadata keyspaceMetadata = Schema.instance.getKeyspaceMetadata(keyspace);
+        return keyspaceMetadata != null && keyspaceMetadata.hasIndex(index);
+    }
+
+    private void poll(NodeId localNodeId)
+    {
+        try
+        {
+            if (!initialized)
+            {
+                Map<NodeId, NodeIndexStatuses> all = SystemDistributedKeyspace.readAllIndexStatuses();
+                all.forEach((nodeId, statuses) -> {
+                    if (!nodeId.equals(localNodeId))
+                        applyPeerStatuses(nodeId, statuses);
+                });
+                removePeersMissingFrom(all.keySet());
+                initialized = true;
+                logger.info("Loaded index statuses from system table for {} nodes", all.size());
+                return;
+            }
+
+            Map<NodeId, UUID> versions = SystemDistributedKeyspace.readIndexStatusVersions();
+            for (Map.Entry<NodeId, UUID> version : versions.entrySet())
+            {
+                NodeId nodeId = version.getKey();
+                if (nodeId.equals(localNodeId))
+                    continue;
+                if (peerVersions.containsKey(nodeId) && Objects.equals(peerVersions.get(nodeId), version.getValue()))
+                    continue;
+                applyPeerStatuses(nodeId, SystemDistributedKeyspace.readNodeIndexStatuses(nodeId));
+            }
+            removePeersMissingFrom(versions.keySet());
+        }
+        catch (UncheckedInterruptedException e)
+        {
+            Thread.currentThread().interrupt();
+        }
+        catch (Exception e)
+        {
+            logger.warn("Unable to poll index statuses: {}", e.getMessage());
+        }
+    }
+
+    private void applyPeerStatuses(NodeId nodeId, NodeIndexStatuses statuses)
+    {
+        peerVersions.put(nodeId, statuses.version);
+        peerIndexStatus.put(nodeId, statuses.statuses);
+    }
+
+    private void removePeersMissingFrom(Set<NodeId> present)
+    {
+        for (NodeId nodeId : new ArrayList<>(peerVersions.keySet()))
+        {
+            if (!present.contains(nodeId))
+            {
+                peerVersions.remove(nodeId);
+                peerIndexStatus.remove(nodeId);
+            }
+        }
     }
 }
