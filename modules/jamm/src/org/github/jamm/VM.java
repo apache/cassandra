@@ -1,3 +1,6 @@
+/*
+ * From jamm (https://github.com/jbellis/jamm), modified for Apache Cassandra.
+ */
 package org.github.jamm;
 
 import java.lang.management.ManagementFactory;
@@ -99,7 +102,22 @@ public final class VM
     public static boolean useEmptySlotsInSuper() {
 
         String useEmptySlotsInSuper = getVMOption("UseEmptySlotsInSupers");
-        return useEmptySlotsInSuper == null ? false : Boolean.parseBoolean(useEmptySlotsInSuper);
+        if (useEmptySlotsInSuper != null)
+            return Boolean.parseBoolean(useEmptySlotsInSuper);
+
+        // The UseEmptySlotsInSupers option was introduced in Java 15 (enabled by default) to allow
+        // disabling the optimized field layout, and was removed in Java 24 where that layout is always
+        // used. When the option cannot be read on a JVM that has the optimization (Java 15+) it is
+        // therefore enabled; only treat its absence as disabled on pre-15 JVMs that never had it.
+        return majorJavaVersion() >= 15;
+    }
+
+    /**
+     * Returns the feature-release number of the running JVM (e.g. {@code 11}, {@code 25}).
+     */
+    private static int majorJavaVersion() {
+
+        return Runtime.version().feature();
     }
 
     /**
