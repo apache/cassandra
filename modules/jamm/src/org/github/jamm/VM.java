@@ -99,7 +99,28 @@ public final class VM
     public static boolean useEmptySlotsInSuper() {
 
         String useEmptySlotsInSuper = getVMOption("UseEmptySlotsInSupers");
-        return useEmptySlotsInSuper == null ? false : Boolean.parseBoolean(useEmptySlotsInSuper);
+        if (useEmptySlotsInSuper != null)
+            return Boolean.parseBoolean(useEmptySlotsInSuper);
+
+        // The UseEmptySlotsInSupers option was introduced in Java 15 (enabled by default) to allow
+        // disabling the optimized field layout, and was removed in Java 24 where that layout is always
+        // used. When the option cannot be read on a JVM that has the optimization (Java 15+) it is
+        // therefore enabled; only treat its absence as disabled on pre-15 JVMs that never had it.
+        return majorJavaVersion() >= 15;
+    }
+
+    /**
+     * Returns the feature-release number of the running JVM (e.g. {@code 8}, {@code 15}, {@code 25}).
+     */
+    private static int majorJavaVersion() {
+
+        String version = System.getProperty("java.specification.version");
+        if (version.startsWith("1."))
+            version = version.substring(2); // "1.8" -> "8"
+        int dot = version.indexOf('.');
+        if (dot != -1)
+            version = version.substring(0, dot);
+        return Integer.parseInt(version);
     }
 
     /**
