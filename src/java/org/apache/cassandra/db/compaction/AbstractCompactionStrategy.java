@@ -206,6 +206,14 @@ public abstract class AbstractCompactionStrategy
      */
     public abstract AbstractCompactionTask getUserDefinedTask(Collection<SSTableReader> sstables, final long gcBefore);
 
+    /**
+     * Splits the sstables into the sets that a forced compaction of a token range or partition compacts separately.
+     */
+    public List<List<SSTableReader>> splitForForcedCompaction(List<SSTableReader> sstables)
+    {
+        return Collections.singletonList(sstables);
+    }
+
     public AbstractCompactionTask getCompactionTask(LifecycleTransaction txn, final long gcBefore, long maxSSTableBytes)
     {
         return new CompactionTask(cfs, txn, gcBefore);

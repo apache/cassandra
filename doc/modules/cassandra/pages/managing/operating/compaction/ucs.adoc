@@ -544,6 +544,48 @@ Under the working principles of UCS, a major compaction is an operation which co
 In other words, a major compaction will result in stem:[b] concurrent compactions, each containing all SSTables covered in each of the base shards.
 The result will be split on shard boundaries whose number depends on the total size of data contained in the shard.
 
+With <<ucs_time_driven_levels,time-driven levels>>, major compactions and forced compactions of a token range or partition compact each time group separately.
+User-defined compactions compact the listed SSTables together.
+
+[[ucs_time_driven_levels]]
+== Time-driven levels
+
+For time-series data, UCS can split SSTables into time groups by the age of their oldest data (the minimum timestamp).
+Groups are compacted separately, each with its own levels and scaling parameters.
+They are defined by semicolon-separated segments of `scaling_parameters`:
+
+* `<parameters> until <duration>`: SSTables younger than the duration. Can be repeated with increasing durations, all measured from the current time.
+* `<parameters> every <duration>`: all older SSTables, split into windows of the given duration.
+* `<parameters>`: all older SSTables as one group.
+
+The last segment must have one of the last two forms, and all others the first.
+Durations use the CQL format, e.g. `30m`, `12h`, `1d` or `2w`, and must be at least one minute; months and years are not accepted.
+Windows are aligned to the Unix epoch in UTC: `every 1d` windows start at midnight UTC, and `every 1w` windows on Thursdays.
+Write timestamps must be in microseconds, the CQL default.
+
+The following is the closest equivalent of TWCS with 1-day windows. It uses T4 for the last day, and compacts each older day into a single sorted run:
+
+[source,plaintext]
+----
+ALTER TABLE mykeyspace.foo WITH COMPACTION = {
+  'class': 'UnifiedCompactionStrategy',
+  'scaling_parameters': 'T4 until 1d; L1000000 every 1d'
+};
+----
+
+Unlike TWCS, which compacts a window once after it closes, this rewrites the most recent window each time an SSTable leaves the `until` group, so write amplification is higher.
+
+Without `every`, `T4 until 30m; T2 until 1h; L10000000` keeps all data older than one hour in a single sorted run, like a major compaction that runs by itself once the data has passed the `until` groups.
+T2 merges the data further before it moves, but every move rewrites the whole run, so this only suits tables whose old data stays small, e.g. because of a short TTL. Otherwise, add `every`.
+
+[NOTE]
+====
+Use time-driven levels only for append-only, time-series tables.
+A single old cell, e.g. from read repair, hints or `USING TIMESTAMP`, places its whole SSTable in an old group; as with TWCS, disabling read repair is recommended.
+Overwrites have the opposite effect: compaction drops the old cells, so its output can return to a younger group and never reach the oldest one.
+Windows are never merged, so a tombstone cannot remove data in an older window.
+====
+
 == Differences with STCS and LCS
 
 Note that there are some differences between tiered UCS and legacy STCS, and between leveled UCS and legacy LCS.
@@ -628,6 +670,8 @@ Tiered compaction, specified as stem:[T_{f}], is preferable for write-heavy work
 
 stem:[N] is the middle ground that has the features of leveled (one SSTable run per level), as well as tiered (one compaction to be promoted to the next level) and a fan factor of 2. 
 This value can also be specified as T2 or L2.
+
+Semicolon-separated segments with `until <duration>` or `every <duration>` configure <<ucs_time_driven_levels,time-driven levels>>, e.g. `T4 until 1d; L1000000 every 1d`.
 
 Default value: T4 (STCS with threshold 4)
 

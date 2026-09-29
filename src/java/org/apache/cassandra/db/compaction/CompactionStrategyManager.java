@@ -737,25 +737,25 @@ public class CompactionStrategyManager implements INotificationConsumer
         );
     }
 
+    // The ratios use the threshold of each sstable's own level, as it can differ between time groups. In the next two
+    // methods max holds the divisor for ratioArrayFinalizer.
     public double[] getPerLevelAvgDensityMaxDensityThresholdRatio()
     {
-        double[] avgDensity = getPerLevelAvgDensity();
-        if (avgDensity == null)
-            return null;
-
-        double[] maxThreshold = getPerLevelMaxDensityThreshold();
-        double[] res = new double[avgDensity.length];
-        for (int i = 0; i < avgDensity.length; i++)
-            res[i] = avgDensity[i] / maxThreshold[i];
-        return res;
+        return computeUCSMetric(
+                data -> {
+                    data.sum[data.levelIndex] += data.strategy.getDensity(data.sstable) / data.level.max;
+                    data.max[data.levelIndex]++;
+                },
+                CompactionStrategyManager::ratioArrayFinalizer
+        );
     }
 
     public double[] getPerLevelMaxDensityMaxDensityThresholdRatio()
     {
         return computeUCSMetric(
                 data -> {
-                    data.sum[data.levelIndex] = Math.max(data.sum[data.levelIndex], data.strategy.getDensity(data.sstable));
-                    data.max[data.levelIndex] = Math.max(data.max[data.levelIndex], data.level.max);
+                    data.sum[data.levelIndex] = Math.max(data.sum[data.levelIndex], data.strategy.getDensity(data.sstable) / data.level.max);
+                    data.max[data.levelIndex] = 1;
                 },
                 CompactionStrategyManager::ratioArrayFinalizer
         );
@@ -811,16 +811,14 @@ public class CompactionStrategyManager implements INotificationConsumer
                 for (AbstractCompactionStrategy strategy : getAllStrategies())
                 {
                     UnifiedCompactionStrategy ucsStrategy = (UnifiedCompactionStrategy) strategy;
-                    List<Level> levels = ucsStrategy.getLevelsSnapshot();
-
-                    data.numberOfLevels = Math.max(data.numberOfLevels, levels.size());
                     data.strategy = ucsStrategy;
 
-                    for (int i = 0; i < levels.size(); i++)
+                    for (Level level : ucsStrategy.getLevelsSnapshot())
                     {
-                        data.levelIndex = i;
-                        data.level = levels.get(i);
-                        for (SSTableReader sstable : levels.get(i).getSSTables())
+                        data.levelIndex = level.getIndex(); // levels of different time groups can have the same index
+                        data.level = level;
+                        data.numberOfLevels = Math.max(data.numberOfLevels, data.levelIndex + 1);
+                        for (SSTableReader sstable : level.getSSTables())
                         {
                             data.sstable = sstable;
                             accumulator.accept(data);
@@ -1287,6 +1285,32 @@ public class CompactionStrategyManager implements INotificationConsumer
                 ret.addAll(holders.get(i).getUserDefinedTasks(groupedSSTables.get(i), gcBefore));
             }
             return CompactionTasks.create(ret);
+        }
+        finally
+        {
+            readLock.unlock();
+        }
+    }
+
+    /**
+     * As {@link #getUserDefinedTasks}, but also lets the strategies keep apart sstables that they do not compact together.
+     */
+    public CompactionTasks getForcedCompactionTasks(Collection<SSTableReader> sstables, long gcBefore)
+    {
+        maybeReloadDiskBoundaries();
+        List<AbstractCompactionTask> tasks = new ArrayList<>();
+        readLock.lock();
+        try
+        {
+            sstables.stream().collect(Collectors.groupingBy(this::compactionStrategyFor)).forEach((strategy, group) -> {
+                for (List<SSTableReader> set : strategy.splitForForcedCompaction(group))
+                {
+                    AbstractCompactionTask task = strategy.getUserDefinedTask(set, gcBefore);
+                    if (task != null)
+                        tasks.add(task);
+                }
+            });
+            return CompactionTasks.create(tasks);
         }
         finally
         {

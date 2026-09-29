@@ -115,7 +115,7 @@ public final class CopyTableStatement extends AlterSchemaStatement
     @Override
     public boolean compatibleWith(ClusterMetadata metadata)
     {
-        return metadata.directory.commonSerializationVersion.isAtLeast(Version.V5);
+        return metadata.directory.commonSerializationVersion.isAtLeast(Version.V5) && attrs.compatibleWith(metadata, false);
     }
 
     @Override
