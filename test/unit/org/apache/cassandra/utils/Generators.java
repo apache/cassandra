@@ -62,6 +62,7 @@ public final class Generators
 
     private static final Constraint INT_CONSTRAINT = Constraint.between(Integer.MIN_VALUE, Integer.MAX_VALUE);
     private static final Constraint LONG_CONSTRAINT = Constraint.between(Long.MIN_VALUE, Long.MAX_VALUE);
+    private static final Constraint BMP_CONSTRAINT = Constraint.between(Character.MIN_VALUE, Character.MAX_VALUE).withNoShrinkPoint();
 
     private static final int MAX_BLOB_LENGTH = 1 * 1024 * 1024;
 
@@ -429,16 +430,41 @@ public final class Generators
     }
 
     /**
-     * Implements a valid utf-8 generator.
-     *
-     * Implementation note, currently relies on getBytes to strip out non-valid utf-8 chars, so is slow
+     * Implements a valid utf-8 generator over the basic multilingual plane, without the noncharacters.
+     * <p>
+     * Not {@code SourceDSL.strings().basicMultilingualPlaneAlphabet()}: that retries a code point until
+     * {@link Character#isDefined(int)}, which depends on the Unicode version of the JDK, so the same seed would generate
+     * different values, and so a different random history, on each JDK.
+     * <p>
+     * Implementation note, currently relies on getBytes to strip out non-valid utf-8 chars (lone surrogates), so is slow
      */
     public static Gen<String> utf8(int min, int max)
     {
-        return SourceDSL.strings()
-                        .basicMultilingualPlaneAlphabet()
-                        .ofLengthBetween(min, max)
-                        .map(s -> new String(s.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8));
+        Constraint length = Constraint.between(min, max);
+        return rnd -> {
+            int size = (int) rnd.next(length);
+            StringBuilder sb = new StringBuilder(size);
+            for (int i = 0; i < size; i++)
+            {
+                char c;
+                do
+                {
+                    c = (char) rnd.next(BMP_CONSTRAINT);
+                }
+                while (isNonCharacter(c));
+                sb.append(c);
+            }
+            return new String(sb.toString().getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8);
+        };
+    }
+
+    /**
+     * Noncharacters are permanently reserved, unlike the code points {@link Character#isDefined(int)} rejects, which
+     * newer Unicode versions assign.
+     */
+    private static boolean isNonCharacter(char c)
+    {
+        return (c >= '\uFDD0' && c <= '\uFDEF') || c >= '\uFFFE';
     }
 
     public static Gen<BigInteger> bigInt()
