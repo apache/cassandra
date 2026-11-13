@@ -711,7 +711,8 @@ public final class Ref<T> implements RefCounted<T>
     static final Map<Class<?>, List<Field>> fieldMap = new HashMap<>();
     static List<Field> getFields(Class<?> clazz)
     {
-        if (clazz == null || clazz == PhantomReference.class || clazz == Class.class || java.lang.reflect.Member.class.isAssignableFrom(clazz))
+        if (clazz == null || clazz == PhantomReference.class || clazz == Class.class || java.lang.reflect.Member.class.isAssignableFrom(clazz)
+            || ClassLoader.class.isAssignableFrom(clazz) || Logger.class.isAssignableFrom(clazz))
             return emptyList();
         List<Field> fields = fieldMap.get(clazz);
         if (fields != null)

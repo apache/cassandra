@@ -65,6 +65,7 @@ import org.apache.cassandra.cql3.ast.Txn;
 import org.apache.cassandra.cql3.ast.Value;
 import org.apache.cassandra.cql3.ast.Visitor;
 import org.apache.cassandra.cql3.ast.Visitor.CompositeVisitor;
+import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.AsciiType;
 import org.apache.cassandra.db.marshal.BytesType;
@@ -131,6 +132,8 @@ public class StatefulASTBase extends TestBaseImpl
     protected static final Gen<Gen.IntGen> REPAIR_TYPE_EMPTY_MODEL_DISTRO = Gens.mixedDistribution(0, 2);
     protected static final Gen<Gen.IntGen> REPAIR_TYPE_DISTRO = Gens.mixedDistribution(0, 3);
     private static final ListType<Long> LONG_LIST_TYPE = ListType.getInstance(LongType.instance, false);
+    /** See {@link #boundSSTables}. */
+    private static final int MAX_SSTABLES_BEFORE_COMPACTION = 32;
 
     static
     {
@@ -315,10 +318,29 @@ public class StatefulASTBase extends TestBaseImpl
         if (annotate == null) annotate = postfix;
         else                  annotate += ", " + postfix;
 
-        return new Property.SimpleCommand<>("nodetool " + String.join(" ", args) + " -- " + annotate, s2 -> {
-            inst.nodetoolResult(args.toArray(String[]::new)).asserts().success();
-            if (!preview)
-                s2.repair();
+        return multistep(boundSSTables(state),
+                         new Property.SimpleCommand<>("nodetool " + String.join(" ", args) + " -- " + annotate, s2 -> {
+                             inst.nodetoolResult(args.toArray(String[]::new)).asserts().success();
+                             if (!preview)
+                                 s2.repair();
+                         }));
+    }
+
+    /**
+     * Major compacts the nodes with more than {@link #MAX_SSTABLES_BEFORE_COMPACTION} sstables.  Autocompaction is off and a
+     * repair streams a copy of every sstable that overlaps a mismatching range (with one partition, all of them; a full
+     * repair on 3 nodes triples the count), so without this the sstable count, and the memory and logs it costs, grows
+     * without bound.  Plain compact keeps tombstones within gc_grace_seconds, as {@link #compactTable}.  The model is
+     * not told, so the random history does not depend on the sstable count.
+     */
+    private static <S extends BaseState> Property.Command<S, Void, ?> boundSSTables(S state)
+    {
+        return new Property.SimpleCommand<>("nodetool compact " + state.metadata.keyspace + ' ' + state.metadata.name + " -- on nodes with more than " + MAX_SSTABLES_BEFORE_COMPACTION + " sstables", s2 -> {
+            String ks = s2.metadata.keyspace, table = s2.metadata.name;
+            s2.cluster.forEach(i -> {
+                if (i.callOnInstance(() -> Keyspace.open(ks).getColumnFamilyStore(table).getLiveSSTables().size()) > MAX_SSTABLES_BEFORE_COMPACTION)
+                    i.nodetoolResult("compact", ks, table).asserts().success();
+            });
         });
     }
 
