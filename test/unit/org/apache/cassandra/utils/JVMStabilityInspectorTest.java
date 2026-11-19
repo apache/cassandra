@@ -28,6 +28,7 @@ import org.junit.Test;
 
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.exceptions.UnrecoverableIllegalStateException;
 import org.apache.cassandra.io.FSReadError;
 import org.apache.cassandra.io.FSWriteError;
 import org.apache.cassandra.io.sstable.CorruptSSTableException;
@@ -201,6 +202,32 @@ public class JVMStabilityInspectorTest
             Assertions.assertThatThrownBy(() -> JVMStabilityInspector.inspectThrowable(error))
                       .isInstanceOf(OutOfMemoryError.class)
                       .isEqualTo(error);
+        }
+    }
+
+    @Test
+    public void testCyclicCause()
+    {
+        KillerForTests killerForTests = new KillerForTests();
+        JVMStabilityInspector.Killer originalKiller = JVMStabilityInspector.replaceKiller(killerForTests);
+        try
+        {
+            RuntimeException a = new RuntimeException("a");
+            RuntimeException b = new RuntimeException("b", a);
+            a.initCause(b);
+            JVMStabilityInspector.inspectThrowable(a);
+            JVMStabilityInspector.uncaughtException(Thread.currentThread(), a);
+            assertFalse(killerForTests.wasKilled());
+
+            UnrecoverableIllegalStateException fatal = new UnrecoverableIllegalStateException("fatal");
+            RuntimeException c = new RuntimeException("c", fatal);
+            fatal.initCause(c);
+            JVMStabilityInspector.inspectThrowable(c);
+            assertTrue(killerForTests.wasKilled());
+        }
+        finally
+        {
+            JVMStabilityInspector.replaceKiller(originalKiller);
         }
     }
 
