@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.auth.jmx;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Map;
@@ -30,6 +31,8 @@ import java.util.stream.Collectors;
 
 import javax.management.MalformedObjectNameException;
 import javax.management.ObjectName;
+import javax.management.Query;
+import javax.management.QueryExp;
 import javax.security.auth.Subject;
 
 import com.google.common.collect.ImmutableMap;
@@ -383,6 +386,43 @@ public class AuthorizationProxyTest
         // only those considered "descriptive" are allowed to be invoked by remote users.
         // These require the DESCRIBE permission on the root JMXResource.
         testNonMbeanMethods(true);
+    }
+
+    @Test
+    public void queryExpressionRequiresSelect() throws Throwable
+    {
+        QueryExp query = Query.eq(Query.attr("Arch"), Query.value("x"));
+        for (String method : new String[]{ "queryNames", "queryMBeans" })
+        {
+            for (ObjectName target : Arrays.asList(objectName(osBean), objectName(javaLangWildcard), null))
+            {
+                JMXResource granted = target == null ? JMXResource.root() : javaLangWildcard;
+                AuthorizationProxy describe = proxyWith(permission(role1, granted, Permission.DESCRIBE));
+                AuthorizationProxy describeAndSelect = proxyWith(permission(role1, granted, Permission.DESCRIBE),
+                                                                 permission(role1, granted, Permission.SELECT));
+                assertTrue(describe.authorize(subject(role1.getRoleName()), method, new Object[]{ target, null }));
+                assertFalse(describe.authorize(subject(role1.getRoleName()), method, new Object[]{ target, query }));
+                assertTrue(describeAndSelect.authorize(subject(role1.getRoleName()), method, new Object[]{ target, query }));
+            }
+        }
+    }
+
+    @Test
+    public void getObjectInstanceRequiresDescribe() throws Throwable
+    {
+        Object[] args = new Object[]{ objectName(osBean) };
+        assertTrue(proxyWith(permission(role1, osBean, Permission.DESCRIBE)).authorize(subject(role1.getRoleName()), "getObjectInstance", args));
+        assertFalse(proxyWith(permission(role1, osBean, Permission.SELECT)).authorize(subject(role1.getRoleName()), "getObjectInstance", args));
+    }
+
+    private AuthorizationProxy proxyWith(PermissionDetails... granted)
+    {
+        Map<RoleResource, Set<PermissionDetails>> permissions = ImmutableMap.of(role1, ImmutableSet.copyOf(granted));
+        return new ProxyBuilder().isAuthzRequired(() -> true)
+                                 .isSuperuser((role) -> false)
+                                 .getPermissions(permissions::get)
+                                 .queryNames(matcher(allBeans))
+                                 .build();
     }
 
     @Test

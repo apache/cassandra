@@ -165,8 +165,42 @@ New features
       A limit is disabled by setting it to 0, and setting both limits of a tier to 0 disables the in-memory path for that tier.
       Note that the limits are not enforced in the middle of a range tombstone span, so a response may exceed them in that case.
     - SAI Memtable-attached indexes now support sharding via WITH OPTIONS. See CQL documentation for details.
+    - Java UDFs can run without the JDK Security Manager, which Java 24 removed. A new UDF sandbox, 'bytecode',
+      checks each compiled UDF against an allowlist. The new JVM property cassandra.udf.security_mechanism selects
+      the sandbox, and its default, 'auto', uses 'securitymanager' up to Java 23 and 'bytecode' on Java 24 and
+      later. See "UDF sandbox" in the functions documentation. (CASSANDRA-21670)
 Upgrading
 ---------
+    - Before moving nodes to Java 24 or later, rewrite or drop the Java UDFs that the bytecode sandbox rejects. Nodes
+      using the Security Manager sandbox, the default up to Java 23, list them in the log at startup, and CREATE
+      FUNCTION warns about them. A function that a node's sandbox rejects stays in the schema but cannot be used on
+      that node. (CASSANDRA-21670)
+    - Both UDF sandboxes reject Java UDFs that call Class.newInstance, Module.getClassLoader or a method of ClassLoader
+      or ModuleLayer, use ProcessHandle, StackWalker, java.lang.classfile or java.lang.foreign, have an instance
+      initializer, or create a VirtualMachineError, UnrecoverableIllegalStateException or InterruptedException.
+      Existing functions that do so cannot be used on upgraded nodes. TypeCodec.inet().parse() does not resolve host or
+      interface names. (CASSANDRA-21670)
+    - Use the same UDF settings on all nodes while upgrading. A node of an earlier version that cannot load a
+      committed function, for example because user-defined functions are disabled on it, stops applying cluster
+      metadata changes. A node of this version keeps applying changes, but cannot use the function.
+      (CASSANDRA-21670)
+    - With JMX authorization by AuthorizationProxy, subscribing to the notifications of an MBean requires DESCRIBE on
+      that MBean, and the notifications stop when the permission is revoked. For example, nodetool repair run by a
+      role that is not a superuser also needs DESCRIBE on org.apache.cassandra.db:type=StorageService. JMX clients
+      also try to subscribe to JMImplementation:type=MBeanServerDelegate and continue when refused, which the audit
+      log records; a role with DESCRIBE on it is told only about the MBeans it may describe. The JVM needs
+      --add-exports java.management/com.sun.jmx.remote.security=ALL-UNNAMED, which jvm11-server.options,
+      jvm17-server.options and jvm21-server.options set; add it to copies of those files kept from earlier versions.
+      (CASSANDRA-21670)
+    - With JMX authorization by AuthorizationProxy, queryNames and queryMBeans with a query expression also require
+      SELECT on the queried MBeans (on the root MBean for a null name), because the MBeanServer evaluates the
+      expression by reading attributes. nodetool does not use query expressions. getObjectInstance now requires
+      DESCRIBE on the MBean instead of being denied to roles that are not superusers. (CASSANDRA-21670)
+    - CREATE FUNCTION looks for an existing function before it compiles the body. With IF NOT EXISTS it does nothing
+      when the function exists, and without IF NOT EXISTS or OR REPLACE it reports that the function exists, even if
+      the new body does not compile. (CASSANDRA-21670)
+    - After CREATE OR REPLACE FUNCTION, column masks use the new definition of the function. Before, they could keep
+      using the replaced one. (CASSANDRA-21670)
     - native_transport_max_message_size_in_bytes, the 4.0 name of native_transport_max_message_size, is accepted as a
       deprecated name and read in bytes. (CASSANDRA-21956)
     - Do not set the UnifiedCompactionStrategy table option max_sstables_per_shard_factor until every node runs
