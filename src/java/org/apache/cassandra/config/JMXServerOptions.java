@@ -125,7 +125,7 @@ public class JMXServerOptions
         if (jmx_encryption_options == null)
             jmxOptionsString = "unspecified";
         else
-            jmxOptionsString = jmx_encryption_options.enabled ? "enabled" : "disabled";
+            jmxOptionsString = Boolean.TRUE.equals(jmx_encryption_options.enabled) ? "enabled" : "disabled";
 
         return "JMXServerOptions{" +
                "enabled=" + enabled +

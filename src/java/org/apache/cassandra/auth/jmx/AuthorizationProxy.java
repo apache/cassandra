@@ -21,8 +21,6 @@ package org.apache.cassandra.auth.jmx;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.security.AccessControlContext;
-import java.security.AccessController;
 import java.security.Principal;
 import java.util.Collections;
 import java.util.Set;
@@ -33,12 +31,16 @@ import java.util.stream.Collectors;
 
 import javax.management.InstanceNotFoundException;
 import javax.management.MBeanServer;
+import javax.management.MBeanServerNotification;
 import javax.management.MalformedObjectNameException;
+import javax.management.Notification;
+import javax.management.NotificationBroadcaster;
 import javax.management.ObjectName;
 import javax.security.auth.Subject;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableSet;
+import com.sun.jmx.remote.security.NotificationAccessController;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -47,6 +49,7 @@ import org.apache.cassandra.audit.AuditLogManager;
 import org.apache.cassandra.auth.AuthCache;
 import org.apache.cassandra.auth.AuthCacheMBean;
 import org.apache.cassandra.auth.AuthenticatedUser;
+import org.apache.cassandra.auth.CurrentSubject;
 import org.apache.cassandra.auth.JMXResource;
 import org.apache.cassandra.auth.Permission;
 import org.apache.cassandra.auth.PermissionDetails;
@@ -161,9 +164,7 @@ public class AuthorizationProxy implements InvocationHandler
     {
         String methodName = method.getName();
 
-        // Retrieve Subject from current AccessControlContext
-        AccessControlContext acc = AccessController.getContext();
-        Subject subject = Subject.getSubject(acc);
+        Subject subject = CurrentSubject.get();
 
         try
         {
@@ -260,10 +261,89 @@ public class AuthorizationProxy implements InvocationHandler
 
         // The method being invoked may be a method on an MBean, or it could belong
         // to the MBeanServer itself
-        if (args != null && args[0] instanceof ObjectName)
-            return authorizeMBeanMethod(userResource, methodName, args);
-        else
-            return authorizeMBeanServerMethod(userResource, methodName);
+        boolean onMBean = args != null && args[0] instanceof ObjectName;
+        boolean authorized = onMBean ? authorizeMBeanMethod(userResource, methodName, args)
+                                     : authorizeMBeanServerMethod(userResource, methodName);
+        // The MBeanServer evaluates a query expression by reading the attributes it names, without this proxy
+        if (authorized && hasQueryExpression(methodName, args))
+            authorized = onMBean ? authorizeMBeanMethod(userResource, "getAttribute", args)
+                                 : hasPermission(userResource, Permission.SELECT, JMXResource.root());
+        return authorized;
+    }
+
+    private static boolean hasQueryExpression(String methodName, Object[] args)
+    {
+        return ("queryNames".equals(methodName) || "queryMBeans".equals(methodName)) && args != null && args.length > 1 && args[1] != null;
+    }
+
+    /**
+     * Returns the NotificationAccessController that the connector server calls with the client's Subject. Adding a
+     * notification listener to an MBean requires what isInstanceOf on that MBean requires.
+     */
+    public NotificationAccessController notificationAccessController()
+    {
+        return new NotificationAccess(this);
+    }
+
+    private static class NotificationAccess implements NotificationAccessController
+    {
+        private static final Method ADD_NOTIFICATION_LISTENER;
+        static
+        {
+            try
+            {
+                ADD_NOTIFICATION_LISTENER = NotificationAccessController.class.getMethod("addNotificationListener",
+                                                                                         String.class,
+                                                                                         ObjectName.class,
+                                                                                         Subject.class);
+            }
+            catch (NoSuchMethodException e)
+            {
+                throw new RuntimeException(e);
+            }
+        }
+
+        private final AuthorizationProxy authzProxy;
+
+        private NotificationAccess(AuthorizationProxy authzProxy)
+        {
+            this.authzProxy = authzProxy;
+        }
+
+        @Override
+        public void addNotificationListener(String connectionId, ObjectName name, Subject subject)
+        {
+            if (!mayObserve(subject, name))
+            {
+                SecurityException e = new SecurityException("Access Denied");
+                authzProxy.listener.onFailure(subject, ADD_NOTIFICATION_LISTENER, new Object[]{ name }, e);
+                throw e;
+            }
+        }
+
+        @Override
+        public void removeNotificationListener(String connectionId, ObjectName name, Subject subject)
+        {
+        }
+
+        /**
+         * Called before each notification is delivered to a listener of the client; a SecurityException drops it for
+         * that listener. Checking here stops the notifications of a subscription when the permission is revoked.
+         */
+        @Override
+        public void fetchNotification(String connectionId, ObjectName name, Notification notification, Subject subject)
+        {
+            if (!mayObserve(subject, name))
+                throw new SecurityException("Access Denied");
+            // the MBeanServerDelegate announces the registration and unregistration of every MBean
+            if (notification instanceof MBeanServerNotification && !mayObserve(subject, ((MBeanServerNotification) notification).getMBeanName()))
+                throw new SecurityException("Access Denied");
+        }
+
+        private boolean mayObserve(Subject subject, ObjectName name)
+        {
+            return authzProxy.authorize(subject, "isInstanceOf", new Object[]{ name, NotificationBroadcaster.class.getName() });
+        }
     }
 
     /**
@@ -456,8 +536,8 @@ public class AuthorizationProxy implements InvocationHandler
                 return Permission.MODIFY;
             case "invoke":
                 return Permission.EXECUTE;
-            case "getInstanceOf":
             case "getMBeanInfo":
+            case "getObjectInstance":
             case "hashCode":
             case "isInstanceOf":
             case "isRegistered":
