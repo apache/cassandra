@@ -176,4 +176,6 @@ include::example$CQL/dynamic-data-masking.cql[tag=table-alter-ddm-drop-mask]
 
 Dropping the column, or its containing table, or its containing keyspace will also remove the dependency.
 
+The function can be replaced with `CREATE OR REPLACE FUNCTION`, and the mask then uses its new definition.
+
 xref:developing/cql/functions.adoc#aggregate-functions[Aggregate functions] cannot be used as masking functions.
