@@ -1,4 +1,5 @@
 5.0.10
+ * Add the ability to run without using a JDK Security Manager (CASSANDRA-21670)
  * Ensure Pessimistic Locking in SkipList memtable locks the correct object (CASSANDRA-21948)
  * ADD IDENTITY validates ALTER permission on the target role (CASSANDRA-21969)
  * Republish local index status map when gossip is re-enabled (CASSANDRA-21950)
