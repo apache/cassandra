@@ -94,9 +94,14 @@ New features
       deployments that authenticate over mutual TLS. PasswordDefaultRoleInitializer
       remains the default and produces the historical behaviour. See CASSANDRA-21546
       for more information.
+    - Amazon Corretto Crypto Provider is installed on macOS 15 or later on Apple silicon, as well as on Linux on
+      x86_64 and aarch64. (CASSANDRA-21941)
 
 Upgrading
 ---------
+    - Amazon Corretto Crypto Provider is upgraded to 2.6.0, which needs glibc 2.34 or later on Linux and macOS 15
+      or later. On older systems the provider is not installed and the node uses the JRE's providers, or does
+      not start when fail_on_missing_provider is true. (CASSANDRA-21941)
     - Do not set the UnifiedCompactionStrategy table option max_sstables_per_shard_factor until every node runs
       6.0-alpha3 or later, or 5.0.10 or later. Earlier versions, including 6.0-alpha1 and 6.0-alpha2, do not
       recognize the option. When one of them coordinates a schema change that validates the whole table definition,
