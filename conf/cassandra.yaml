@@ -1630,7 +1630,8 @@ dynamic_snitch_badness_threshold: 1.0
 # Configures Java crypto provider. By default, it will use DefaultCryptoProvider
 # which will install Amazon Correto Crypto Provider.
 #
-# Amazon Correto Crypto Provider works currently for x86_64 and aarch_64 platforms.
+# Amazon Corretto Crypto Provider works currently on Linux on x86_64 and aarch_64 with glibc 2.34 or later,
+# and on macOS 15 or later on Apple silicon.
 # If this provider fails it will fall back to the default crypto provider in the JRE.
 #
 # To force failure when the provider was not installed properly, set the property "fail_on_missing_provider" to "true".

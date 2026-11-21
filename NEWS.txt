@@ -78,6 +78,8 @@ New features
       checks each compiled UDF against an allowlist. The new JVM property cassandra.udf.security_mechanism selects
       the sandbox, and its default, 'auto', uses 'securitymanager' up to Java 23 and 'bytecode' on Java 24 and
       later. See "UDF sandbox" in the functions documentation. (CASSANDRA-21670)
+    - Amazon Corretto Crypto Provider is installed on macOS 15 or later on Apple silicon, as well as on Linux on
+      x86_64 and aarch64. (CASSANDRA-21941)
 
 Upgrading
 ---------
@@ -107,6 +109,11 @@ Upgrading
       the new body does not compile. (CASSANDRA-21670)
     - After CREATE OR REPLACE FUNCTION, column masks use the new definition of the function. Before, they could keep
       using the replaced one. (CASSANDRA-21670)
+    - Amazon Corretto Crypto Provider is upgraded to 2.6.0, which needs glibc 2.34 or later on Linux and macOS 15
+      or later. On older systems the provider is not installed and the node uses the JRE's providers, or does
+      not start when fail_on_missing_provider is true. The provider also provides AES/CBC, AES/CTR and AES/CFB
+      instead of SunJCE, including AES/CBC/PKCS5Padding used by default for transparent data encryption
+      (ciphertext is unchanged). (CASSANDRA-21941)
     - native_transport_max_message_size_in_bytes, the 4.0 name of native_transport_max_message_size, is accepted as a
       deprecated name and read in bytes. 4.0 does not accept native_transport_max_message_size, so keep the old name
       while a rollback to 4.0 is possible. (CASSANDRA-21956)
