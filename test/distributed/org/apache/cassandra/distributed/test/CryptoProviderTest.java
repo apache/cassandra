@@ -39,6 +39,7 @@ import org.apache.cassandra.security.JREProvider;
 import static java.lang.String.format;
 import static net.bytebuddy.matcher.ElementMatchers.named;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -54,6 +55,7 @@ public class CryptoProviderTest extends TestBaseImpl
     @Test
     public void testDefaultCryptoProvider() throws Throwable
     {
+        boolean supported = org.apache.cassandra.security.CryptoProviderTest.isAccpSupportedPlatform();
         try (Cluster cluster = init(Cluster.build(1)
                                            .withConfig(config -> config.set("crypto_provider",
                                                                             new HashMap<>()
@@ -62,11 +64,14 @@ public class CryptoProviderTest extends TestBaseImpl
                                                                             }}))
                                            .start()))
         {
-            assertTrue("Amazon Corretto Crypto Provider should be installed!",
-                       cluster.get(1).callOnInstance((SerializableCallable<Boolean>) () -> {
-                           Provider provider = Security.getProviders()[0];
-                           return provider != null && AmazonCorrettoCryptoProvider.PROVIDER_NAME.equals(provider.getName());
-                       }));
+            boolean installed = cluster.get(1).callOnInstance((SerializableCallable<Boolean>) () -> {
+                Provider provider = Security.getProviders()[0];
+                return provider != null && AmazonCorrettoCryptoProvider.PROVIDER_NAME.equals(provider.getName());
+            });
+            if (supported)
+                assertTrue("Amazon Corretto Crypto Provider should be installed!", installed);
+            else
+                assertFalse("Amazon Corretto Crypto Provider should fall back to JRE providers on unsupported platforms!", installed);
         }
         finally
         {
