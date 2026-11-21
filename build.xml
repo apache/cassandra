@@ -58,6 +58,14 @@
     <property name="build.lib" value="${basedir}/lib"/>
     <property name="build.dir" value="${basedir}/build"/>
     <property name="build.dir.lib" value="${build.dir}/lib"/>
+    <!-- the directory under ${build.lib} with the Amazon Corretto Crypto Provider jar for this machine, as bin/cassandra.in.sh picks it -->
+    <condition property="accp.lib.dir" value="arm64">
+        <os family="mac" arch="aarch64"/>
+    </condition>
+    <condition property="accp.lib.dir" value="aarch64">
+        <os arch="aarch64"/>
+    </condition>
+    <property name="accp.lib.dir" value="x86_64"/>
     <property name="build.test.dir" value="${build.dir}/test"/>
     <property name="build.test.output.dir" value="${build.test.dir}/output"/>
     <property name="build.test.report.dir" value="${build.test.dir}/reports" />
@@ -352,7 +360,9 @@
         <file file="${build.dir}/${final.name}.jar"/> <!-- we need the jar for tests and benchmarks (multi-version jar) -->
         <fileset dir="${build.dir.lib}">
             <include name="**/*.jar" />
+            <exclude name="**/AmazonCorrettoCryptoProvider-*.jar" /> <!-- for the build machine; tests may run on another -->
         </fileset>
+        <fileset dir="${build.lib}/${accp.lib.dir}" includes="*.jar" erroronmissingdir="false"/>
         <fileset dir="${test.lib}/jars">
             <include name="**/*.jar" />
             <exclude name="**/ant-*.jar"/>
@@ -1213,7 +1223,7 @@
           <pathelement location="${fqltool.test.classes}"/>
           <pathelement location="${test.conf}"/>
           <pathelement path="${java.class.path}"/>
-          <path refid="cassandra.classpath" />
+          <pathelement location="${build.classes.main}"/>
           <fileset dir="${test.lib}">
             <include name="**/*.jar" />
               <exclude name="**/ant-*.jar"/>

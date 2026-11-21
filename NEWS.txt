@@ -74,9 +74,14 @@ New features
       no overlapping sstables to compact and one of its shards holds more than this factor times the level's fanout
       sstables, all sstables in that shard are compacted together. Set it to 0 to keep the previous behaviour.
       (CASSANDRA-21615)
+    - Amazon Corretto Crypto Provider is installed on macOS 15 or later on Apple silicon, as well as on Linux on
+      x86_64 and aarch64. (CASSANDRA-21941)
 
 Upgrading
 ---------
+    - Amazon Corretto Crypto Provider is upgraded to 2.6.0, which needs glibc 2.34 or later on Linux and macOS 15
+      or later. On older systems the provider is not installed and the node uses the JRE's providers, or does
+      not start when fail_on_missing_provider is true. (CASSANDRA-21941)
     - native_transport_max_message_size_in_bytes, the 4.0 name of native_transport_max_message_size, is accepted as a
       deprecated name and read in bytes. 4.0 does not accept native_transport_max_message_size, so keep the old name
       while a rollback to 4.0 is possible. (CASSANDRA-21956)
