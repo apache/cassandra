@@ -1609,6 +1609,17 @@ paxos_variant: v2
 #
 # To bypass the installation of a crypto provider use class 'org.apache.cassandra.security.JREProvider'
 #
+# On Java 25 and later, AES-GCM in the JDK's own SunJCE provider fails with a ClassCastException on
+# Cassandra's pooled buffers unless the pool uses slab attachments, which cost a little per buffer.
+# Set -Dcassandra.buffer_pool_attachment_mode in the JVM options to choose when to use them:
+#   auto  - (default) on Java 25 and later, unless Amazon Corretto Crypto Provider is the default
+#           AES-GCM provider at startup.
+#   slab  - always, when something on the node may still use SunJCE AES-GCM: a plugin or SSL
+#           context factory that asks for SunJCE by name, or one that removes Amazon Corretto
+#           Crypto Provider after startup.
+#   chunk - never, when the default AES-GCM provider is not SunJCE and nothing on the node uses
+#           SunJCE.
+#
 crypto_provider:
   - class_name: org.apache.cassandra.security.DefaultCryptoProvider
     parameters:
