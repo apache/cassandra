@@ -26,6 +26,7 @@ import java.util.Set;
 import com.google.common.collect.ImmutableSet;
 
 import org.junit.Test;
+import org.mindrot.jbcrypt.BCrypt;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.exceptions.ConfigurationException;
@@ -92,6 +93,69 @@ public class RoleOptionsTest
         opts.setOption(IRoleManager.Option.PASSWORD, "test");
         opts.setOption(IRoleManager.Option.OPTIONS, Collections.singletonMap("key", "value"));
         opts.validate();
+    }
+
+    /**
+     * Validation used to call {@code BCrypt.checkpw} with a dummy password and only fail when it threw. That
+     * merely parses the version, cost and salt prefix, so hashes with a missing, truncated or otherwise
+     * unverifiable digest were accepted and stored, locking the role out of password login.
+     */
+    @Test
+    public void rejectHashedPasswordWithoutVerifiableDigest()
+    {
+        setupRoleManager(getRoleManager(IRoleManager.Option.values()));
+
+        String hash = BCrypt.hashpw("abc", BCrypt.gensalt(4));
+
+        // no digest at all, just the version, cost and salt
+        assertInvalidHashedPassword(hash.substring(0, 29));
+        // truncated digest
+        assertInvalidHashedPassword(hash.substring(0, hash.length() - 1));
+        // valid hash with trailing junk
+        assertInvalidHashedPassword(hash + 'x');
+        // salt prefix followed by a digest sized run of characters outside the bcrypt base64 alphabet
+        assertInvalidHashedPassword(hash.substring(0, 29) + "not+valid+base64+not+valid+base64+not+valid+base6");
+        // versions and costs jBCrypt cannot verify against
+        assertInvalidHashedPassword("$2b$" + hash.substring(4));
+        assertInvalidHashedPassword("$2a$31$" + hash.substring(7));
+
+        RoleOptions opts = new RoleOptions();
+        opts.setOption(IRoleManager.Option.HASHED_PASSWORD, hash);
+        opts.validate();
+    }
+
+    private void assertInvalidHashedPassword(String hash)
+    {
+        RoleOptions opts = new RoleOptions();
+        opts.setOption(IRoleManager.Option.HASHED_PASSWORD, hash);
+        assertInvalidOptions(opts, "Invalid hashed password value. Please use jBcrypt.");
+    }
+
+    /**
+     * A structurally valid HASHED PASSWORD whose bcrypt cost exceeds the configured maximum is rejected, since
+     * the cost is attacker-controlled and would make every subsequent login verification of that role
+     * expensive. The default maximum is 10.
+     */
+    @Test(timeout = 10_000)
+    public void rejectHashedPasswordWithExcessiveCost()
+    {
+        setupRoleManager(getRoleManager(IRoleManager.Option.values()));
+
+        // cost 10 == default max: accepted
+        RoleOptions ok = new RoleOptions();
+        ok.setOption(IRoleManager.Option.HASHED_PASSWORD, AuthUtilsTest.bcryptHashWithCost(10));
+        ok.validate();
+
+        // cost 11 and 30: structurally valid but above the default max -> rejected with the cost-specific message
+        RoleOptions cost11 = new RoleOptions();
+        cost11.setOption(IRoleManager.Option.HASHED_PASSWORD, AuthUtilsTest.bcryptHashWithCost(11));
+        assertInvalidOptions(cost11, "Hashed password bcrypt cost 11 exceeds the maximum allowed cost of 10. " +
+                                     "A higher cost makes every login verification of this role that much more expensive.");
+
+        RoleOptions cost30 = new RoleOptions();
+        cost30.setOption(IRoleManager.Option.HASHED_PASSWORD, AuthUtilsTest.bcryptHashWithCost(30));
+        assertInvalidOptions(cost30, "Hashed password bcrypt cost 30 exceeds the maximum allowed cost of 10. " +
+                                     "A higher cost makes every login verification of this role that much more expensive.");
     }
 
     @Test

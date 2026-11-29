@@ -351,7 +351,7 @@ public class CassandraRoleManager implements IRoleManager, CassandraRoleManagerM
                                          escapeCqlLiteral(role.getRoleName()),
                                          options.getSuperuser().orElse(false),
                                          options.getLogin().orElse(false),
-                                         options.getHashedPassword().orElseGet(() -> escapeCqlLiteral(hashpw(options.getPassword().get()))))
+                                         options.getHashedPassword().map(AuthUtils::escapeCqlLiteral).orElseGet(() -> escapeCqlLiteral(hashpw(options.getPassword().get()))))
                          : String.format("INSERT INTO %s.%s (role, is_superuser, can_login) VALUES ('%s', %s, %s)",
                                          SchemaConstants.AUTH_KEYSPACE_NAME,
                                          AuthKeyspace.ROLES,
@@ -692,7 +692,7 @@ public class CassandraRoleManager implements IRoleManager, CassandraRoleManagerM
                                    case PASSWORD:
                                        return String.format("salted_hash = '%s'", escapeCqlLiteral(hashpw((String) entry.getValue())));
                                    case HASHED_PASSWORD:
-                                       return String.format("salted_hash = '%s'", (String) entry.getValue());
+                                       return String.format("salted_hash = '%s'", escapeCqlLiteral((String) entry.getValue()));
                                    default:
                                        return null;
                                }

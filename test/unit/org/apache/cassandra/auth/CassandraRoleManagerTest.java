@@ -33,6 +33,8 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.cql3.QueryProcessor;
+import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.exceptions.OverloadedException;
 import org.apache.cassandra.schema.SchemaConstants;
@@ -51,6 +53,7 @@ import static org.apache.cassandra.auth.AuthTestUtils.ROLE_C_3;
 import static org.apache.cassandra.auth.AuthTestUtils.getRolesReadCount;
 import static org.apache.cassandra.auth.AuthTestUtils.grantRolesTo;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -385,6 +388,69 @@ public class CassandraRoleManagerTest
         {
             CassandraRoleManager.updatePasswordUpdateMinInterval(CassandraRelevantProperties.ROLE_PASSWORD_UPDATE_MIN_INTERVAL_MS.getInt());
         }
+    }
+
+    /**
+     * The HASHED_PASSWORD value used to be concatenated directly into the CREATE/ALTER CQL string without
+     * escaping (while PASSWORD and the role name were escaped). Combined with the old validate() that only
+     * parsed the first 29 characters, an attacker could craft a payload consisting of a valid bcrypt prefix
+     * plus a closing single quote to inject extra assignments (such as is_superuser = true) and escalate
+     * privileges. This test drives the write layer directly (bypassing statement-level validation) to verify
+     * that escapeCqlLiteral now stores the payload as plain data and the injection has no effect.
+     */
+    @Test
+    public void hashedPasswordWithQuotesIsNotCqlInjection()
+    {
+        IRoleManager roleManager = new AuthTestUtils.LocalCassandraRoleManager();
+        roleManager.setup();
+
+        // ALTER path: create a non-superuser role first, then alter its hashed password with the injection payload.
+        RoleResource altered = RoleResource.role("injection_alter");
+        roleManager.createRole(AuthenticatedUser.ANONYMOUS_USER, altered, getLoginRoleOptions("pw"));
+
+        // The payload ends by opening another salted_hash='... string, which absorbs the single quote that the
+        // role manager appends after the payload. Without escaping this would form a VALID UPDATE:
+        //   SET salted_hash='x', is_superuser=true, salted_hash='y' WHERE ...
+        String alterPayload = "$2a$10$0123456789012345678901', is_superuser = true, salted_hash = 'x";
+        RoleOptions alterOpts = new RoleOptions();
+        alterOpts.setOption(IRoleManager.Option.HASHED_PASSWORD, alterPayload);
+        roleManager.alterRole(AuthenticatedUser.ANONYMOUS_USER, altered, alterOpts);
+
+        // Read the columns directly (bypassing any cache) to verify the injection had no effect:
+        // is_superuser is still false and the payload was stored verbatim into salted_hash.
+        assertFalse("ALTER with injecting hashed password must not escalate to superuser", isSuperColumn(altered));
+        assertEquals("payload must be stored verbatim as data", alterPayload, saltedHash(altered));
+
+        // CREATE path: use the injection payload directly as the hashed password at role creation time.
+        RoleResource created = RoleResource.role("injection_create");
+        String createPayload = "$2a$10$0123456789012345678901', is_superuser = true) --";
+        RoleOptions createOpts = new RoleOptions();
+        createOpts.setOption(IRoleManager.Option.LOGIN, true);
+        createOpts.setOption(IRoleManager.Option.HASHED_PASSWORD, createPayload);
+        roleManager.createRole(AuthenticatedUser.ANONYMOUS_USER, created, createOpts);
+
+        assertFalse("CREATE with injecting hashed password must not escalate to superuser", isSuperColumn(created));
+        assertEquals("payload must be stored verbatim as data", createPayload, saltedHash(created));
+    }
+
+    private static UntypedResultSet.Row roleRow(RoleResource role)
+    {
+        UntypedResultSet rs = QueryProcessor.executeInternal(
+            String.format("SELECT is_superuser, salted_hash FROM %s.%s WHERE role = ?", SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLES),
+            role.getRoleName());
+        assertFalse("role row must exist", rs.isEmpty());
+        return rs.one();
+    }
+
+    private static String saltedHash(RoleResource role)
+    {
+        return roleRow(role).getString("salted_hash");
+    }
+
+    private static boolean isSuperColumn(RoleResource role)
+    {
+        UntypedResultSet.Row row = roleRow(role);
+        return row.has("is_superuser") && row.getBoolean("is_superuser");
     }
 
     public static RoleOptions getLoginRoleOptions(String password)
