@@ -498,7 +498,7 @@ public class AuthorizationStatefulTest extends CQLTester
 
     protected <S> Property.StatefulSuccess<S, Void> onSuccess(Logger logger)
     {
-        return (state, sut, history) -> logger.info("Successful for the following:\nState {}\nHistory:\n{}", state, Property.formatList("\t\t", history));
+        return (state, sut, history) -> logger.info("Successful for the following:\nHistory:\n{}", Property.formatList("\t\t", history));
     }
 
     private static class AuthModel
