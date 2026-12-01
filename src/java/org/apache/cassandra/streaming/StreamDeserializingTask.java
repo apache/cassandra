@@ -23,6 +23,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.streaming.messages.IncomingStreamMessage;
 import org.apache.cassandra.streaming.messages.KeepAliveMessage;
 import org.apache.cassandra.streaming.messages.StreamMessage;
 import org.apache.cassandra.utils.JVMStabilityInspector;
@@ -52,9 +53,9 @@ public class StreamDeserializingTask implements Runnable
     public void run()
     {
         StreamingDataInputPlus input = channel.in();
+        StreamMessage message = null;
         try
         {
-            StreamMessage message;
             while (null != (message = StreamMessage.deserialize(input, messagingVersion)))
             {
                 // keep-alives don't necessarily need to be tied to a session (they could be arrive before or after
@@ -73,11 +74,17 @@ public class StreamDeserializingTask implements Runnable
                     logger.debug("{} Received {}", createLogTag(session, channel), message);
 
                 session.messageReceived(message);
+                // the session owns the message now; the catch below must only abort a stream it never accepted
+                message = null;
             }
         }
         catch (Throwable t)
         {
             JVMStabilityInspector.inspectThrowable(t);
+            // A stream that was read but rejected because its session already failed or was aborted is dropped here,
+            // so abort it and remove what it wrote (CASSANDRA-21923; the 6.0 equivalent is CASSANDRA-20728)
+            if ((session == null || session.isFailedOrAborted()) && message instanceof IncomingStreamMessage)
+                t = ((IncomingStreamMessage) message).stream.abort(t);
             if (session != null)
             {
                 session.onError(t);

@@ -46,4 +46,13 @@ public interface IncomingStream
      * @return stream session used to receive given file
      */
     StreamSession session();
+
+    /**
+     * Abort a stream that was read but will never be received, for example because its session failed or was
+     * aborted while it was being read. Implementations release resources and remove anything they wrote.
+     */
+    default Throwable abort(Throwable accumulate)
+    {
+        return accumulate;
+    }
 }
