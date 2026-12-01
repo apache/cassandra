@@ -22,6 +22,7 @@ import org.apache.cassandra.audit.AuditLogContext;
 import org.apache.cassandra.audit.AuditLogEntryType;
 import org.apache.cassandra.auth.Permission;
 import org.apache.cassandra.auth.RoleResource;
+import org.apache.cassandra.auth.Roles;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.RequestExecutionException;
@@ -54,7 +55,7 @@ public class AddIdentityStatement extends AuthenticationStatement
     {
         checkPermission(state, Permission.CREATE, RoleResource.root());
 
-        if (!state.getUser().isSuper() && DatabaseDescriptor.getRoleManager().isSuper(RoleResource.role(role)))
+        if (!state.getUser().isSuper() && Roles.hasSuperuserStatus(RoleResource.role(role)))
             throw new UnauthorizedException("Only superusers can bind identities to a role with superuser status");
     }
 
