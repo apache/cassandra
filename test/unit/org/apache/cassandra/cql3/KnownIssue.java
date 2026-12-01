@@ -47,6 +47,18 @@ public enum KnownIssue
                                           "When an 'UPDATE SET s += [0] WHERE pk = ? AND ck IN (?, ?)' happens the static operation happens twice, so the list append adds 2 elements!"),
     ACCORD_JOURNAL_SUPPORT_DROP_TABLE("",
                                       "When DROP TABLE is done, this is currently not plumbed through to Journals snapshot logic, which leads to unknown keyspace/table errors"),
+    CONSTRAINT_LENGTH_COUNTS_UTF16_UNITS("",
+                                         "LENGTH() constraint is documented as counting characters but String.length() is used, so a supplementary character (e.g. an emoji) counts as 2"),
+    CONSTRAINT_LENGTH_ON_DESC_BLOB_CLUSTERING("",
+                                              "LENGTH() on a blob clustering column with CLUSTERING ORDER BY ... DESC fails with a ClassCastException: LengthConstraint checks valueType.getClass() == BytesType.class, which is false for ReversedType"),
+    CONSTRAINT_NOT_NULL_BYPASSED_BY_UNSET("",
+                                          "NOT NULL is checked at prepare time against the columns named in the statement, so a column that is named but not written (an unset bind variable, or any column of an INSERT ... JSON ... DEFAULT UNSET) is not refused"),
+    CONSTRAINT_JSON_ACCEPTS_TRAILING_CONTENT("",
+                                              "JSON() constraint accepts a value with content after the first valid JSON document, e.g. '{\"a\":1} garbage'"),
+    CONSTRAINT_NEQ_OUTSIDE_RANGE_REJECTED("",
+                                          "Satisfiability check rejects a satisfiable pair such as 'v > 5 AND v != 3' (the != term is outside the other constraint's range) as 'not satisfiable'"),
+    CONSTRAINT_THREE_CONSTRAINTS_NOT_CHECKED("",
+                                              "Satisfiability and unsupported-combination checks only run when exactly 2 constraints of the same family are defined, so 'v > 10 AND v < 5 AND v != 7' is accepted"),
     ;
 
     KnownIssue(String url, String description)
