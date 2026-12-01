@@ -71,11 +71,9 @@ public final class ClientMetrics
     @VisibleForTesting
     Gauge<Integer> connectedNativeClients;
 
-    @VisibleForTesting
-    AtomicInteger connectionsDraining = new AtomicInteger();
+    public AtomicInteger connectionsDraining = new AtomicInteger();
 
-    @VisibleForTesting
-    Meter forcedDisconnects;
+    public Meter forcedDisconnects;
 
     @VisibleForTesting
     Gauge<Integer> encryptedConnectedNativeClients;
@@ -196,7 +194,7 @@ public final class ClientMetrics
 
     public void decrementConnectionsDraining()
     {
-        connectionsDraining.updateAndGet(current -> current > 0 ? current - 1 : 0);
+        connectionsDraining.decrementAndGet();
     }
 
     public void markForcedDisconnect(int forceDisconnectedClients)
@@ -228,6 +226,7 @@ public final class ClientMetrics
         registerGauge("ClientsByProtocolVersion", "clientsByProtocolVersion", this::recentClientStats);
         registerGauge("RequestsSize", ClientResourceLimits::getCurrentGlobalUsage);
 
+        connectionsDraining = new AtomicInteger();
         registerGauge("ConnectionsDraining", connectionsDraining::get);
         forcedDisconnects = registerMeter("ForcedDisconnects");
 
@@ -369,22 +368,5 @@ public final class ClientMetrics
     public void queueTime(long value, TimeUnit unit)
     {
         queueTime.update(value, unit);
-    }
-
-    @VisibleForTesting
-    public long getForcedDisconnectsCount()
-    {
-        return forcedDisconnects.getCount();
-    }
-
-    @VisibleForTesting
-    public int getConnectionsDraining()
-    {
-        return connectionsDraining.get();
-    }
-
-    public void setConnectionsDraining(int draining)
-    {
-        connectionsDraining.set(draining);
     }
 }

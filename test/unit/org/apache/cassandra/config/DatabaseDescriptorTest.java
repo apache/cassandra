@@ -882,16 +882,37 @@ public class DatabaseDescriptorTest
     }
 
     @Test
-    public void testGracefulDisconnectDisabledByDefault()
+    public void testGracefulDisconnectDefaults()
     {
-        Assertions.assertThat(DatabaseDescriptor.getGracefulDisconnectEnabled()).as("Graceful disconnect should be disabled by default").isFalse();
+        // Check the defaults on a fresh Config rather than the loaded yaml, which differs between test configurations.
+        Config config = new Config();
+        Assertions.assertThat(config.graceful_disconnect_enabled).as("Graceful disconnect should be disabled by default").isFalse();
+        Assertions.assertThat(config.graceful_disconnect_grace_period.toMilliseconds())
+                  .as("Default graceful_disconnect_grace_period should be longer than the default native_transport_timeout")
+                  .isEqualTo(15000)
+                  .isGreaterThan(config.native_transport_timeout.toMilliseconds());
+    }
+
+    @Test
+    public void testGracefulDisconnectGracePeriodValidatedFromYaml()
+    {
+        Config config = new Config();
+        config.graceful_disconnect_enabled = true;
+
+        config.graceful_disconnect_grace_period = new DurationSpec.LongMillisecondsBound("0ms");
+        assertThatThrownBy(() -> DatabaseDescriptor.validateGracefulDisconnectConfig(config))
+        .isInstanceOf(ConfigurationException.class)
+        .hasMessageContaining("graceful_disconnect_grace_period must be positive");
+
+        // Shorter than native_transport_timeout is allowed, only warned about.
+        config.graceful_disconnect_grace_period = new DurationSpec.LongMillisecondsBound("5s");
+        DatabaseDescriptor.validateGracefulDisconnectConfig(config);
     }
 
     @Test
     public void testGracefulDisconnectGracePeriod()
     {
         long originalValue = DatabaseDescriptor.getGracefulDisconnectGracePeriod();
-        Assertions.assertThat(originalValue).as("Default value of graceful_disconnect_grace_period must be 15000").isEqualTo(15000);
         try
         {
             DatabaseDescriptor.setGracefulDisconnectGracePeriod(3000);

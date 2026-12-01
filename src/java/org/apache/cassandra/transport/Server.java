@@ -46,6 +46,7 @@ import org.apache.cassandra.cql3.functions.UDFunction;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.UserType;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.metrics.ClientMetrics;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaChangeListener;
@@ -60,6 +61,7 @@ import org.apache.cassandra.utils.FBUtilities;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.EventLoopGroup;
+import io.netty.channel.ServerChannel;
 import io.netty.channel.epoll.EpollEventLoopGroup;
 import io.netty.channel.group.ChannelGroup;
 import io.netty.channel.group.ChannelMatcher;
@@ -82,6 +84,7 @@ public class Server implements CassandraDaemon.Server
     private static final boolean useEpoll = NativeTransportService.useEpoll();
 
     private final ConnectionTracker connectionTracker;
+    private Channel bindChannel;
 
     private final Connection.Factory connectionFactory = new Connection.Factory()
     {
@@ -94,6 +97,8 @@ public class Server implements CassandraDaemon.Server
     public final InetSocketAddress socket;
     public final EncryptionOptions.TlsEncryptionPolicy tlsEncryptionPolicy;
     private final AtomicBoolean isRunning = new AtomicBoolean(false);
+    // During a graceful shutdown, isRunning is false, while acceptingRequests is true.
+    private final AtomicBoolean acceptingRequests = new AtomicBoolean(false);
     private final PipelineConfigurator pipelineConfigurator;
     private final EventLoopGroup workerGroup;
     private final Dispatcher dispatcher;
@@ -122,7 +127,7 @@ public class Server implements CassandraDaemon.Server
                                                           dispatcher);
 
         EventNotifier notifier = builder.eventNotifier != null ? builder.eventNotifier : new EventNotifier();
-        connectionTracker = new ConnectionTracker(isRunning::get);
+        connectionTracker = new ConnectionTracker(acceptingRequests::get);
         notifier.registerConnectionTracker(connectionTracker);
         StorageService.instance.register(notifier);
         Schema.instance.registerListener(notifier);
@@ -134,6 +139,11 @@ public class Server implements CassandraDaemon.Server
         return connectionTracker.allChannels;
     }
 
+    public ChannelGroup getChannelsSubscribedToGracefulDisconnect()
+    {
+        return connectionTracker.groups.get(Event.Type.GRACEFUL_DISCONNECT);
+    }
+
     public void stop()
     {
         stop(false);
@@ -141,8 +151,51 @@ public class Server implements CassandraDaemon.Server
 
     public void stop(boolean force)
     {
-         if (isRunning.compareAndSet(true, false))
-             close(force);
+        if (isRunning.compareAndSet(true, false))
+            close(force);
+    }
+
+    private void gracefulDisconnect()
+    {
+        stopAcceptingNewConnections();
+
+        ChannelGroup draining = getChannelsSubscribedToGracefulDisconnect();
+        // Snapshot the group once: it is weakly consistent and channels remove themselves on close, so the
+        // count and the close listeners must refer to the same set of channels to keep the gauge accurate.
+        // A listener on an already-closed channel fires immediately, which keeps the count balanced.
+        List<Channel> snapshot = new ArrayList<>(draining);
+        ClientMetrics.instance.connectionsDraining.set(snapshot.size());
+        for (Channel channel : snapshot)
+            channel.closeFuture().addListener(future -> ClientMetrics.instance.decrementConnectionsDraining());
+
+        connectionTracker.send(new Event.GracefulDisconnect());
+
+        int forcedDisconnects = awaitGracefulDisconnect(draining, DatabaseDescriptor.getGracefulDisconnectGracePeriod());
+        if (forcedDisconnects > 0)
+            logger.warn("Graceful disconnect grace period expired with {} client(s) still connected; forcing disconnect", forcedDisconnects);
+        ClientMetrics.instance.markForcedDisconnect(forcedDisconnects);
+    }
+
+    /**
+     * Waits for all channels in {@code channels} to close on their own (e.g. in response to a
+     * {@link Event.GracefulDisconnect}) up to {@code gracePeriodMillis}, then force-closes whatever
+     * is left. {@link io.netty.channel.group.DefaultChannelGroup} removes a channel from itself as
+     * soon as it closes, so {@code channels.size()} after the wait is exactly the count still open.
+     *
+     * @return the number of channels that had to be force-closed
+     */
+    @VisibleForTesting
+    static int awaitGracefulDisconnect(ChannelGroup channels, long gracePeriodMillis)
+    {
+        if (channels.isEmpty())
+            return 0;
+
+        if (channels.newCloseFuture().awaitUninterruptibly(gracePeriodMillis, TimeUnit.MILLISECONDS))
+            return 0;
+
+        int stillOpen = channels.size();
+        channels.close();
+        return stillOpen;
     }
 
     public boolean isRunning()
@@ -157,12 +210,29 @@ public class Server implements CassandraDaemon.Server
 
         // Configure the server.
         ChannelFuture bindFuture = pipelineConfigurator.initializeChannel(workerGroup, socket, connectionFactory);
+        bindChannel = bindFuture.channel();
         if (!bindFuture.awaitUninterruptibly().isSuccess())
             throw new IllegalStateException(String.format("Failed to bind port %d on %s.", socket.getPort(), socket.getAddress().getHostAddress()),
                                             bindFuture.cause());
 
         connectionTracker.allChannels.add(bindFuture.channel());
         isRunning.set(true);
+        acceptingRequests.set(true);
+    }
+
+    /**
+     * Permanently stops the native transport acceptor from accepting new connections.
+     * This does NOT reopen on its own — a full native transport restart is required
+     * to accept new connections again after this is called.
+     */
+    public void stopAcceptingNewConnections()
+    {
+        if (bindChannel != null && bindChannel.isOpen())
+        {
+            logger.info("Stopping native transport acceptor on {}", bindChannel.localAddress());
+            // syncUninterruptibly ensures we wait for the port to actually close
+            bindChannel.close().syncUninterruptibly();
+        }
     }
 
     public int countConnectedClients()
@@ -210,6 +280,13 @@ public class Server implements CassandraDaemon.Server
     {
         if (!force)
         {
+            if (DatabaseDescriptor.getGracefulDisconnectEnabled())
+                gracefulDisconnect();
+            else
+                stopAcceptingNewConnections();
+
+            acceptingRequests.set(false);
+
             long deadline = nanoTime() + DatabaseDescriptor.getNativeTransportTimeout(TimeUnit.NANOSECONDS);
             while (!dispatcher.isDone())
             {
@@ -220,6 +297,11 @@ public class Server implements CassandraDaemon.Server
                 }
                 LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(100));
             }
+        }
+        else
+        {
+            stopAcceptingNewConnections();
+            acceptingRequests.set(false);
         }
 
         // Close opened connections
@@ -338,6 +420,8 @@ public class Server implements CassandraDaemon.Server
 
         public void register(Event.Type type, Channel ch)
         {
+            if (type == Event.Type.GRACEFUL_DISCONNECT && !DatabaseDescriptor.getGracefulDisconnectEnabled())
+                return;
             groups.get(type).add(ch);
         }
 
@@ -362,12 +446,15 @@ public class Server implements CassandraDaemon.Server
 
         int countConnectedClients()
         {
-            /*
-              - When server is running: allChannels contains all clients' connections (channels)
-                plus one additional channel used for the server's own bootstrap.
-               - When server is stopped: the size is 0
-            */
-            return allChannels.size() != 0 ? allChannels.size() - 1 : 0;
+            // allChannels may also contain the server's own bind channel, but it is removed (closed) early
+            // during shutdown, so count client channels explicitly rather than assuming size() - 1.
+            int count = 0;
+            for (Channel c : allChannels)
+            {
+                if (!(c instanceof ServerChannel))
+                    count++;
+            }
+            return count;
         }
 
         int countConnectedClients(Predicate<ServerConnection> predicate)

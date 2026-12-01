@@ -223,12 +223,6 @@ public class StorageServiceTest extends TestBaseImpl
     }
 
     @Test
-    public void testDefaultValueOfGracefulDisconnectEnabledIsFalse()
-    {
-        Assertions.assertThat(StorageService.instance.getGracefulDisconnectEnabled()).isFalse();
-    }
-
-    @Test
     public void testColumnIndexCacheSizeInKiB()
     {
         StorageService storageService = StorageService.instance;

@@ -112,8 +112,16 @@ public class SimpleClient implements Closeable
     private final EncryptionOptions.ClientEncryptionOptions encryptionOptions;
     private final int largeMessageThreshold;
     private final boolean closeOnWriteFailure;
+    // Test-only: simulates an uncooperative client that ignores GRACEFUL_DISCONNECT instead of closing
+    // its channel, so the server is forced to close it once the grace period expires.
+    private final boolean ignoreGracefulDisconnect;
+    // Guarded by drainLock: admission of new requests and the decision to close after GRACEFUL_DISCONNECT
+    // must be atomic, so a request admitted just before the event is never cut off by the close.
+    private final Object drainLock = new Object();
+    private volatile boolean draining = false;
+    private int inFlight = 0;
 
-    protected final ResponseHandler responseHandler = new ResponseHandler();
+    protected final ResponseHandler responseHandler = new ResponseHandler(this);
     protected final Connection.Tracker tracker = new ConnectionTracker();
     protected final ProtocolVersion version;
     // We don't track connection really, so we don't need one Connection per channel
@@ -133,6 +141,7 @@ public class SimpleClient implements Closeable
         private boolean useBeta = false;
         private int largeMessageThreshold = FrameEncoder.Payload.MAX_SIZE;
         private boolean closeOnWriteFailure = true;
+        private boolean ignoreGracefulDisconnect = false;
 
         private Builder(String host, int port)
         {
@@ -174,6 +183,17 @@ public class SimpleClient implements Closeable
             return this;
         }
 
+        /**
+         * Test-only: makes the built client ignore any {@code GRACEFUL_DISCONNECT} event instead of
+         * closing its channel in response, simulating an uncooperative client that has to be
+         * force-disconnected once the server's grace period expires.
+         */
+        public Builder ignoreGracefulDisconnect()
+        {
+            ignoreGracefulDisconnect = true;
+            return this;
+        }
+
         public SimpleClient build()
         {
             if (version.isBeta() && !useBeta)
@@ -195,6 +215,7 @@ public class SimpleClient implements Closeable
         this.encryptionOptions = builder.encryptionOptions.applyConfig();
         this.largeMessageThreshold = builder.largeMessageThreshold;
         this.closeOnWriteFailure = builder.closeOnWriteFailure;
+        this.ignoreGracefulDisconnect = builder.ignoreGracefulDisconnect;
     }
 
     public SimpleClient(String host, int port, ProtocolVersion version, EncryptionOptions.ClientEncryptionOptions encryptionOptions)
@@ -225,6 +246,7 @@ public class SimpleClient implements Closeable
                                         Math.max(FrameEncoderCrc.HEADER_AND_TRAILER_LENGTH,
                                                  FrameEncoderLZ4.HEADER_AND_TRAILER_LENGTH);
         this.closeOnWriteFailure = true;
+        this.ignoreGracefulDisconnect = false;
     }
 
     public SimpleClient(String host, int port)
@@ -272,6 +294,24 @@ public class SimpleClient implements Closeable
     public boolean isOpen()
     {
         return channel.isOpen();
+    }
+
+    /**
+     * @return true once this client has received a {@code GRACEFUL_DISCONNECT} event and is closing
+     * (or has closed) its connection in response - i.e. it was warned before the connection died.
+     */
+    public boolean isDraining()
+    {
+        return draining;
+    }
+
+    /**
+     * @return true if the underlying channel is still open. False both when this client closed it
+     * cooperatively (after {@link #isDraining()}) and when the server severed it without warning.
+     */
+    public boolean isConnected()
+    {
+        return channel != null && channel.isOpen();
     }
 
     public void setEventHandler(EventHandler eventHandler)
@@ -360,6 +400,7 @@ public class SimpleClient implements Closeable
 
     public Message.Response execute(Message.Request request, boolean throwOnErrorResponse)
     {
+        beginRequests(1);
         try
         {
             request.attach(connection);
@@ -375,16 +416,23 @@ public class SimpleClient implements Closeable
         {
             throw new UncheckedInterruptedException(e);
         }
+        finally
+        {
+            endRequests(1);
+        }
     }
 
     public Map<Message.Request, Message.Response> execute(List<Message.Request> requests)
     {
+        int admitted = 0;
         try
         {
             Map<Message.Request, Message.Response> rrMap = new HashMap<>();
 
             if (version.isGreaterOrEqualTo(ProtocolVersion.V5))
             {
+                beginRequests(requests.size());
+                admitted = requests.size();
                 for (int i = 0; i < requests.size(); i++)
                 {
                     Message.Request message = requests.get(i);
@@ -417,6 +465,11 @@ public class SimpleClient implements Closeable
         {
             throw new UncheckedInterruptedException(e);
         }
+        finally
+        {
+            if (admitted > 0)
+                endRequests(admitted);
+        }
     }
 
     /**
@@ -429,6 +482,45 @@ public class SimpleClient implements Closeable
     {
         Envelope source = message.getSource();
         return source == null ? 0 : source.header.streamId;
+    }
+
+    /**
+     * Admits {@code count} requests, failing if a {@code GRACEFUL_DISCONNECT} has already been received.
+     */
+    private void beginRequests(int count)
+    {
+        synchronized (drainLock)
+        {
+            if (draining)
+                throw new RuntimeException("Connection is draining (GRACEFUL_DISCONNECT received)");
+            inFlight += count;
+        }
+    }
+
+    /**
+     * Marks {@code count} admitted requests as complete, closing the connection once the last one finishes
+     * if a {@code GRACEFUL_DISCONNECT} was received in the meantime.
+     */
+    private void endRequests(int count)
+    {
+        synchronized (drainLock)
+        {
+            inFlight -= count;
+            if (draining && inFlight == 0)
+                channel.close();
+        }
+    }
+
+    private void handleGracefulDisconnect()
+    {
+        channel.closeFuture().addListener(f -> bootstrap.group().shutdownGracefully());
+        synchronized (drainLock)
+        {
+            draining = true;
+            // Stop admitting new requests, and close as soon as every already-admitted request has its response.
+            if (inFlight == 0)
+                channel.close();
+        }
     }
 
     public interface EventHandler
@@ -738,6 +830,12 @@ public class SimpleClient implements Closeable
     {
         public final BlockingQueue<Message.Response> responses = new SynchronousQueue<>(true);
         public EventHandler eventHandler;
+        private final SimpleClient client;
+
+        public ResponseHandler(SimpleClient client)
+        {
+            this.client = client;
+        }
 
         @Override
         public void channelRead0(ChannelHandlerContext ctx, Message.Response r)
@@ -755,8 +853,16 @@ public class SimpleClient implements Closeable
 
                 if (r instanceof EventMessage)
                 {
+                    Event event = ((EventMessage) r).event;
                     if (eventHandler != null)
-                        eventHandler.onEvent(((EventMessage) r).event);
+                        eventHandler.onEvent(event);
+
+                    if (event.type == Event.Type.GRACEFUL_DISCONNECT)
+                    {
+                        logger.info("Received GRACEFUL_DISCONNECT. Entering draining mode.");
+                        if (!client.ignoreGracefulDisconnect)
+                            client.handleGracefulDisconnect();
+                    }
                 }
                 else
                     responses.put(r);

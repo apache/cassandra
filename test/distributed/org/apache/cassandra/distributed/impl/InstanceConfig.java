@@ -159,6 +159,8 @@ public class InstanceConfig implements IInstanceConfig
 
                 .set("trickle_fsync", "true")
 
+                .set("graceful_disconnect_enabled", "true")
+
                 .set("sstable", Map.of(
                     "selected_format", "bti"))
 
