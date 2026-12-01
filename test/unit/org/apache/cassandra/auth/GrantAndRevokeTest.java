@@ -416,6 +416,27 @@ public class GrantAndRevokeTest extends CQLTester
     }
 
     @Test
+    public void testNoWarningsForGrantAndRevokeAll() throws Throwable
+    {
+        useSuperUser();
+
+        executeNet("CREATE KEYSPACE revoke_all WITH replication = {'class': 'SimpleStrategy', 'replication_factor': '1'}");
+        executeNet("CREATE TABLE revoke_all.t1 (id int PRIMARY KEY, val text)");
+        executeNet("CREATE USER '" + user + "' WITH PASSWORD '" + pass + "'");
+
+        // role already holds SELECT: GRANT ALL must not warn "already granted SELECT"
+        executeNet("GRANT SELECT ON TABLE revoke_all.t1 TO " + user);
+        ResultSet res = executeNet("GRANT ALL PERMISSIONS ON TABLE revoke_all.t1 TO " + user);
+        assertTrue(res.getExecutionInfo().getWarnings().isEmpty());
+
+        // role holds only SELECT: REVOKE ALL must not warn "not granted ALTER, DROP, ..."
+        executeNet("REVOKE ALL PERMISSIONS ON TABLE revoke_all.t1 FROM " + user);
+        executeNet("GRANT SELECT ON TABLE revoke_all.t1 TO " + user);
+        res = executeNet("REVOKE ALL PERMISSIONS ON TABLE revoke_all.t1 FROM " + user);
+        assertTrue(res.getExecutionInfo().getWarnings().isEmpty());
+    }
+
+    @Test
     public void testCreateTableLikeAuthorize() throws Throwable
     {
         useSuperUser();
