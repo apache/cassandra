@@ -78,7 +78,10 @@ public class LengthConstraint extends ConstraintFunction
         if (valueType.unwrap().getClass() == BytesType.class)
             return value.remaining();
         else
-            return ((String) valueType.compose(value)).length();
+        {
+            String string = (String) valueType.compose(value);
+            return string.codePointCount(0, string.length());
+        }
     }
 
     @Override

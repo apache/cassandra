@@ -609,14 +609,10 @@ final class ConstraintFuzzModel
         @Override
         Object random(RandomSource rs)
         {
-            return generate(rs, Metric.OCTET_LENGTH, rs.nextInt(0, 12), true);
+            return generate(rs, Metric.OCTET_LENGTH, rs.nextInt(0, 12));
         }
 
-        /**
-         * @param supplementary allow characters outside the BMP (they count as 2 for LENGTH(), see
-         *                      {@link KnownIssue#CONSTRAINT_LENGTH_COUNTS_UTF16_UNITS})
-         */
-        String generate(RandomSource rs, Metric metric, int target, boolean supplementary)
+        String generate(RandomSource rs, Metric metric, int target)
         {
             if (kind == Kind.BLOB)
             {
@@ -640,7 +636,7 @@ final class ConstraintFuzzModel
                 }
                 else
                 {
-                    c = rs.nextInt(12) == 0 && supplementary ? EMOJI : TEXT_CHARS[rs.nextInt(TEXT_CHARS.length)];
+                    c = rs.nextInt(12) == 0 ? EMOJI : TEXT_CHARS[rs.nextInt(TEXT_CHARS.length)];
                     cost = cost(c, metric);
                     if (cost > remaining)
                     {
@@ -656,7 +652,7 @@ final class ConstraintFuzzModel
 
         private static int cost(String c, Metric metric)
         {
-            return metric == Metric.LENGTH ? c.length() : c.getBytes(StandardCharsets.UTF_8).length;
+            return metric == Metric.LENGTH ? (int) c.codePoints().count() : c.getBytes(StandardCharsets.UTF_8).length;
         }
 
         /** The independent oracle for LENGTH() and OCTET_LENGTH(). */
@@ -666,7 +662,7 @@ final class ConstraintFuzzModel
             {
                 case BLOB: return raw.length() / 2;
                 case ASCII: return raw.length();
-                default: return metric == Metric.LENGTH ? raw.length() : raw.getBytes(StandardCharsets.UTF_8).length;
+                default: return metric == Metric.LENGTH ? (int) raw.codePoints().count() : raw.getBytes(StandardCharsets.UTF_8).length;
             }
         }
 
@@ -858,7 +854,7 @@ final class ConstraintFuzzModel
             int term = (int) (long) (Long) atom.term;
             for (int target : new int[]{ term - 1, term, term + 1 })
                 if (target >= 0)
-                    values.add(text.generate(rs, metric, target, metric != Metric.LENGTH));
+                    values.add(text.generate(rs, metric, target));
             return values;
         }
     }
@@ -1170,9 +1166,7 @@ final class ConstraintFuzzModel
             }
             if (domain instanceof TextDomain)
             {
-                // KnownIssue.CONSTRAINT_LENGTH_COUNTS_UTF16_UNITS
-                boolean supplementary = checks.stream().noneMatch(c -> c instanceof MetricCheck && ((MetricCheck) c).metric == Metric.LENGTH);
-                return ((TextDomain) domain).generate(rs, Metric.OCTET_LENGTH, rs.nextInt(0, 12), supplementary);
+                return ((TextDomain) domain).generate(rs, Metric.OCTET_LENGTH, rs.nextInt(0, 12));
             }
             return domain.random(rs);
         }
