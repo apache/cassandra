@@ -23,6 +23,7 @@ import org.junit.Test;
 import org.apache.cassandra.constraints.ConstraintFuzzModel.ConstrainedColumn;
 import org.apache.cassandra.constraints.ConstraintFuzzModel.Placement;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.utils.ByteBufferUtil;
 
 import static accord.utils.Property.qt;
 
@@ -61,5 +62,25 @@ public class ConstraintsWriteFuzzTest extends ConstraintFuzzTester
         assertInvalidThrowMessage("can not be set to null", InvalidRequestException.class, "DELETE v FROM %s WHERE pk = 1 AND ck = 1");
         assertInvalidThrowMessage("as it is null", InvalidRequestException.class, "UPDATE %s SET v = null WHERE pk = 1 AND ck = 1");
         assertRows(execute("SELECT pk, ck, v, s FROM %s"), row(1, 1, 5, null));
+    }
+
+    /** The unset NOT NULL column also refuses a whole batch, a conditional insert and an unset static column, leaving nothing behind. */
+    @Test
+    public void unsetNotNullRefusesTheWholeBatchAndConditionalInsert() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, v int NOT NULL, w int, s int static NOT NULL, PRIMARY KEY (pk, ck))");
+        assertInvalidThrowMessage("has to be specified", InvalidRequestException.class,
+                                  "BEGIN BATCH "
+                                  + "INSERT INTO %s (pk, ck, v, w, s) VALUES (1, 0, 1, 1, 1); "
+                                  + "INSERT INTO %<s (pk, ck, v, w, s) VALUES (1, 1, ?, 1, 1); "
+                                  + "APPLY BATCH", ByteBufferUtil.UNSET_BYTE_BUFFER);
+        assertRows(execute("SELECT pk, ck, v FROM %s"));
+        assertInvalidThrowMessage("has to be specified", InvalidRequestException.class,
+                                  "INSERT INTO %s (pk, ck, v, w, s) VALUES (2, 0, ?, 1, 1) IF NOT EXISTS", ByteBufferUtil.UNSET_BYTE_BUFFER);
+        assertRows(execute("SELECT pk, ck, v FROM %s"));
+        // only the static column is unset
+        assertInvalidThrowMessage("has to be specified", InvalidRequestException.class,
+                                  "UPDATE %s SET v = 1, s = ? WHERE pk = 1 AND ck = 0", ByteBufferUtil.UNSET_BYTE_BUFFER);
+        assertRows(execute("SELECT pk, ck, v FROM %s"));
     }
 }

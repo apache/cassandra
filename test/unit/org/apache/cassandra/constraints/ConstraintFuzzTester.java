@@ -39,6 +39,7 @@ import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.tcm.ClusterMetadata;
 import org.apache.cassandra.tcm.membership.NodeVersion;
+import org.apache.cassandra.utils.ByteBufferUtil;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
@@ -268,9 +269,6 @@ abstract class ConstraintFuzzTester extends CQLTester
         // an update that leaves the constrained column alone only means something for NOT NULL, which every statement has to name
         if (form == Form.UPDATE && candidate.kind == CandidateKind.OMIT && !t.column.hasNotNull())
             return Form.INSERT;
-        // KnownIssue.CONSTRAINT_NOT_NULL_BYPASSED_BY_UNSET
-        if (form == Form.INSERT_JSON && candidate.kind == CandidateKind.OMIT && t.column.hasNotNull())
-            return Form.INSERT;
         return form;
     }
 
@@ -293,7 +291,8 @@ abstract class ConstraintFuzzTester extends CQLTester
         int[] plain = { id, 0, 0, id };
         for (int i = 0; i < names.length; i++)
         {
-            if (names[i].equals(t.columnName()) && candidate.kind == CandidateKind.OMIT)
+            // a bound statement names the column and leaves it unset, which is another way not to write it
+            if (names[i].equals(t.columnName()) && candidate.kind == CandidateKind.OMIT && !bind)
                 continue;
             columns.add(names[i]);
             values.add(bind ? "?" : slot(t, candidate, names[i], plain[i]));
@@ -310,9 +309,8 @@ abstract class ConstraintFuzzTester extends CQLTester
         {
             if (names[i].equals(t.columnName()))
             {
-                if (candidate.kind == CandidateKind.OMIT)
-                    continue;
-                binds.add(candidate.kind == CandidateKind.NULL ? null : t.column.domain.bytes(candidate.value));
+                binds.add(candidate.kind == CandidateKind.OMIT ? ByteBufferUtil.UNSET_BYTE_BUFFER
+                          : candidate.kind == CandidateKind.NULL ? null : t.column.domain.bytes(candidate.value));
             }
             else
             {
