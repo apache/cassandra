@@ -30,7 +30,9 @@ import java.util.Map;
 
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.util.BufferRecyclers;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.ObjectWriter;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.fasterxml.jackson.datatype.jsr310.ser.InstantSerializer;
@@ -47,6 +49,7 @@ public final class JsonUtils
 {
     public static final ObjectMapper JSON_OBJECT_MAPPER = new ObjectMapper(new JsonFactory()); // checkstyle: permit this instantiation
     public static final ObjectWriter JSON_OBJECT_PRETTY_WRITER;
+    private static final ObjectReader STRICT_JSON_READER;
 
     private static class GlobalInstantSerializer extends InstantSerializer
     {
@@ -63,6 +66,7 @@ public final class JsonUtils
     {
         JSON_OBJECT_MAPPER.registerModule(new JavaTimeModule().addSerializer(Instant.class, new GlobalInstantSerializer()));
         JSON_OBJECT_PRETTY_WRITER = JSON_OBJECT_MAPPER.writerWithDefaultPrettyPrinter();
+        STRICT_JSON_READER = JSON_OBJECT_MAPPER.readerFor(Object.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     }
 
     private JsonUtils()
@@ -95,6 +99,22 @@ public final class JsonUtils
         try
         {
             return JSON_OBJECT_MAPPER.readValue(json, Object.class);
+        }
+        catch (IOException ex)
+        {
+            throw new MarshalException("Error decoding JSON string: " + ex.getMessage());
+        }
+    }
+
+    /**
+     * Like {@link #decodeJson(String)}, but refuses a string with anything but whitespace after the first JSON
+     * document (e.g. {@code {"a":1} garbage}), which {@link #decodeJson(String)} silently ignores.
+     */
+    public static Object decodeJsonStrict(String json)
+    {
+        try
+        {
+            return STRICT_JSON_READER.readValue(json);
         }
         catch (IOException ex)
         {

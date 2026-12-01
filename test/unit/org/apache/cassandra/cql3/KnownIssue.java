@@ -49,8 +49,6 @@ public enum KnownIssue
                                       "When DROP TABLE is done, this is currently not plumbed through to Journals snapshot logic, which leads to unknown keyspace/table errors"),
     CONSTRAINT_NOT_NULL_BYPASSED_BY_UNSET("",
                                           "NOT NULL is checked at prepare time against the columns named in the statement, so a column that is named but not written (an unset bind variable, or any column of an INSERT ... JSON ... DEFAULT UNSET) is not refused"),
-    CONSTRAINT_JSON_ACCEPTS_TRAILING_CONTENT("",
-                                              "JSON() constraint accepts a value with content after the first valid JSON document, e.g. '{\"a\":1} garbage'"),
     CONSTRAINT_NEQ_OUTSIDE_RANGE_REJECTED("",
                                           "Satisfiability check rejects a satisfiable pair such as 'v > 5 AND v != 3' (the != term is outside the other constraint's range) as 'not satisfiable'"),
     CONSTRAINT_THREE_CONSTRAINTS_NOT_CHECKED("",

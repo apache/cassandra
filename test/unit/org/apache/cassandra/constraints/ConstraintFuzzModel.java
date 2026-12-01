@@ -945,11 +945,12 @@ final class ConstraintFuzzModel
     }
 
     static final List<String> VALID_JSON = List.of("{}", "[]", "{\"a\":1}", "[1,2,3]", "\"str\"", "123", "-1.5e3", "true", "null",
-                                                   "{\"a\":{\"b\":[1,{\"c\":null}]}}", " { \"a\" : 1 } ", "{\"u\":\"\\u00e9\"}");
+                                                   "{\"a\":{\"b\":[1,{\"c\":null}]}}", " { \"a\" : 1 } ", "{\"u\":\"\\u00e9\"}",
+                                                   "{} \n", "\t[1]  ");
     static final List<String> INVALID_JSON = List.of("{", "}", "[1,2", "[1,]", "{\"a\":}", "{a:1}", "{'a':1}", "abc", "tru", "{\"a\":1,}",
-                                                     "[1 2]", "{\"a\" 1}", "\"unterminated", "", "1.2.3", "[}");
-    /** Valid JSON documents followed by something else, see {@link KnownIssue#CONSTRAINT_JSON_ACCEPTS_TRAILING_CONTENT}. */
-    static final List<String> JSON_WITH_TRAILING_CONTENT = List.of("{\"a\":1} garbage", "[1,2] ]", "1 2");
+                                                     "[1 2]", "{\"a\" 1}", "\"unterminated", "", "1.2.3", "[}",
+                                                     // a valid document followed by something else
+                                                     "{\"a\":1} garbage", "[1,2] ]", "1 2", "{} {}", "null x");
 
     static final class JsonCheck extends Check
     {
@@ -1160,7 +1161,7 @@ final class ConstraintFuzzModel
         {
             if (checks.stream().anyMatch(c -> c instanceof JsonCheck))
             {
-                // a random string is, too often, valid JSON ("7") or valid JSON followed by something else: stay with known documents
+                // the oracle cannot tell whether a random string is JSON ("7" is): stay with known documents
                 List<String> pool = rs.nextBoolean() ? VALID_JSON : INVALID_JSON;
                 return pool.get(rs.nextInt(pool.size()));
             }
