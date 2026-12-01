@@ -68,6 +68,13 @@ public class OctetLengthConstraint extends ConstraintFunction
     }
 
     @Override
+    public Integer smallestResult()
+    {
+        // a length is never negative
+        return 0;
+    }
+
+    @Override
     public void prepare(String term) throws InvalidConstraintDefinitionException
     {
         try

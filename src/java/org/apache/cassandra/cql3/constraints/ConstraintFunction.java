@@ -105,6 +105,15 @@ public abstract class ConstraintFunction
         maybeThrowOnNonEmptyArguments(name);
     }
 
+    /**
+     * @return the smallest value this function can return, null when its result is only limited by its type.
+     * Constraints which only hold for smaller values can never be satisfied and are rejected.
+     */
+    public Integer smallestResult()
+    {
+        return null;
+    }
+
     /** Pre-computes state derived from the term. */
     public void prepare(String term) throws InvalidConstraintDefinitionException
     {

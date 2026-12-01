@@ -25,11 +25,24 @@ import org.junit.Test;
 
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.Operator;
+import org.apache.cassandra.cql3.constraints.ColumnConstraint;
 import org.apache.cassandra.cql3.constraints.ColumnConstraints;
 import org.apache.cassandra.cql3.constraints.FunctionColumnConstraint;
+import org.apache.cassandra.cql3.constraints.InvalidConstraintDefinitionException;
 import org.apache.cassandra.cql3.constraints.ScalarColumnConstraint;
 import org.apache.cassandra.cql3.constraints.ScalarColumnConstraint.Raw;
+import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.ByteType;
+import org.apache.cassandra.db.marshal.DecimalType;
+import org.apache.cassandra.db.marshal.DoubleType;
+import org.apache.cassandra.db.marshal.FloatType;
+import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.IntegerType;
+import org.apache.cassandra.db.marshal.LongType;
+import org.apache.cassandra.db.marshal.ShortType;
+import org.apache.cassandra.db.marshal.SimpleDateType;
+import org.apache.cassandra.db.marshal.TimeType;
+import org.apache.cassandra.db.marshal.TimestampType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.schema.ColumnMetadata;
 
@@ -47,6 +60,7 @@ public class ConstraintsSatisfiabilityTest
 {
     private static final ColumnIdentifier columnIdentifier = new ColumnIdentifier("a_column", false);
     private static final ColumnIdentifier lengthFunctionIdentifier = new ColumnIdentifier("LENGTH", false);
+    private static final ColumnIdentifier octetLengthFunctionIdentifier = new ColumnIdentifier("OCTET_LENGTH", false);
     private static final ColumnMetadata regularIntColumn = new ColumnMetadata("a", "b", columnIdentifier, IntegerType.instance, ColumnMetadata.NO_UNIQUE_ID, -1, ColumnMetadata.Kind.REGULAR, null);
     private static final ColumnMetadata regularStringColumn = new ColumnMetadata("a", "b", columnIdentifier, UTF8Type.instance, ColumnMetadata.NO_UNIQUE_ID, -1, ColumnMetadata.Kind.REGULAR, null);
 
@@ -146,6 +160,139 @@ public class ConstraintsSatisfiabilityTest
         // this has duplicate a_column != 3
         assertThatThrownBy(() -> new ColumnConstraints(of(scalar(LT, 5), scalar(GT, 0), scalar(NEQ, 3), scalar(NEQ, 3))).validate(regularIntColumn))
         .hasMessage("There are duplicate constraint definitions on column 'a_column': a_column != 3");
+    }
+
+    @Test
+    public void testConstraintsBeyondValuesOfType()
+    {
+        // type, its smallest value, its largest value
+        Object[][] types = {
+            { ByteType.instance, "-128", "127" },
+            { ShortType.instance, "-32768", "32767" },
+            { Int32Type.instance, "-2147483648", "2147483647" },
+            { LongType.instance, "-9223372036854775808", "9223372036854775807" },
+            { TimeType.instance, "'00:00:00.000000000'", "'23:59:59.999999999'" },
+            { TimestampType.instance, "-9223372036854775808", "9223372036854775807" },
+            { SimpleDateType.instance, "0", "4294967295" },
+        };
+
+        for (Object[] type : types)
+        {
+            ColumnMetadata column = column((AbstractType<?>) type[0]);
+            String smallest = (String) type[1];
+            String largest = (String) type[2];
+
+            // every value of the type, and the limits themselves, are allowed
+            new ColumnConstraints(of(scalar(GTE, smallest), scalar(LTE, largest))).validate(column);
+            new ColumnConstraints(of(scalar(EQ, smallest))).validate(column);
+            new ColumnConstraints(of(scalar(EQ, largest))).validate(column);
+            new ColumnConstraints(of(scalar(GT, smallest))).validate(column);
+            new ColumnConstraints(of(scalar(LT, largest))).validate(column);
+
+            // nothing is above the largest value or below the smallest one
+            assertNotSatisfiable(column, scalar(GT, largest));
+            assertNotSatisfiable(column, scalar(LT, smallest));
+            assertNotSatisfiable(column, scalar(GTE, largest), scalar(NEQ, largest));
+            assertNotSatisfiable(column, scalar(LTE, smallest), scalar(NEQ, smallest));
+        }
+
+        // types without limits
+        for (AbstractType<?> type : List.of(IntegerType.instance, DecimalType.instance, DoubleType.instance, FloatType.instance))
+        {
+            ColumnMetadata column = column(type);
+            new ColumnConstraints(of(scalar(GT, "9223372036854775807"))).validate(column);
+            new ColumnConstraints(of(scalar(LT, "-9223372036854775808"))).validate(column);
+        }
+    }
+
+    @Test
+    public void testWholeNumberGaps()
+    {
+        for (AbstractType<?> type : List.of(ByteType.instance, ShortType.instance, Int32Type.instance, LongType.instance, IntegerType.instance))
+        {
+            ColumnMetadata column = column(type);
+            assertNotSatisfiable(column, scalar(GT, "5"), scalar(LT, "6"));
+            assertNotSatisfiable(column, scalar(GT, "5"), scalar(LT, "8"), scalar(NEQ, "6"), scalar(NEQ, "7"));
+            new ColumnConstraints(of(scalar(GT, "5"), scalar(LTE, "6"))).validate(column);
+            new ColumnConstraints(of(scalar(GT, "5"), scalar(LT, "7"))).validate(column);
+        }
+
+        // there are values between 5 and 6 here
+        for (AbstractType<?> type : List.of(DecimalType.instance, DoubleType.instance, FloatType.instance))
+            new ColumnConstraints(of(scalar(GT, "5"), scalar(LT, "6"))).validate(column(type));
+    }
+
+    @Test
+    public void testNotEqualOutsideOfBoundIsSatisfiable()
+    {
+        // the excluded value does not have to be one the other constraint allows
+        for (ColumnMetadata column : List.of(regularIntColumn, column(Int32Type.instance)))
+        {
+            new ColumnConstraints(of(scalar(GT, "5"), scalar(NEQ, "3"))).validate(column);
+            new ColumnConstraints(of(scalar(NEQ, "3"), scalar(GT, "5"))).validate(column);
+            new ColumnConstraints(of(scalar(LT, "0"), scalar(NEQ, "10"))).validate(column);
+            new ColumnConstraints(of(scalar(NEQ, "10"), scalar(LT, "0"))).validate(column);
+            new ColumnConstraints(of(scalar(GTE, "5"), scalar(NEQ, "3"))).validate(column);
+            new ColumnConstraints(of(scalar(LTE, "0"), scalar(NEQ, "10"))).validate(column);
+        }
+    }
+
+    @Test
+    public void testNotEqualsDoNotHideContradiction()
+    {
+        // v > 5 AND v != 3 AND v < 0 AND v != 10
+        assertNotSatisfiable(regularIntColumn, scalar(GT, "5"), scalar(NEQ, "3"), scalar(LT, "0"), scalar(NEQ, "10"));
+        // v > 10 AND v < 5 AND v != 7
+        assertNotSatisfiable(regularIntColumn, scalar(GT, "10"), scalar(LT, "5"), scalar(NEQ, "7"));
+        // the same in any order
+        assertNotSatisfiable(regularIntColumn, scalar(NEQ, "7"), scalar(LT, "5"), scalar(GT, "10"));
+        // and it stays valid when the bounds do leave values
+        new ColumnConstraints(of(scalar(GT, "5"), scalar(LT, "10"), scalar(NEQ, "7"))).validate(regularIntColumn);
+    }
+
+    @Test
+    public void testLengthIsNeverNegative()
+    {
+        for (ColumnIdentifier function : List.of(lengthFunctionIdentifier, octetLengthFunctionIdentifier))
+        {
+            // lengths of zero and more are possible
+            new ColumnConstraints(of(function(function, LTE, "0"))).validate(regularStringColumn);
+            new ColumnConstraints(of(function(function, EQ, "0"))).validate(regularStringColumn);
+            new ColumnConstraints(of(function(function, GTE, "0"))).validate(regularStringColumn);
+            new ColumnConstraints(of(function(function, GT, "-5"))).validate(regularStringColumn);
+            new ColumnConstraints(of(function(function, NEQ, "-1"))).validate(regularStringColumn);
+            new ColumnConstraints(of(function(function, GT, "-5"), function(function, LT, "1"))).validate(regularStringColumn);
+
+            // negative ones are not
+            assertNotSatisfiable(regularStringColumn, function(function, LT, "0"));
+            assertNotSatisfiable(regularStringColumn, function(function, LTE, "-1"));
+            assertNotSatisfiable(regularStringColumn, function(function, EQ, "-1"));
+            assertNotSatisfiable(regularStringColumn, function(function, GT, "-5"), function(function, LT, "0"));
+            assertNotSatisfiable(regularStringColumn, function(function, LTE, "0"), function(function, NEQ, "0"));
+        }
+    }
+
+    private static FunctionColumnConstraint function(ColumnIdentifier function, Operator operator, String term)
+    {
+        return new FunctionColumnConstraint.Raw(function, List.of(), operator, term).prepare();
+    }
+
+    private static void assertNotSatisfiable(ColumnMetadata column, ColumnConstraint<?>... constraints)
+    {
+        assertThatThrownBy(() -> new ColumnConstraints(List.of(constraints)).validate(column))
+        .describedAs("%s on %s", List.of(constraints), column.type.asCQL3Type())
+        .isInstanceOf(InvalidConstraintDefinitionException.class)
+        .hasMessageContaining("are not satisfiable");
+    }
+
+    private static ColumnMetadata column(AbstractType<?> type)
+    {
+        return new ColumnMetadata("a", "b", columnIdentifier, type, ColumnMetadata.NO_UNIQUE_ID, -1, ColumnMetadata.Kind.REGULAR, null);
+    }
+
+    private static ScalarColumnConstraint scalar(Operator operator, String term)
+    {
+        return new Raw(columnIdentifier, operator, term).prepare();
     }
 
     private interface QuadFunction<T>
