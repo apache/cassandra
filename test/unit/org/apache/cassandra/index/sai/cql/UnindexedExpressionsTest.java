@@ -323,4 +323,119 @@ public class UnindexedExpressionsTest extends SAITester
         execute("INSERT INTO %s (k, l, v) VALUES (2, [5], 1)");
         beforeAndAfterFlush(() -> assertRows(execute("SELECT k FROM %s WHERE v = 1 AND l BETWEEN [0] AND [2] ALLOW FILTERING"), row(1)));
     }
+
+    @Test
+    public void inOnFrozenUdtAfterAlterTypeAdd() throws Throwable
+    {
+        String type = KEYSPACE + '.' + createType("CREATE TYPE %s (f0 text)");
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, r frozen<" + type + ">, v int)");
+        createIndex("CREATE INDEX ON %s(v) USING 'sai'");
+
+        execute("INSERT INTO %s (pk, r, v) VALUES (0, {f0: 'x'}, 0)");
+        schemaChange("ALTER TYPE " + type + " ADD n0 bigint");
+        execute("INSERT INTO %s (pk, r, v) VALUES (1, {f0: 'y', n0: 5}, 0)");
+        execute("INSERT INTO %s (pk, r, v) VALUES (2, {f0: 'w', n0: null}, 0)");
+
+        beforeAndAfterFlush(() -> {
+            assertRows(execute("SELECT pk FROM %s WHERE r = {f0: 'x'} AND v = 0 ALLOW FILTERING"), row(0));
+            assertRows(execute("SELECT pk FROM %s WHERE r = {f0: 'x', n0: null} AND v = 0 ALLOW FILTERING"), row(0));
+
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE r IN ({f0: 'x', n0: null}, {f0: 'y', n0: 5}, {f0: 'w', n0: null}) AND v = 0 ALLOW FILTERING"),
+                                    row(0), row(1), row(2));
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE r IN ({f0: 'x'}, {f0: 'y', n0: 5}, {f0: 'w'}) AND v = 0 ALLOW FILTERING"),
+                                    row(0), row(1), row(2));
+        });
+    }
+
+    @Test
+    public void inOnStaticFrozenUdtAfterAlterTypeAdd() throws Throwable
+    {
+        String type = KEYSPACE + '.' + createType("CREATE TYPE %s (f0 text)");
+        createTable("CREATE TABLE %s (pk int, ck int, s frozen<" + type + "> static, v int, PRIMARY KEY (pk, ck))");
+        createIndex("CREATE INDEX ON %s(v) USING 'sai'");
+
+        execute("INSERT INTO %s (pk, ck, s, v) VALUES (0, 0, {f0: 'x'}, 0)");
+        schemaChange("ALTER TYPE " + type + " ADD n0 bigint");
+        execute("INSERT INTO %s (pk, ck, s, v) VALUES (1, 0, {f0: 'y', n0: 5}, 0)");
+        execute("INSERT INTO %s (pk, ck, s, v) VALUES (2, 0, {f0: 'w', n0: null}, 0)");
+
+        beforeAndAfterFlush(() -> {
+            assertRows(execute("SELECT pk FROM %s WHERE s = {f0: 'x', n0: null} AND v = 0 ALLOW FILTERING"), row(0));
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE s IN ({f0: 'x', n0: null}, {f0: 'y', n0: 5}, {f0: 'w', n0: null}) AND v = 0 ALLOW FILTERING WITH excluded_indexes = {*}"),
+                                    row(0), row(1), row(2));
+
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE s IN ({f0: 'x', n0: null}, {f0: 'y', n0: 5}, {f0: 'w', n0: null}) AND v = 0 ALLOW FILTERING"),
+                                    row(0), row(1), row(2));
+        });
+    }
+
+    @Test
+    public void containsOnCollectionOfFrozenUdtAfterAlterTypeAdd() throws Throwable
+    {
+        String type = KEYSPACE + '.' + createType("CREATE TYPE %s (f0 text)");
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, l list<frozen<" + type + ">>, m map<frozen<" + type + ">, int>, v int)");
+        createIndex("CREATE INDEX ON %s(v) USING 'sai'");
+
+        execute("INSERT INTO %s (pk, l, m, v) VALUES (0, [{f0: 'x'}], {{f0: 'x'}: 1}, 0)");
+        schemaChange("ALTER TYPE " + type + " ADD n0 bigint");
+        execute("INSERT INTO %s (pk, l, m, v) VALUES (1, [{f0: 'y', n0: 5}], {{f0: 'y', n0: 5}: 1}, 0)");
+
+        beforeAndAfterFlush(() -> {
+            assertRows(execute("SELECT pk FROM %s WHERE l CONTAINS {f0: 'x', n0: null} AND v = 0 ALLOW FILTERING"), row(0));
+            assertRows(execute("SELECT pk FROM %s WHERE m CONTAINS KEY {f0: 'x', n0: null} AND v = 0 ALLOW FILTERING"), row(0));
+        });
+    }
+
+    @Test
+    public void eqOnMapEntryOfFrozenUdtAfterAlterTypeAdd() throws Throwable
+    {
+        String type = KEYSPACE + '.' + createType("CREATE TYPE %s (f0 text)");
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, m map<int, frozen<" + type + ">>, v int)");
+        createIndex("CREATE INDEX ON %s(v) USING 'sai'");
+
+        execute("INSERT INTO %s (pk, m, v) VALUES (0, {1: {f0: 'x'}}, 0)");
+        schemaChange("ALTER TYPE " + type + " ADD n0 bigint");
+
+        beforeAndAfterFlush(() -> {
+            assertRows(execute("SELECT pk FROM %s WHERE m[1] = {f0: 'x', n0: null} AND v = 0 ALLOW FILTERING WITH excluded_indexes = {*}"), row(0));
+            assertRows(execute("SELECT pk FROM %s WHERE m[1] = {f0: 'x', n0: null} AND v = 0 ALLOW FILTERING"), row(0));
+        });
+    }
+
+    @Test
+    public void eqOnUnindexedTupleWithNonCanonicalVarint() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, t tuple<varint, text>, v int)");
+        createIndex("CREATE INDEX ON %s(v) USING 'sai'");
+
+        // 0x0005 is a non-minimal (zero-padded) two's-complement encoding of the same varint value as 5
+        execute("INSERT INTO %s (pk, t, v) VALUES (0, (blob_as_varint(0x0005), 'x'), 0)");
+
+        beforeAndAfterFlush(() -> assertRows(execute("SELECT pk FROM %s WHERE t = (5, 'x') AND v = 0 ALLOW FILTERING"), row(0)));
+    }
+
+    @Test
+    public void eqOnUnindexedFrozenListWithNonCanonicalVarint() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, l frozen<list<varint>>, v int)");
+        createIndex("CREATE INDEX ON %s(v) USING 'sai'");
+
+        // 0x0005 is a non-minimal (zero-padded) two's-complement encoding of the same varint value as 5
+        execute("INSERT INTO %s (pk, l, v) VALUES (0, [blob_as_varint(0x0005)], 0)");
+
+        beforeAndAfterFlush(() -> assertRows(execute("SELECT pk FROM %s WHERE l = [5] AND v = 0 ALLOW FILTERING"), row(0)));
+    }
+
+    @Test
+    public void betweenOnUnindexedFrozenListOfVarint() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, l frozen<list<varint>>, v int)");
+        createIndex("CREATE INDEX ON %s(v) USING 'sai'");
+
+        execute("INSERT INTO %s (pk, l, v) VALUES (0, [-1], 0)");
+
+        // Raw unsigned byte comparison of varint's two's-complement encoding treats -1 (0xFF) as greater than
+        // 5 (0x05), which would incorrectly exclude -1 from this range even though -5 <= -1 <= 5 numerically.
+        beforeAndAfterFlush(() -> assertRows(execute("SELECT pk FROM %s WHERE v = 0 AND l BETWEEN [-5] AND [5] ALLOW FILTERING"), row(0)));
+    }
 }
