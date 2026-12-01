@@ -49,8 +49,6 @@ public enum KnownIssue
                                       "When DROP TABLE is done, this is currently not plumbed through to Journals snapshot logic, which leads to unknown keyspace/table errors"),
     CONSTRAINT_LENGTH_COUNTS_UTF16_UNITS("",
                                          "LENGTH() constraint is documented as counting characters but String.length() is used, so a supplementary character (e.g. an emoji) counts as 2"),
-    CONSTRAINT_LENGTH_ON_DESC_BLOB_CLUSTERING("",
-                                              "LENGTH() on a blob clustering column with CLUSTERING ORDER BY ... DESC fails with a ClassCastException: LengthConstraint checks valueType.getClass() == BytesType.class, which is false for ReversedType"),
     CONSTRAINT_NOT_NULL_BYPASSED_BY_UNSET("",
                                           "NOT NULL is checked at prepare time against the columns named in the statement, so a column that is named but not written (an unset bind variable, or any column of an INSERT ... JSON ... DEFAULT UNSET) is not refused"),
     CONSTRAINT_JSON_ACCEPTS_TRAILING_CONTENT("",

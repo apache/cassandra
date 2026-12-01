@@ -84,8 +84,6 @@ abstract class ConstraintFuzzTester extends CQLTester
         final String qualified;
         final Placement placement;
         final String create;
-        /** the clustering column is ordered DESC */
-        boolean descending;
         ConstrainedColumn column;
         int nextId = 1;
         /** keys of PARTITION_KEY candidates already tried: a key cannot be used twice, a rejected value may come back accepted after an ALTER */
@@ -145,12 +143,11 @@ abstract class ConstraintFuzzTester extends CQLTester
             case STATIC: defs[2] = column.definition(STATIC, true); break;
             default: defs[3] = column.definition(REGULAR, false);
         }
-        boolean descending = placement == Placement.CLUSTERING && rs.nextBoolean() && !column.hasLengthOnBlob();
+        boolean descending = placement == Placement.CLUSTERING && rs.nextBoolean();
         String create = "CREATE TABLE %s (" + String.join(", ", defs) + ", PRIMARY KEY (" + PK + ", " + CK + "))"
                         + (descending ? " WITH CLUSTERING ORDER BY (" + CK + " DESC)" : "");
         String table = createTable(create);
         Fuzzed fuzzed = new Fuzzed(table, placement, column, create.replace("%s", KEYSPACE + '.' + table));
-        fuzzed.descending = descending;
         return fuzzed;
     }
 

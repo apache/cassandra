@@ -1074,13 +1074,6 @@ final class ConstraintFuzzModel
             this.checks = checks;
         }
 
-        /** KnownIssue.CONSTRAINT_LENGTH_ON_DESC_BLOB_CLUSTERING */
-        boolean hasLengthOnBlob()
-        {
-            return domain instanceof TextDomain && ((TextDomain) domain).kind == TextDomain.Kind.BLOB
-                   && checks.stream().anyMatch(c -> c instanceof MetricCheck && ((MetricCheck) c).metric == Metric.LENGTH);
-        }
-
         boolean hasNotNull()
         {
             return checks.stream().anyMatch(Check::isNotNull);

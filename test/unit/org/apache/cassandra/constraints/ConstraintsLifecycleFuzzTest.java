@@ -57,12 +57,7 @@ public class ConstraintsLifecycleFuzzTest extends ConstraintFuzzTester
             assertDefined(t);
 
             // ALTER ... CHECK replaces the constraints of the column
-            ConstrainedColumn altered;
-            do
-            {
-                altered = ConstraintFuzzModel.alteredColumn(rs, original, placement);
-            }
-            while (t.descending && altered.hasLengthOnBlob()); // KnownIssue.CONSTRAINT_LENGTH_ON_DESC_BLOB_CLUSTERING
+            ConstrainedColumn altered = ConstraintFuzzModel.alteredColumn(rs, original, placement);
             alter(t, altered);
             assertDefined(t);
             writeAndVerify(rs, t, WRITES_PER_STEP);
