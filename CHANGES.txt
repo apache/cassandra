@@ -1,4 +1,5 @@
 cep-45-mutation-tracking
+ * CEP-46: Validate nodetool cleanup with witnesses (CASSANDRA-20965)
  * CEP-45: nodetool import is not migration-aware (CASSANDRA-21631)
  * Fix MT shard update check always detecting changes and holding write lock even without schema changes (CASSANDRA-21885)
  * CEP-45: Wrap-around shard silently skipped during coordinated SSTable import for tracked tables (CASSANDRA-21723)
