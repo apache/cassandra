@@ -604,6 +604,12 @@ public enum CassandraRelevantProperties
     SNAPSHOT_NAME_VALIDATION("cassandra.snapshot.validation", "true"),
     SSL_ENABLE("ssl.enable"),
     SSL_STORAGE_PORT("cassandra.ssl_storage_port"),
+    /** Maximum UTF-8 byte length allowed for a client option key in a STARTUP message. */
+    STARTUP_CLIENT_OPTION_KEY_MAX_LENGTH("cassandra.startup_client_option.key_max_length", "256"),
+    /** Maximum number of client options allowed in a STARTUP message. */
+    STARTUP_CLIENT_OPTION_MAX_COUNT("cassandra.startup_client_option.max_count", "64"),
+    /** Maximum UTF-8 byte length allowed for a client option value in a STARTUP message. */
+    STARTUP_CLIENT_OPTION_VALUE_MAX_LENGTH("cassandra.startup_client_option.value_max_length", "1024"),
     START_GOSSIP("cassandra.start_gossip", "true"),
     START_NATIVE_TRANSPORT("cassandra.start_native_transport"),
     STORAGE_DIR("cassandra.storagedir"),
@@ -743,6 +749,7 @@ public enum CassandraRelevantProperties
     TYPE_UDT_CONFLICT_BEHAVIOR("cassandra.type.udt.conflict_behavior"),
     // See org.apache.cassandra.db.compaction.unified.Controller for the definition of the UCS parameters
     UCS_BASE_SHARD_COUNT("unified_compaction.base_shard_count", "4"),
+    UCS_MAX_SSTABLES_PER_SHARD_FACTOR("unified_compaction.max_sstables_per_shard_factor", "10"),
     UCS_MIN_SSTABLE_SIZE("unified_compaction.min_sstable_size", "100MiB"),
     UCS_OVERLAP_INCLUSION_METHOD("unified_compaction.overlap_inclusion_method"),
     UCS_PARALLELIZE_OUTPUT_SHARDS("unified_compaction.parallelize_output_shards", "true"),

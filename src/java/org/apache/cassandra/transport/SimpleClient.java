@@ -257,13 +257,34 @@ public class SimpleClient implements Closeable
         return this;
     }
 
+    public SimpleClient connect(Map<String, String> options) throws IOException
+    {
+        establishConnection();
+        connection.setThrowOnOverload("1".equals(options.get(StartupMessage.THROW_ON_OVERLOAD)));
+        // The server matches COMPRESSION case-insensitively, so match the same way here, or the server would start
+        // compressing while this client has no compressor set and nothing after STARTUP could be decoded.
+        if ("LZ4".equalsIgnoreCase(options.get(StartupMessage.COMPRESSION)))
+            connection.setCompressor(Compressor.LZ4Compressor.instance);
+        execute(new StartupMessage(options));
+        return this;
+    }
+
+    public boolean isOpen()
+    {
+        return channel.isOpen();
+    }
+
     public void setEventHandler(EventHandler eventHandler)
     {
         responseHandler.eventHandler = eventHandler;
     }
 
+    /**
+     * Establishes the TCP/Netty connection to the server, but does not send any messages. This is useful for testing
+     * the server's behavior when a client connects but does not send any messages.
+     */
     @VisibleForTesting
-    void establishConnection() throws IOException
+    public void establishConnection() throws IOException
     {
         // Configure the client.
         bootstrap = new Bootstrap()

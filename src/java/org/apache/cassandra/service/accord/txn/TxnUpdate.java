@@ -39,7 +39,9 @@ import accord.primitives.Participants;
 import accord.primitives.Ranges;
 import accord.primitives.RoutableKey;
 import accord.primitives.Timestamp;
+import accord.primitives.Txn;
 import accord.utils.ArrayBuffers.IntBuffers;
+import accord.utils.Functions;
 import accord.utils.Invariants;
 import accord.utils.SimpleBitSet;
 import accord.utils.SimpleBitSets;
@@ -47,6 +49,7 @@ import accord.utils.SortedArrays;
 
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.db.ConsistencyLevel;
+import org.apache.cassandra.db.SerializationHeader;
 import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.exceptions.RequestValidationException;
@@ -55,7 +58,7 @@ import org.apache.cassandra.io.UnversionedSerializer;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
-import org.apache.cassandra.service.PreserveTimestamp;
+import org.apache.cassandra.service.AccordTimestamps;
 import org.apache.cassandra.service.accord.AccordObjectSizes;
 import org.apache.cassandra.service.accord.IAccordService;
 import org.apache.cassandra.service.accord.api.PartitionKey;
@@ -65,6 +68,7 @@ import org.apache.cassandra.service.accord.serializers.TableMetadatasAndKeys;
 import org.apache.cassandra.service.accord.serializers.Version;
 import org.apache.cassandra.service.accord.txn.TxnCondition.SerializedTxnCondition;
 import org.apache.cassandra.service.accord.txn.TxnWrite.Fragment;
+import org.apache.cassandra.service.accord.txn.TxnWrite.LateBindWrite;
 import org.apache.cassandra.tcm.ClusterMetadata;
 import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.utils.ArraySerializers;
@@ -78,7 +82,7 @@ import static accord.utils.Invariants.requireArgument;
 import static accord.utils.SortedArrays.Search.CEIL;
 import static com.google.common.base.Preconditions.checkState;
 import static java.lang.Boolean.FALSE;
-import static org.apache.cassandra.service.accord.serializers.AccordSerializers.consistencyLevelSerializer;
+import static org.apache.cassandra.db.SerializationHeader.StableHeaderSerializer.STABLE;
 import static org.apache.cassandra.service.accord.txn.TxnUpdate.BlockFragment.NO_BLOCK_FRAGMENTS;
 import static org.apache.cassandra.service.accord.txn.TxnUpdate.ConditionalBlock.NO_CONDITIONAL_BLOCKS;
 import static org.apache.cassandra.utils.ArraySerializers.skipArray;
@@ -86,9 +90,6 @@ import static org.apache.cassandra.utils.ByteBufferUtil.readWithVIntLength;
 import static org.apache.cassandra.utils.ByteBufferUtil.serializedSizeWithVIntLength;
 import static org.apache.cassandra.utils.ByteBufferUtil.skipWithVIntLength;
 import static org.apache.cassandra.utils.ByteBufferUtil.writeWithVIntLength;
-import static org.apache.cassandra.utils.NullableSerializer.deserializeNullable;
-import static org.apache.cassandra.utils.NullableSerializer.serializeNullable;
-import static org.apache.cassandra.utils.NullableSerializer.serializedNullableSize;
 
 public final class TxnUpdate extends AccordUpdate
 {
@@ -618,8 +619,48 @@ public final class TxnUpdate extends AccordUpdate
         }
     }
 
-    private static final long EMPTY_SIZE = ObjectSizes.measure(new TxnUpdate(TableMetadatas.none(), Keys.EMPTY, Collections.emptyList(), null, PreserveTimestamp.no));
-    private static final int FLAG_PRESERVE_TIMESTAMPS = 0x1;
+    private static final long EMPTY_SIZE = ObjectSizes.measure(new TxnUpdate(TableMetadatas.none(), Keys.EMPTY, Collections.emptyList(), 0));
+
+    /** The transaction may be applied directly by any replica knowing only the transaction's applyAt */
+    public static final int FLAG_PERMIT_REPLICA_EXECUTION = 0x4;
+
+    /**
+     * The low bits encode {@link AccordTimestamps} by ordinal. Versions prior to the introduction of general purpose flags
+     * only read the lowest bit, as "preserve timestamps", which {@link AccordTimestamps} guarantees to be consistent with.
+     */
+    private static final int TIMESTAMPS_MASK = 0x3;
+
+    private static final int HAS_COMMIT_CL = 0x100;
+    private static final int COMMIT_CL_SHIFT = 16;
+    private static final int COMMIT_CL_MASK = 0xff;
+
+    public static int flags(@Nullable ConsistencyLevel commitCL, AccordTimestamps timestamps)
+    {
+        return flags(commitCL, timestamps, false);
+    }
+
+    private static boolean permitsReplicaExecution(@Nullable ConsistencyLevel commitCL, boolean performsNoRead)
+    {
+        return performsNoRead && (commitCL == null || commitCL == ConsistencyLevel.ANY);
+    }
+
+    public static int flags(@Nullable ConsistencyLevel commitCL, AccordTimestamps timestamps, boolean permitsReplicaExecution)
+    {
+        int flags = timestamps.ordinal();
+
+        if (permitsReplicaExecution)
+        {
+            requireArgument(commitCL == null || commitCL == ConsistencyLevel.ANY, "Replica execution incompatible with commit CL %s", commitCL);
+            flags |= FLAG_PERMIT_REPLICA_EXECUTION;
+        }
+
+        if (commitCL != null)
+        {
+            requireArgument((commitCL.code & ~COMMIT_CL_MASK) == 0, "Unsupported commit consistency level %s", commitCL);
+            flags |= HAS_COMMIT_CL | (commitCL.code << COMMIT_CL_SHIFT);
+        }
+        return flags;
+    }
 
     final TableMetadatas tables;
     final Keys keys;
@@ -690,13 +731,13 @@ public final class TxnUpdate extends AccordUpdate
      */
     final List<Block> blocks;
 
-    @Nullable
-    private final ConsistencyLevel cassandraCommitCL;
-
-    // Hints and batchlog want to write with the lower timestamp they generated when applying their writes via Accord
-    // so they don't resurrect data if they are applied at a later time. Accord should be fine with this because
-    // the writes are still deterministic from the perspective of coordinators/recovery coordinators.
-    private final PreserveTimestamp preserveTimestamps;
+    /*
+     * bit 0: preserve timestamps
+     * bit 1: replica executable
+     * bit 8: has commit CL (conditions serialization of third byte)
+     * bits 16-23: commit CL code (if has commit CL)
+     */
+    private final int flags;
 
     // Memoize computation of condition
     private Boolean anyConditionResult;
@@ -704,9 +745,19 @@ public final class TxnUpdate extends AccordUpdate
     @Nullable
     private transient volatile Object validationException = this;
 
-    public TxnUpdate(TableMetadatas tables, List<Fragment> fragments, TxnCondition condition, @Nullable ConsistencyLevel cassandraCommitCL, PreserveTimestamp preserveTimestamps)
+    public TxnUpdate(TableMetadatas tables, List<Fragment> fragments, TxnCondition condition, @Nullable ConsistencyLevel cassandraCommitCL, AccordTimestamps timestamps)
     {
+        this(tables, fragments, condition, cassandraCommitCL, timestamps, false);
+    }
+
+    public TxnUpdate(TableMetadatas tables, List<Fragment> fragments, TxnCondition condition, @Nullable ConsistencyLevel cassandraCommitCL, AccordTimestamps timestamps, boolean performsNoRead)
+    {
+        this(tables, fragments, condition, flags(cassandraCommitCL, timestamps, permitsReplicaExecution(cassandraCommitCL, performsNoRead && condition == TxnCondition.none() && Functions.allMatches(Fragment::isComplete, fragments))));
         requireArgument(cassandraCommitCL == null || IAccordService.SUPPORTED_COMMIT_CONSISTENCY_LEVELS.contains(cassandraCommitCL));
+    }
+
+    private TxnUpdate(TableMetadatas tables, List<Fragment> fragments, TxnCondition condition, int flags)
+    {
         fragments.sort(Fragment::compareKeys);
         this.tables = tables;
         this.keys = Keys.of(fragments, fragment -> fragment.key);
@@ -723,28 +774,34 @@ public final class TxnUpdate extends AccordUpdate
 
         SerializedTxnCondition serializedCondition = new SerializedTxnCondition(condition, tables);
         this.blocks = Collections.singletonList(new Block(blockFragments, new ConditionalBlock[] { new ConditionalBlock(0, serializedCondition, fragmentIds) }));
-        this.cassandraCommitCL = cassandraCommitCL;
-        this.preserveTimestamps = preserveTimestamps;
+        this.flags = flags;
     }
 
-    public static TxnUpdate create(TableMetadatas tables, Keys keys, List<Block> blocks, @Nullable ConsistencyLevel cassandraCommitCL, PreserveTimestamp preserveTimestamps)
+    public static TxnUpdate create(TableMetadatas tables, Keys keys, List<Block> blocks, @Nullable ConsistencyLevel cassandraCommitCL, AccordTimestamps timestamps)
+    {
+        return create(tables, keys, blocks, cassandraCommitCL, timestamps, false);
+    }
+
+    /**
+     * @param performsNoRead transaction returns no result to client, so that replica execution may be considered
+     */
+    public static TxnUpdate create(TableMetadatas tables, Keys keys, List<Block> blocks, @Nullable ConsistencyLevel cassandraCommitCL, AccordTimestamps timestamps, boolean performsNoRead)
     {
         requireArgument(cassandraCommitCL == null || IAccordService.SUPPORTED_COMMIT_CONSISTENCY_LEVELS.contains(cassandraCommitCL));
-        return new TxnUpdate(tables, keys, blocks, cassandraCommitCL, preserveTimestamps);
+        return new TxnUpdate(tables, keys, blocks, flags(cassandraCommitCL, timestamps, permitsReplicaExecution(cassandraCommitCL, performsNoRead)));
     }
 
-    private TxnUpdate(TableMetadatas tables, Keys keys, List<Block> blocks, ConsistencyLevel cassandraCommitCL, PreserveTimestamp preserveTimestamps)
+    private TxnUpdate(TableMetadatas tables, Keys keys, List<Block> blocks, int flags)
     {
         this.tables = tables;
         this.keys = keys;
         this.blocks = blocks;
-        this.cassandraCommitCL = cassandraCommitCL;
-        this.preserveTimestamps = preserveTimestamps;
+        this.flags = flags;
     }
 
     public static TxnUpdate empty()
     {
-        return new TxnUpdate(TableMetadatas.none(), Keys.EMPTY, Collections.emptyList(), null, PreserveTimestamp.no);
+        return new TxnUpdate(TableMetadatas.none(), Keys.EMPTY, Collections.emptyList(), 0);
     }
 
     public static TxnValidationRejection validationRejection(@Nullable Update update)
@@ -812,9 +869,32 @@ public final class TxnUpdate extends AccordUpdate
 
     // Batch log and hints want to keep their lower timestamp for the applied writes to avoid resurrecting old data
     // when they are applied later, possibly after further updates have already been acknowledged.
-    public PreserveTimestamp preserveTimestamps()
+    public boolean preserveTimestamps()
     {
-        return preserveTimestamps;
+        return AccordTimestamps.forOrdinal(flags & TIMESTAMPS_MASK).preserve;
+    }
+
+    public boolean permitsReplicaExecution()
+    {
+        return (flags & FLAG_PERMIT_REPLICA_EXECUTION) != 0;
+    }
+
+    public boolean hasNormalisedTimes()
+    {
+        return (flags & TIMESTAMPS_MASK) == AccordTimestamps.NORMALISED.ordinal();
+    }
+
+    public static boolean permitsReplicaExecution(Txn txn)
+    {
+        if (txn.query() != TxnQuery.NONE)
+            return false;
+
+        Update update = txn.update();
+        if (update == null || update.getClass() != TxnUpdate.class)
+            return false;
+
+        TxnUpdate txnUpdate = (TxnUpdate) update;
+        return txnUpdate.permitsReplicaExecution();
     }
 
     @Override
@@ -836,7 +916,7 @@ public final class TxnUpdate extends AccordUpdate
         List<Block> blocks = new ArrayList<>(this.blocks.size());
         for (Block block : this.blocks)
             blocks.add(block.select(newKeys));
-        return new TxnUpdate(tables, newKeys, blocks, cassandraCommitCL, preserveTimestamps);
+        return new TxnUpdate(tables, newKeys, blocks, flags);
     }
 
     @Override
@@ -850,7 +930,7 @@ public final class TxnUpdate extends AccordUpdate
         for (int i = 0; i < this.blocks.size(); i++)
             mergedBlocks.add(this.blocks.get(i).merge(that.blocks.get(i)));
         
-        return new TxnUpdate(tables, keys, mergedBlocks, cassandraCommitCL, preserveTimestamps);
+        return new TxnUpdate(tables, keys, mergedBlocks, flags);
     }
 
     @Override
@@ -859,7 +939,7 @@ public final class TxnUpdate extends AccordUpdate
         ClusterMetadata cm = ClusterMetadata.current();
         checkState(cm.epoch.getEpoch() >= executeAt.epoch(), "TCM epoch %d is < executeAt epoch %d", cm.epoch.getEpoch(), executeAt.epoch());
 
-        Pair<List<TxnWrite.Update>, SimpleBitSet> pair = null;
+        Pair<List<LateBindWrite>, SimpleBitSet> pair = null;
         try
         {
             validationException = null;
@@ -874,12 +954,12 @@ public final class TxnUpdate extends AccordUpdate
         if (pair == null)
             return new TxnWrite(TableMetadatas.none(), Collections.emptyList(), SimpleBitSets.allUnset(numConditionalBlocks()));
 
-        List<TxnWrite.Update> allUpdates = pair.left;
+        List<LateBindWrite> allWrites = pair.left;
         SimpleBitSet conditionalBlockBitSet = pair.right;
         if (keys.isEmpty())
             return new TxnWrite(TableMetadatas.none(), Collections.emptyList(), SimpleBitSets.allUnset(numConditionalBlocks()));
 
-        return new TxnWrite(tables, allUpdates, conditionalBlockBitSet);
+        return new TxnWrite(tables, allWrites, conditionalBlockBitSet);
     }
     
     private boolean checkCondition(Data data, SerializedTxnCondition condition)
@@ -890,7 +970,16 @@ public final class TxnUpdate extends AccordUpdate
         return deserializedCondition.applies((TxnData) data);
     }
 
-    public void completeUpdatesForKey(List<PartitionUpdate> updates, SimpleBitSet conditionalBlockBitSet, RoutableKey key, TableMetadatas tables)
+    public void completeWritesForKey(List<PartitionUpdate> writes, SimpleBitSet conditionalBlockBitSet, RoutableKey key, TableMetadatas tables)
+    {
+        completeWritesForKey(writes, conditionalBlockBitSet, key, tables, STABLE);
+    }
+
+    /**
+     * @param headerSerializer {@link SerializationHeader.StableHeaderSerializer#STABLE}, or a {@link TxnWrite.TimeOffsetHeaderDeserializer}
+     *                         if {@link #hasNormalisedTimes()} to bind the base updates to their execution time
+     */
+    public void completeWritesForKey(List<PartitionUpdate> writes, SimpleBitSet conditionalBlockBitSet, RoutableKey key, TableMetadatas tables, SerializationHeader.AbstractStableHeaderSerializer headerSerializer)
     {
         // each block is a separate IF/ELSE/END
         for (Block block : blocks)
@@ -909,10 +998,10 @@ public final class TxnUpdate extends AccordUpdate
                     if (conditionalBlock.id > matchingId)
                         break;
 
-                    List<Fragment> fragments = deserialize(tables, block, conditionalBlock.fragmentIds);
+                    List<Fragment> fragments = deserialize(tables, block, conditionalBlock.fragmentIds, headerSerializer);
                     for (Fragment fragment : fragments)
                         if (fragment.isComplete() && fragment.key.equals(key))
-                            updates.add(fragment.baseUpdate);
+                            writes.add(fragment.baseUpdate);
                 }
             }
         }
@@ -925,46 +1014,56 @@ public final class TxnUpdate extends AccordUpdate
         {
             // Serializing it with the condition result set shouldn't be needed
 //            checkState(update.anyConditionResult == null, "Can't serialize if conditionResult is set without adding it to serialization");
-            // Once in accord "mixedTimeSource" and "yes" are the same, so only care about the side effect: that the timestamp is preserved or not
-            out.writeByte(update.preserveTimestamps.preserve ? FLAG_PRESERVE_TIMESTAMPS : 0);
+            out.writeByte(update.flags & 0xff);
             tablesAndKeys.serializeKeys(update.keys, out);
-            serializeNullable(update.cassandraCommitCL, out, consistencyLevelSerializer);
+            out.writeByte((update.flags >>> 8) & 0xff);
+            if ((update.flags & HAS_COMMIT_CL) != 0)
+                out.writeByte((update.flags >>> COMMIT_CL_SHIFT) & COMMIT_CL_MASK);
             CollectionSerializers.serializeList(update.blocks, tablesAndKeys, out, Block.serializer);
         }
 
         @Override
         public TxnUpdate deserialize(TableMetadatasAndKeys tablesAndKeys, DataInputPlus in, Version version) throws IOException
         {
-            int flags = in.readByte();
-            boolean preserveTimestamps = (FLAG_PRESERVE_TIMESTAMPS & flags) == 1;
+            int flags = in.readUnsignedByte();
             Keys keys = tablesAndKeys.deserializeKeys(in);
-            ConsistencyLevel consistencyLevel = deserializeNullable(in, consistencyLevelSerializer);
+            flags |= in.readUnsignedByte() << 8;
+            if ((flags & HAS_COMMIT_CL) != 0)
+                flags |= in.readUnsignedByte() << COMMIT_CL_SHIFT;
             List<Block> blocks = CollectionSerializers.deserializeList(tablesAndKeys, in, Block.serializer);
-
-            return new TxnUpdate(tablesAndKeys.tables, keys, blocks, consistencyLevel, preserveTimestamps ? PreserveTimestamp.yes : PreserveTimestamp.no);
+            return new TxnUpdate(tablesAndKeys.tables, keys, blocks, flags);
         }
 
         @Override
         public void skip(TableMetadatasAndKeys tablesAndKeys, DataInputPlus in, Version version) throws IOException
         {
-            in.readByte(); // flags
+            int flags = in.readUnsignedByte();
             tablesAndKeys.skipKeys(in);
-            deserializeNullable(in, consistencyLevelSerializer); // consistency level
+            flags |= in.readUnsignedByte() << 8;
+            if ((flags & HAS_COMMIT_CL) != 0)
+                in.readUnsignedByte();
             skipArray(tablesAndKeys, in, Block.serializer);
         }
 
         @Override
         public long serializedSize(TxnUpdate update, TableMetadatasAndKeys tablesAndKeys, Version version)
         {
-            long size = 1; // flags
+            long size = 1; // low flags
             size += tablesAndKeys.serializedKeysSize(update.keys);
-            size += serializedNullableSize(update.cassandraCommitCL, consistencyLevelSerializer);
+            size += 1; // high flags and HAS_COMMIT_CL
+            if ((update.flags & HAS_COMMIT_CL) != 0)
+                size += 1;
             size += CollectionSerializers.serializedListSize(update.blocks, tablesAndKeys, Block.serializer);
             return size;
         }
     };
 
     private static List<Fragment> deserialize(TableMetadatas tables, Block block, int[] includeFragmentIds)
+    {
+        return deserialize(tables, block, includeFragmentIds, STABLE);
+    }
+
+    private static List<Fragment> deserialize(TableMetadatas tables, Block block, int[] includeFragmentIds, SerializationHeader.AbstractStableHeaderSerializer headerSerializer)
     {
         List<Fragment> result = new ArrayList<>(includeFragmentIds.length);
         int i = 0;
@@ -978,7 +1077,7 @@ public final class TxnUpdate extends AccordUpdate
             try (DataInputBuffer in = new DataInputBuffer(fragment.bytes, true))
             {
                 Version version = Version.fromVersion(in.readUnsignedVInt32());
-                result.add(Fragment.serializer.deserialize(fragment.key, tables, in, version));
+                result.add(Fragment.serializer.deserialize(fragment.key, tables, in, version, headerSerializer));
             }
             catch (IOException e)
             {
@@ -1014,7 +1113,7 @@ public final class TxnUpdate extends AccordUpdate
     }
 
     @Nullable
-    private Pair<List<TxnWrite.Update>, SimpleBitSet> processCondition(Timestamp executeAt, Data data)
+    private Pair<List<LateBindWrite>, SimpleBitSet> processCondition(Timestamp executeAt, Data data)
     {
         int numConditionalBlocks = numConditionalBlocks();
         SimpleBitSet conditionalBlocksMatched = SimpleBitSet.allocate(numConditionalBlocks);
@@ -1038,14 +1137,14 @@ public final class TxnUpdate extends AccordUpdate
 
         if (fragments == null) return null;
 
-        List<TxnWrite.Update> allUpdates = new ArrayList<>(fragments.size());
+        List<LateBindWrite> allWrites = new ArrayList<>(fragments.size());
         QueryOptions options = QueryOptions.forProtocolVersion(ProtocolVersion.CURRENT);
         AccordUpdateParameters parameters = new AccordUpdateParameters((TxnData) data, options, executeAt.uniqueHlc());
 
         for (Fragment fragment : fragments)
             if (!fragment.isComplete())
-                allUpdates.add(fragment.completeSerialized(parameters, tables));
-        return Pair.create(allUpdates, conditionalBlocksMatched);
+                allWrites.add(fragment.completeSerialized(parameters, tables));
+        return Pair.create(allWrites, conditionalBlocksMatched);
     }
 
     private int numConditionalBlocks()
@@ -1065,7 +1164,7 @@ public final class TxnUpdate extends AccordUpdate
     @Override
     public ConsistencyLevel cassandraCommitCL()
     {
-        return cassandraCommitCL;
+        return (flags & HAS_COMMIT_CL) == 0 ? null : ConsistencyLevel.fromCode((flags >>> COMMIT_CL_SHIFT) & COMMIT_CL_MASK);
     }
 
     @VisibleForTesting

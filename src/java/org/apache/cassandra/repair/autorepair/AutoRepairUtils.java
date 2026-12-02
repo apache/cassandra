@@ -40,8 +40,6 @@ import java.util.stream.Stream;
 import javax.annotation.Nullable;
 
 import com.clearspring.analytics.stream.cardinality.CardinalityMergeException;
-import com.clearspring.analytics.stream.cardinality.HyperLogLogPlus;
-import com.clearspring.analytics.stream.cardinality.ICardinality;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.MoreObjects;
 import com.google.common.collect.Lists;
@@ -68,6 +66,7 @@ import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.metadata.CompactionMetadata;
 import org.apache.cassandra.io.sstable.metadata.MetadataType;
+import org.apache.cassandra.io.sstable.metadata.PartitionKeyUnion;
 import org.apache.cassandra.locator.AbstractReplicationStrategy;
 import org.apache.cassandra.locator.EndpointsByRange;
 import org.apache.cassandra.locator.EndpointsForRange;
@@ -160,6 +159,11 @@ public class AutoRepairUtils
     COL_REPAIR_TYPE, COL_HOST_ID);
 
     final static String RECORD_FINISH_REPAIR_HISTORY = String.format(
+    "UPDATE %s.%s SET %s= ? WHERE %s = ? AND %s = ?"
+    , SchemaConstants.DISTRIBUTED_KEYSPACE_NAME, SystemDistributedKeyspace.AUTO_REPAIR_HISTORY, COL_REPAIR_FINISH_TS,
+    COL_REPAIR_TYPE, COL_HOST_ID);
+
+    final static String RECORD_FINISH_FORCE_REPAIR_HISTORY = String.format(
     "UPDATE %s.%s SET %s= ?, %s=false WHERE %s = ? AND %s = ?"
     , SchemaConstants.DISTRIBUTED_KEYSPACE_NAME, SystemDistributedKeyspace.AUTO_REPAIR_HISTORY, COL_REPAIR_FINISH_TS,
     COL_FORCE_REPAIR, COL_REPAIR_TYPE, COL_HOST_ID);
@@ -173,6 +177,13 @@ public class AutoRepairUtils
     "UPDATE %s.%s SET %s=true  WHERE %s = ? AND %s = ?"
     , SchemaConstants.DISTRIBUTED_KEYSPACE_NAME, SystemDistributedKeyspace.AUTO_REPAIR_HISTORY, COL_FORCE_REPAIR,
     COL_REPAIR_TYPE, COL_HOST_ID);
+
+    // Used to abandon a failed force repair: rewinds repair_start_ts (so the record is no longer "ongoing")
+    // and clears force_repair, in a single row update. repair_finish_ts is left untouched.
+    final static String RESET_FORCE_REPAIR = String.format(
+    "UPDATE %s.%s SET %s = ?, %s = false WHERE %s = ? AND %s = ?"
+    , SchemaConstants.DISTRIBUTED_KEYSPACE_NAME, SystemDistributedKeyspace.AUTO_REPAIR_HISTORY, COL_REPAIR_START_TS,
+    COL_FORCE_REPAIR, COL_REPAIR_TYPE, COL_HOST_ID);
 
     final static String SELECT_LAST_REPAIR_TIME_FOR_NODE = String.format(
     "SELECT %s FROM %s.%s WHERE %s = ? AND %s = ?", COL_REPAIR_FINISH_TS, SchemaConstants.DISTRIBUTED_KEYSPACE_NAME,
@@ -197,9 +208,11 @@ public class AutoRepairUtils
     static ModificationStatement insertNewRepairHistoryStatement;
     static ModificationStatement recordStartRepairHistoryStatement;
     static ModificationStatement recordFinishRepairHistoryStatement;
+    static ModificationStatement recordFinishForceRepairHistoryStatement;
     static ModificationStatement addHostIDToDeleteHostsStatement;
     static ModificationStatement clearDeleteHostsStatement;
     static ModificationStatement setForceRepairStatement;
+    static ModificationStatement resetForceRepairStatement;
     static ConsistencyLevel internalQueryCL;
 
     public enum RepairTurn
@@ -232,10 +245,14 @@ public class AutoRepairUtils
                                                                                                                              .forInternalCalls());
         recordFinishRepairHistoryStatement = (ModificationStatement) QueryProcessor.getStatement(RECORD_FINISH_REPAIR_HISTORY, ClientState
                                                                                                                                .forInternalCalls());
+        recordFinishForceRepairHistoryStatement = (ModificationStatement) QueryProcessor.getStatement(RECORD_FINISH_FORCE_REPAIR_HISTORY, ClientState
+                                                                                                                                         .forInternalCalls());
         addHostIDToDeleteHostsStatement = (ModificationStatement) QueryProcessor.getStatement(ADD_HOST_ID_TO_DELETE_HOSTS, ClientState
                                                                                                                            .forInternalCalls());
         setForceRepairStatement = (ModificationStatement) QueryProcessor.getStatement(SET_FORCE_REPAIR, ClientState
                                                                                                         .forInternalCalls());
+        resetForceRepairStatement = (ModificationStatement) QueryProcessor.getStatement(RESET_FORCE_REPAIR, ClientState
+                                                                                                            .forInternalCalls());
         clearDeleteHostsStatement = (ModificationStatement) QueryProcessor.getStatement(CLEAR_DELETE_HOSTS, ClientState
                                                                                                             .forInternalCalls());
         delStatementRepairHistory = (ModificationStatement) QueryProcessor.getStatement(DEL_AUTO_REPAIR_HISTORY, ClientState
@@ -494,6 +511,27 @@ public class AutoRepairUtils
     }
 
     /**
+     * Abandon a failed force repair for the given node: clears the force repair flag and rewinds
+     * {@code repair_start_ts} to the existing {@code repair_finish_ts}, so the record is no longer considered
+     * ongoing. {@code repair_finish_ts} is not modified, so the failed run is not recorded as a successful repair.
+     *
+     * @param repairType the repair type
+     * @param hostId the host id whose failed force repair should be reset
+     */
+    public static void resetForcedRepair(RepairType repairType, UUID hostId)
+    {
+        long lastFinishTime = getLastRepairFinishTimeForNode(repairType, hostId);
+        resetForceRepairStatement.execute(QueryState.forInternalCalls(),
+                                          QueryOptions.forInternalCalls(internalQueryCL,
+                                                                        Lists.newArrayList(ByteBufferUtil.bytes(lastFinishTime),
+                                                                                           ByteBufferUtil.bytes(repairType.toString()),
+                                                                                           ByteBufferUtil.bytes(hostId))),
+                                          Dispatcher.RequestTime.forImmediateExecution());
+
+        logger.info("Reset failed force repair repair type: {}, node: {}", repairType, hostId);
+    }
+
+    /**
      * Check if force repair is set for the given node.
      *
      * @param repairType the repair type to check
@@ -529,7 +567,8 @@ public class AutoRepairUtils
         {
             return 0;
         }
-        return repairTime.one().getLong(COL_REPAIR_FINISH_TS);
+        UntypedResultSet.Row one = repairTime.one();
+        return one.has(COL_REPAIR_FINISH_TS) ? one.getLong(COL_REPAIR_FINISH_TS) : 0;
     }
 
     public static long getLastRepairStartTimeForNode(RepairType repairType, UUID hostId)
@@ -1117,14 +1156,15 @@ public class AutoRepairUtils
                                                                                 )), Dispatcher.RequestTime.forImmediateExecution());
     }
 
-    static void updateFinishAutoRepairHistory(RepairType repairType, UUID myId, long timestamp)
+    static void updateFinishAutoRepairHistory(RepairType repairType, UUID myId, long timestamp, boolean forceTurn)
     {
-        recordFinishRepairHistoryStatement.execute(QueryState.forInternalCalls(),
-                                                   QueryOptions.forInternalCalls(internalQueryCL,
-                                                                                 Lists.newArrayList(ByteBufferUtil.bytes(timestamp),
-                                                                                                    ByteBufferUtil.bytes(repairType.toString()),
-                                                                                                    ByteBufferUtil.bytes(myId)
-                                                                                 )), Dispatcher.RequestTime.forImmediateExecution());
+        ModificationStatement stmt = forceTurn ? recordFinishForceRepairHistoryStatement : recordFinishRepairHistoryStatement;
+        stmt.execute(QueryState.forInternalCalls(),
+                     QueryOptions.forInternalCalls(internalQueryCL,
+                                                   Lists.newArrayList(ByteBufferUtil.bytes(timestamp),
+                                                                      ByteBufferUtil.bytes(repairType.toString()),
+                                                                      ByteBufferUtil.bytes(myId)
+                                                   )), Dispatcher.RequestTime.forImmediateExecution());
         logger.info("Auto repair finished for {}", myId);
     }
 
@@ -1376,7 +1416,7 @@ public class AutoRepairUtils
                                                    Range<Token> tokenRange, Refs<SSTableReader> refs)
     {
         List<Range<Token>> singletonRange = Collections.singletonList(tokenRange);
-        ICardinality cardinality = new HyperLogLogPlus(13, 25);
+        PartitionKeyUnion partitionKeys = new PartitionKeyUnion();
         long approxBytesInRange = 0L;
         long totalBytes = 0L;
 
@@ -1388,7 +1428,7 @@ public class AutoRepairUtils
                     continue;
                 CompactionMetadata metadata = (CompactionMetadata) reader.descriptor.getMetadataSerializer().deserialize(reader.descriptor, MetadataType.COMPACTION);
                 if (metadata != null)
-                    cardinality = cardinality.merge(metadata.cardinalityEstimator);
+                    partitionKeys.add(metadata.cardinalityEstimator);
 
                 // use onDiskLength, which is the actual size of the SSTable data file.
                 long sstableSize = reader.onDiskLength();
@@ -1410,7 +1450,7 @@ public class AutoRepairUtils
         {
             // use the ratio from size to estimate the partitions in the range as well
             double ratio = approxBytesInRange / (double) totalBytes;
-            partitions = (long) Math.max(1, Math.ceil(cardinality.cardinality() * ratio));
+            partitions = (long) Math.max(1, Math.ceil(partitionKeys.cardinality() * ratio));
         }
         return new SizeEstimate(repairType, keyspace, table, tokenRange, partitions, approxBytesInRange, totalBytes);
     }
