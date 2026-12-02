@@ -18,6 +18,8 @@
 
 package org.apache.cassandra.cql3.statements;
 
+import java.util.Set;
+
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Rule;
@@ -30,7 +32,9 @@ import org.apache.cassandra.auth.AuthKeyspace;
 import org.apache.cassandra.auth.AuthTestUtils;
 import org.apache.cassandra.auth.AuthenticatedUser;
 import org.apache.cassandra.auth.PasswordDefaultRoleInitializer;
+import org.apache.cassandra.auth.Permission;
 import org.apache.cassandra.auth.RoleResource;
+import org.apache.cassandra.auth.Roles;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLStatement;
 import org.apache.cassandra.cql3.QueryProcessor;
@@ -45,6 +49,7 @@ import org.apache.cassandra.transport.Dispatcher;
 
 import static org.apache.cassandra.auth.AuthKeyspace.IDENTITY_TO_ROLES;
 import static org.apache.cassandra.schema.SchemaConstants.AUTH_KEYSPACE_NAME;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -138,6 +143,44 @@ public class AddIdentityStatementTest
     }
 
     @Test
+    public void testAuthorizeRejectsNonExistentRoleForRegularUsers()
+    {
+        ClientState state = delegatedAdminState();
+        AddIdentityStatement statement = (AddIdentityStatement) QueryProcessor.parseStatement(String.format("ADD IDENTITY '%s' TO ROLE 'future_role';", IDENTITY))
+                                                                              .prepare(state);
+
+        expectedException.expect(InvalidRequestException.class);
+        expectedException.expectMessage("Can not add identity for non-existent role 'future_role'");
+        statement.authorize(state);
+    }
+
+    @Test
+    public void testAuthorizeDoesNotCacheNonExistentRole()
+    {
+        String createdLater = "created_later";
+        int rolesValidity = DatabaseDescriptor.getRolesValidity();
+        try
+        {
+            Roles.cache.setValidity(60_000);
+            Roles.cache.invalidate();
+
+            String query = String.format("ADD IDENTITY '%s' TO ROLE '%s';", IDENTITY, createdLater);
+            QueryState state = new QueryState(delegatedAdminState());
+            assertThatThrownBy(() -> QueryProcessor.process(query, ConsistencyLevel.QUORUM, state, Dispatcher.RequestTime.forImmediateExecution()))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessage(String.format("Can not add identity for non-existent role '%s'", createdLater));
+
+            DatabaseDescriptor.getRoleManager().createRole(AuthenticatedUser.SYSTEM_USER, RoleResource.role(createdLater), AuthTestUtils.getLoginRoleOptions());
+            assertTrue("A negative entry cached during authorization would hide the newly created role", Roles.canLogin(RoleResource.role(createdLater)));
+        }
+        finally
+        {
+            Roles.cache.setValidity(rolesValidity);
+            Roles.cache.invalidate();
+        }
+    }
+
+    @Test
     public void testUsersWithNoPrivilegesCannotAddIdentities()
     {
         // Added user to roles table
@@ -196,5 +239,17 @@ public class AddIdentityStatementTest
         ClientState state = ClientState.forInternalCalls();
         state.login(new AuthenticatedUser(PasswordDefaultRoleInitializer.DEFAULT_SUPERUSER_NAME));
         return new QueryState(state);
+    }
+
+    static ClientState delegatedAdminState()
+    {
+        String delegatedAdmin = "delegated_admin";
+        AuthenticatedUser user = new AuthenticatedUser(delegatedAdmin);
+        DatabaseDescriptor.getRoleManager().createRole(user, RoleResource.role(delegatedAdmin), AuthTestUtils.getLoginRoleOptions());
+        DatabaseDescriptor.getAuthorizer().grant(AuthenticatedUser.SYSTEM_USER, Set.of(Permission.CREATE),
+                                                 RoleResource.root(), RoleResource.role(delegatedAdmin));
+        ClientState state = ClientState.forInternalCalls();
+        state.login(user);
+        return state;
     }
 }

@@ -664,6 +664,54 @@ public class GrantAndRevokeTest extends CQLTester
     }
 
     @Test
+    public void testAddIdentityToRoleWithInheritedSuperuserStatus() throws Throwable
+    {
+        String baseSuper = "base_super";
+        String intermediate = "intermediate";
+        String inheritsSuper = "inherits_super";
+        String inheritsSuperTwoHops = "inherits_super_two_hops";
+        String regular = "regular_role";
+
+        useSuperUser();
+
+        try
+        {
+            executeNet(String.format("CREATE ROLE %s WITH LOGIN = TRUE AND password='%s'", user, pass));
+            executeNet(String.format("GRANT CREATE ON ALL ROLES TO %s", user));
+            executeNet(String.format("CREATE ROLE %s WITH SUPERUSER = true AND LOGIN = false", baseSuper));
+            executeNet(String.format("CREATE ROLE %s WITH LOGIN = false", intermediate));
+            executeNet(String.format("CREATE ROLE %s WITH LOGIN = true", inheritsSuper));
+            executeNet(String.format("CREATE ROLE %s WITH LOGIN = true", inheritsSuperTwoHops));
+            executeNet(String.format("CREATE ROLE %s WITH LOGIN = true", regular));
+            executeNet(String.format("GRANT %s TO %s", baseSuper, inheritsSuper));
+            executeNet(String.format("GRANT %s TO %s", baseSuper, intermediate));
+            executeNet(String.format("GRANT %s TO %s", intermediate, inheritsSuperTwoHops));
+
+            useUser(user, pass);
+            assertUnauthorizedQuery("Only superusers can bind identities to a role with superuser status",
+                                    String.format("ADD IDENTITY 'inheritedId' TO ROLE '%s'", inheritsSuper));
+            assertUnauthorizedQuery("Only superusers can bind identities to a role with superuser status",
+                                    String.format("ADD IDENTITY 'twoHopsId' TO ROLE '%s'", inheritsSuperTwoHops));
+            assertUnauthorizedQuery("Only superusers can bind identities to a role with superuser status",
+                                    String.format("ADD IDENTITY 'intermediateId' TO ROLE '%s'", intermediate));
+            // Roles without superuser status, directly or inherited, can still be bound
+            executeNet(String.format("ADD IDENTITY 'regularId' TO ROLE '%s'", regular));
+
+            useSuperUser();
+            // SuperUsers can still bind identities to roles with inherited superuser status
+            executeNet(String.format("ADD IDENTITY 'inheritedId' TO ROLE '%s'", inheritsSuper));
+        }
+        finally
+        {
+            useSuperUser();
+            for (String identity : Arrays.asList("inheritedId", "twoHopsId", "intermediateId", "regularId"))
+                executeNet(String.format("DROP IDENTITY IF EXISTS '%s'", identity));
+            for (String role : Arrays.asList(inheritsSuperTwoHops, inheritsSuper, intermediate, baseSuper, regular))
+                executeNet(String.format("DROP ROLE IF EXISTS %s", role));
+        }
+    }
+
+    @Test
     public void testRemoveIdentityPermissionsWithSpecificRolePermission() throws Throwable
     {
         useSuperUser();
