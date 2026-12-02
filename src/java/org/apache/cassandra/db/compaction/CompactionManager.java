@@ -1723,14 +1723,7 @@ public class CompactionManager implements CompactionManagerMBean, ICompactionMan
         public static CleanupStrategy get(ColumnFamilyStore cfs, Collection<Range<Token>> ranges, Collection<Range<Token>> transientRanges, boolean isRepaired, long nowInSec)
         {
             if (cfs.indexManager.hasIndexes())
-            {
-                if (!transientRanges.isEmpty())
-                {
-                    //Shouldn't have been possible to create this situation
-                    throw new AssertionError("Can't have indexes and transient ranges");
-                }
-                return new Full(cfs, ranges, nowInSec);
-            }
+                return new Full(cfs, ranges, transientRanges, isRepaired, nowInSec);
             return new Bounded(cfs, ranges, transientRanges, isRepaired, nowInSec);
         }
 
@@ -1782,11 +1775,13 @@ public class CompactionManager implements CompactionManagerMBean, ICompactionMan
         private static final class Full extends CleanupStrategy
         {
             private final ColumnFamilyStore cfs;
+            private final Collection<Range<Token>> rangesToKeep;
 
-            public Full(ColumnFamilyStore cfs, Collection<Range<Token>> ranges, long nowInSec)
+            public Full(ColumnFamilyStore cfs, Collection<Range<Token>> ranges, Collection<Range<Token>> transientRanges, boolean isRepaired, long nowInSec)
             {
                 super(ranges, nowInSec);
                 this.cfs = cfs;
+                this.rangesToKeep = calculateRangesToKeep(isRepaired, ranges, transientRanges);
             }
 
             @Override
@@ -1798,13 +1793,27 @@ public class CompactionManager implements CompactionManagerMBean, ICompactionMan
             @Override
             public UnfilteredRowIterator cleanup(UnfilteredRowIterator partition)
             {
-                if (Range.isInRanges(partition.partitionKey().getToken(), ranges))
+                if (Range.isInRanges(partition.partitionKey().getToken(), rangesToKeep))
                     return partition;
 
                 cfs.invalidateCachedPartition(partition.partitionKey());
 
                 cfs.indexManager.deletePartition(partition, nowInSec);
                 return null;
+            }
+
+            private static Collection<Range<Token>> calculateRangesToKeep(boolean isRepaired, Collection<Range<Token>> ranges, Collection<Range<Token>> transientRanges)
+            {
+                if (!isRepaired || transientRanges.isEmpty())
+                    return ranges;
+
+                List<Range<Token>> rangesToKeep = new ArrayList<>();
+                for (Range<Token> range : ranges)
+                {
+                    if (!transientRanges.contains(range))
+                        rangesToKeep.add(range);
+                }
+                return rangesToKeep;
             }
         }
     }

@@ -17,6 +17,7 @@
  */
 package org.apache.cassandra.db;
 
+import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.LinkedList;
@@ -32,9 +33,10 @@ import org.apache.cassandra.CassandraTestBase.UseRandomPartitioner;
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.db.compaction.CompactionManager;
 import org.apache.cassandra.db.partitions.FilteredPartition;
-import org.apache.cassandra.dht.IPartitioner;
+import org.apache.cassandra.distributed.test.log.ClusterMetadataTestHelper;
 import org.apache.cassandra.dht.RandomPartitioner;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
@@ -44,17 +46,17 @@ import org.apache.cassandra.locator.Replica;
 import org.apache.cassandra.replication.MutationJournal;
 import org.apache.cassandra.replication.MutationTrackingService;
 import org.apache.cassandra.schema.KeyspaceParams;
+import org.apache.cassandra.service.ActiveRepairService;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
 @PrepareServerNoRegister
 @UseRandomPartitioner
 public class CleanupTransientTest extends CassandraTestBase
 {
-    private static final IPartitioner partitioner = RandomPartitioner.instance;
-
     public static final int LOOPS = 200;
     public static final String KEYSPACE1 = "CleanupTest1";
     public static final String CF_INDEXED1 = "Indexed1";
@@ -76,11 +78,15 @@ public class CleanupTransientTest extends CassandraTestBase
     public static void setup() throws Exception
     {
         DatabaseDescriptor.setTransientReplicationEnabledUnsafe(true);
-        StorageService ss = StorageService.instance;
         final int RING_SIZE = 2;
 
         ArrayList<Token> endpointTokens = new ArrayList<>();
         ArrayList<Token> keyTokens = new ArrayList<>();
+        // Specify node tokens. createInitialRing picks 5 and 15, which makes the transient range (5,15] so small
+        // that it's very unlikely that an md5 hashed key ever will land in that range. Also the transient range
+        // assertions below would also pass without testing anything.
+        keyTokens.add(new RandomPartitioner.BigIntegerToken(BigInteger.ONE.shiftLeft(125)));
+        keyTokens.add(new RandomPartitioner.BigIntegerToken(BigInteger.ONE.shiftLeft(126)));
         List<InetAddressAndPort> hosts = new ArrayList<>();
         List<UUID> hostIds = new ArrayList<>();
 
@@ -88,28 +94,70 @@ public class CleanupTransientTest extends CassandraTestBase
         endpointTokens.add(RandomPartitioner.instance.midpoint(RandomPartitioner.MINIMUM, new RandomPartitioner.BigIntegerToken(RandomPartitioner.MAXIMUM)));
 
         Util.createInitialRing(endpointTokens, keyTokens, hosts, hostIds, RING_SIZE);
+
+        // Add a second DC to ensure the that the local node in dc0 and its transient ranges must
+        // not be affected by the replicas of dc1
+        BigInteger unit = BigInteger.ONE.shiftLeft(124);
+        for (int i = 0; i < 2; i++)
+        {
+            InetAddressAndPort dc1Node = InetAddressAndPort.getByName("127.0.1." + (i + 1));
+            ClusterMetadataTestHelper.register(dc1Node, "dc1", "rack0");
+            ClusterMetadataTestHelper.join(dc1Node, new RandomPartitioner.BigIntegerToken(unit.multiply(BigInteger.valueOf(3 + 2 * i))));
+        }
         MutationJournal.start();
         MutationTrackingService.start();
         SchemaLoader.createKeyspace(KEYSPACE1,
-                                    KeyspaceParams.simpleWitness("2/1"),
+                                    KeyspaceParams.ntsTracked("dc0", "2/1"),
                                     SchemaLoader.standardCFMD(KEYSPACE1, CF_STANDARD1),
                                     SchemaLoader.compositeIndexCFMD(KEYSPACE1, CF_INDEXED1, true));
+        SchemaLoader.createKeyspace(KEYSPACE2,
+                                    KeyspaceParams.ntsTracked("dc0", "2/1", "dc1", "2/1"),
+                                    SchemaLoader.standardCFMD(KEYSPACE2, CF_STANDARD2),
+                                    SchemaLoader.compositeIndexCFMD(KEYSPACE2, CF_INDEXED2, true));
     }
 
     @Test
     public void testCleanup() throws Exception
     {
-        Keyspace keyspace = Keyspace.open(KEYSPACE1);
-        ColumnFamilyStore cfs = keyspace.getColumnFamilyStore(CF_STANDARD1);
+        doTestCleanup(KEYSPACE1, CF_STANDARD1);
+    }
 
+    @Test
+    public void testCleanupMultiDc() throws Exception
+    {
+        doTestCleanup(KEYSPACE2, CF_STANDARD2);
+    }
+
+    @Test
+    public void testCleanupWithIndex() throws Exception
+    {
+        doTestCleanup(KEYSPACE1, CF_INDEXED1);
+    }
+
+    @Test
+    public void testCleanupWithIndexMultiDc() throws Exception
+    {
+        doTestCleanup(KEYSPACE2, CF_INDEXED2);
+    }
+
+    private void doTestCleanup(String ks, String cf) throws Exception
+    {
+        Keyspace keyspace = Keyspace.open(ks);
+        ColumnFamilyStore cfs = keyspace.getColumnFamilyStore(cf);
+
+        boolean indexed = cfs.indexManager.hasIndexes();
 
         // insert data and verify we get it back w/ range query
-        fillCF(cfs, "val", LOOPS);
+        fillCF(cfs, indexed ? "birthdate" : "val", LOOPS);
+
+        // mark all sstables as unrepaired for the cfs
+        setRepaired(cfs, ActiveRepairService.UNREPAIRED_SSTABLE);
 
         // record max timestamps of the sstables pre-cleanup
         List<Long> expectedMaxTimestamps = getMaxTimestampList(cfs);
 
         assertEquals(LOOPS, Util.getAll(Util.cmd(cfs).build()).size());
+        assertIndexCount(cfs, indexed, LOOPS);
 
         // with two tokens RF=2/1 and the sstable not repaired this should do nothing
         CompactionManager.instance.performCleanup(cfs, 2);
@@ -117,8 +165,9 @@ public class CleanupTransientTest extends CassandraTestBase
         // ensure max timestamp of the sstables are retained post-cleanup
         assert expectedMaxTimestamps.equals(getMaxTimestampList(cfs));
 
-        // check data is still there
+        // check data and index entries are still there
         assertEquals(LOOPS, Util.getAll(Util.cmd(cfs).build()).size());
+        assertIndexCount(cfs, indexed, LOOPS);
 
         //Get an exact count of how many partitions are in the fully replicated range and should
         //be retained
@@ -134,9 +183,9 @@ public class CleanupTransientTest extends CassandraTestBase
             }
         }
 
-        SSTableReader sstable = cfs.getLiveSSTables().iterator().next();
-        sstable.descriptor.getMetadataSerializer().mutateRepairMetadata(sstable.descriptor, 1, null);
-        sstable.reloadSSTableMetadata();
+        assertTrue("expected some data in the transient range", fullCount < LOOPS);
+
+        setRepaired(cfs, 1);
 
         // This should remove approximately 50% of the data, specifically whatever was transiently replicated
         CompactionManager.instance.performCleanup(cfs, 2);
@@ -146,6 +195,13 @@ public class CleanupTransientTest extends CassandraTestBase
 
         // check less data is there, all transient data should be gone since the table was repaired
         assertEquals(fullCount, Util.getAll(Util.cmd(cfs).build()).size());
+        assertIndexCount(cfs, indexed, fullCount);
+    }
+
+    private void assertIndexCount(ColumnFamilyStore cfs, boolean indexed, int expected)
+    {
+        if (indexed)
+            assertEquals(expected, Util.getAll(Util.cmd(cfs).filterOn("birthdate", Operator.EQ, VALUE).build()).size());
     }
 
     protected void fillCF(ColumnFamilyStore cfs, String colName, int rowsPerSSTable)
@@ -160,8 +216,7 @@ public class CleanupTransientTest extends CassandraTestBase
                                     .clustering(COLUMN)
                                     .add(colName, VALUE)
                                     .build();
-            mutation.withMutationId(MutationTrackingService.instance().nextMutationId(cfs.metadata().keyspace, mutation.key().getToken()))
-                    .applyUnsafe();
+            Keyspace.open(cfs.metadata().keyspace).applyForReplay(mutation);
         }
 
         Util.flush(cfs);
@@ -173,5 +228,11 @@ public class CleanupTransientTest extends CassandraTestBase
         for (SSTableReader sstable : cfs.getLiveSSTables())
             list.add(sstable.getMaxTimestamp());
         return list;
+    }
+
+    protected void setRepaired(ColumnFamilyStore cfs, long repairedAt) throws Exception
+    {
+        for (SSTableReader sstable : cfs.getLiveSSTables())
+            sstable.mutateRepairedAndReload(repairedAt, null);
     }
 }
