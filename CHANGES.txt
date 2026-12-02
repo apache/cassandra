@@ -1,4 +1,5 @@
 4.1.13
+ * Count tasks SEPExecutor.maybeExecuteImmediately runs on the calling thread as completed (CASSANDRA-21927)
  * Do not count hard links in disk usage guardrail (CASSANDRA-21883)
  * Fix races deleting CDC files and commit log segments (CASSANDRA-19039)
  * PreV5Handlers.toFlushItem may leak memory on disconnected channel (CASSANDRA-21766)

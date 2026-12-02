@@ -28,11 +28,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.Assert;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.utils.FBUtilities;
 
@@ -280,6 +282,35 @@ public class SEPExecutorTest
             LocalAwareExecutorPlus executor = sharedPool.newExecutor(1, "TEST", "TEST");
             assertThat(executor).isInstanceOf(LocalAwareExecutorPlus.class);
             checkLocalStateIsPropagated(executor);
+        }
+        finally
+        {
+            sharedPool.shutdownAndWait(1, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    public void testMaybeExecuteImmediatelyCountsCompletedTask() throws InterruptedException, TimeoutException
+    {
+        // without a spinning worker the queued task stays unclaimed, so maybeExecuteImmediately runs on the calling thread
+        SharedExecutorPool sharedPool = new SharedExecutorPool("TestPool")
+        {
+            @Override
+            void maybeStartSpinningWorker()
+            {
+            }
+        };
+        try
+        {
+            LocalAwareExecutorPlus executor = sharedPool.newExecutor(1, "TEST", "TEST");
+            CountDownLatch queuedTaskRan = new CountDownLatch(1);
+            executor.execute(queuedTaskRan::countDown);
+            AtomicReference<Thread> ranOn = new AtomicReference<>();
+            executor.maybeExecuteImmediately(() -> ranOn.set(Thread.currentThread()));
+            assertThat(ranOn.get()).isSameAs(Thread.currentThread());
+            assertThat(queuedTaskRan.await(10, TimeUnit.SECONDS)).isTrue();
+            Util.spinAssertEquals(0, executor::getActiveTaskCount, 10);
+            assertThat(executor.getCompletedTaskCount()).isEqualTo(2);
         }
         finally
         {
