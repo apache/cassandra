@@ -55,7 +55,14 @@ public class AddIdentityStatement extends AuthenticationStatement
     {
         checkPermission(state, Permission.CREATE, RoleResource.root());
 
-        if (!state.getUser().isSuper() && Roles.hasSuperuserStatus(RoleResource.role(role)))
+        if (state.getUser().isSuper())
+            return;
+
+        RoleResource target = RoleResource.role(role);
+        if (!DatabaseDescriptor.getRoleManager().isExistingRole(target))
+            throw nonExistentRoleException();
+
+        if (Roles.hasSuperuserStatus(target))
             throw new UnauthorizedException("Only superusers can bind identities to a role with superuser status");
     }
 
@@ -65,9 +72,7 @@ public class AddIdentityStatement extends AuthenticationStatement
         state.ensureNotAnonymous();
 
         if (!DatabaseDescriptor.getRoleManager().isExistingRole(RoleResource.role(role)))
-        {
-            throw new InvalidRequestException(String.format("Can not add identity for non-existent role '%s'", role));
-        }
+            throw nonExistentRoleException();
 
         if (!ifNotExists && DatabaseDescriptor.getRoleManager().isExistingIdentity(identity))
             throw new InvalidRequestException(String.format("%s already exists", identity));
@@ -87,5 +92,10 @@ public class AddIdentityStatement extends AuthenticationStatement
             DatabaseDescriptor.getRoleManager().addIdentity(identity, role);
         }
         return null;
+    }
+
+    private InvalidRequestException nonExistentRoleException()
+    {
+        return new InvalidRequestException(String.format("Can not add identity for non-existent role '%s'", role));
     }
 }
