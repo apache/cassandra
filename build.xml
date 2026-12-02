@@ -1063,7 +1063,10 @@
         The javadoc-jar target makes cassandra-javadoc.jar output required for publishing to Maven central repository.
     -->
     <target name="javadoc-jar" depends="javadoc" unless="no-javadoc" description="Assemble Cassandra JavaDoc JAR file">
-      <jar jarfile="${build.dir}/${final.name}-javadoc.jar" basedir="${javadoc.dir}"/>
+      <jar jarfile="${build.dir}/${final.name}-javadoc.jar" basedir="${javadoc.dir}">
+        <zipfileset file="LICENSE.txt" fullpath="META-INF/LICENSE.txt"/>
+        <zipfileset file="NOTICE.txt" fullpath="META-INF/NOTICE.txt"/>
+      </jar>
       <!-- javadoc task always rebuilds so might as well remove the generated docs to prevent
            being pulled into the distribution by accident -->
       <delete quiet="true" dir="${javadoc.dir}"/>
@@ -1080,6 +1083,8 @@
         <fileset dir="${build.src.gen-java}" defaultexcludes="yes">
           <include name="org/apache/**/*.java"/>
         </fileset>
+        <zipfileset file="LICENSE.txt" fullpath="META-INF/LICENSE.txt"/>
+        <zipfileset file="NOTICE.txt" fullpath="META-INF/NOTICE.txt"/>
       </jar>
     </target>
 
