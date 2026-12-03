@@ -44,15 +44,25 @@ import static org.junit.Assert.fail;
  */
 public class VnodeOldOwnerRemovedTest extends TestBaseImpl
 {
-    private static final int NUM_TOKENS = 8;
     private static final int OLD_OWNER = 3;
 
     @Test
     public void oldOwnerOfAllVnodeTokensIsRemoved() throws Throwable
     {
-        TokenSupplier even = TokenSupplier.evenlyDistributedTokens(3, NUM_TOKENS);
+        oldOwnerIsRemoved(8);
+    }
+
+    @Test
+    public void oldOwnerOfSingleTokenIsRemoved() throws Throwable
+    {
+        oldOwnerIsRemoved(1);
+    }
+
+    private void oldOwnerIsRemoved(int numTokens) throws Throwable
+    {
+        TokenSupplier even = TokenSupplier.evenlyDistributedTokens(3, numTokens);
         try (Cluster cluster = Cluster.build(3)
-                                      .withTokenCount(NUM_TOKENS)
+                                      .withTokenCount(numTokens)
                                       .withConfig(c -> c.with(Feature.GOSSIP, Feature.NETWORK))
                                       .withTokenSupplier(new TokenSupplier()
                                       {
@@ -102,10 +112,10 @@ public class VnodeOldOwnerRemovedTest extends TestBaseImpl
                     }
                     catch (Exception e) { throw new RuntimeException(e); }
                 });
-                System.out.println("OBSERVED node" + i + " old owner " + oldIp + ": peers_v2 row=" + inPeersV2 + " peers row=" + inPeers
+                System.out.println("OBSERVED tokens=" + numTokens + " node" + i + " old owner " + oldIp + ": peers_v2 row=" + inPeersV2 + " peers row=" + inPeers
                                    + " tokenMetadata member=" + inMetadata + " gossip state=" + inGossip);
-                System.out.println("OBSERVED node" + i + " peers_v2 rows: " + peersV2);
-                System.out.println("OBSERVED node" + i + " peers rows: " + peers);
+                System.out.println("OBSERVED tokens=" + numTokens + " node" + i + " peers_v2 rows: " + peersV2);
+                System.out.println("OBSERVED tokens=" + numTokens + " node" + i + " peers rows: " + peers);
                 if (inPeersV2 || inPeers)
                     problems.add("node" + i + " still has " + oldIp + " in system.peers_v2=" + inPeersV2 + " system.peers=" + inPeers
                                  + "; peers_v2 rows: " + peersV2 + "; peers rows: " + peers
