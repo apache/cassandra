@@ -20,7 +20,9 @@ package org.apache.cassandra.transport;
 
 import java.io.IOException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.SocketAddress;
 import java.nio.ByteBuffer;
 import java.security.SecureRandom;
 import java.util.*;
@@ -28,10 +30,12 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.*;
 
 import com.google.common.util.concurrent.Uninterruptibles;
 import org.awaitility.Awaitility;
+import org.mockito.Mockito;
 import org.junit.Before;
 import org.junit.Test;
 import org.slf4j.Logger;
@@ -41,6 +45,7 @@ import io.netty.bootstrap.Bootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.*;
+import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.handler.codec.MessageToMessageDecoder;
 import org.apache.cassandra.auth.AllowAllAuthenticator;
@@ -209,6 +214,36 @@ public class CQLConnectionTest
             error -> error.error.getMessage().contains("unrecoverable CRC mismatch detected in frame body");
 
         testFrameCorruption(1, Codec.crc(alloc), envelopeProvider, corruptor, totalBytesPerEnvelope, errorCheck);
+    }
+
+    @Test
+    public void errorFramePayloadIsHandedOffAndNotReleasedByHandler()
+    {
+        AtomicReference<FrameEncoder.Payload> captured = new AtomicReference<>();
+        FrameEncoder.PayloadAllocator spyingAllocator = (isSelfContained, capacity) -> {
+            FrameEncoder.Payload payload = Mockito.spy(FrameEncoderCrc.instance.allocator().allocate(isSelfContained, capacity));
+            captured.set(payload);
+            return payload;
+        };
+
+        StallingOutboundHandler stall = new StallingOutboundHandler();
+        EmbeddedChannel channel = new EmbeddedChannel()
+        {
+            @Override
+            protected SocketAddress remoteAddress0()
+            {
+                return new InetSocketAddress("127.0.0.1", 9042);
+            }
+        };
+        channel.pipeline()
+               .addLast(stall)
+               .addLast(ExceptionHandlers.postV5Handler(spyingAllocator, ProtocolVersion.V5))
+               .fireExceptionCaught(ProtocolException.toFatalException(new ProtocolException("boom")));
+
+        FrameEncoder.Payload payload = captured.get();
+        assertThat(payload).as("expected the handler to encode an error frame payload").isNotNull();
+        assertThat(stall.writePromise).as("expected the handler to write the error frame").isNotNull();
+        Mockito.verify(payload, Mockito.never()).release();
     }
 
     @Test
@@ -542,6 +577,19 @@ public class CQLConnectionTest
     private void flipBit(ByteBuf buf, int index)
     {
         buf.setByte(index, buf.getByte(index) ^ (1 << 4));
+    }
+
+    private static class StallingOutboundHandler extends ChannelOutboundHandlerAdapter
+    {
+        volatile ChannelPromise writePromise;
+
+        @Override
+        public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise)
+        {
+            // Capture the write but neither complete nor forward it: simulates a socket that cannot drain
+            // synchronously. The handler's own finally releases the payload, so we don't touch msg.
+            writePromise = promise;
+        }
     }
 
     private static class MutableEnvelope extends Envelope

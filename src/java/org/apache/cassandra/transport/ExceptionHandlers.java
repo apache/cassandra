@@ -73,6 +73,7 @@ public class ExceptionHandlers
                 ErrorMessage errorMessage = ErrorMessage.fromException(cause, handler);
                 Envelope response = errorMessage.encode(version);
                 FrameEncoder.Payload payload = allocator.allocate(true, CQLMessageHandler.envelopeSize(response.header));
+                boolean writeInitiated = false;
                 try
                 {
                     response.encodeInto(payload.buffer);
@@ -82,11 +83,13 @@ public class ExceptionHandlers
                     // On protocol exception, close the channel as soon as the message has been sent
                     if (isFatal(cause))
                         promise.addListener(future -> ctx.close());
+                    writeInitiated = true;
                     ctx.writeAndFlush(payload, promise);
                 }
                 finally
                 {
-                    payload.release();
+                    if (!writeInitiated)
+                        payload.release();
                     JVMStabilityInspector.inspectThrowable(cause);
                 }
             }
