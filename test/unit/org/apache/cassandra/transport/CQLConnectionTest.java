@@ -37,6 +37,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntFunction;
@@ -49,6 +50,7 @@ import com.google.common.util.concurrent.Uninterruptibles;
 import org.awaitility.Awaitility;
 import org.junit.Before;
 import org.junit.Test;
+import org.mockito.Mockito;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -429,6 +431,36 @@ public class CQLConnectionTest
         // Once the write completes, the deferred close fires.
         stall.writePromise.setSuccess();
         assertFalse("channel should close after the error frame is flushed", channel.isOpen());
+    }
+
+    @Test
+    public void errorFramePayloadIsHandedOffAndNotReleasedByHandler()
+    {
+        AtomicReference<FrameEncoder.Payload> captured = new AtomicReference<>();
+        FrameEncoder.PayloadAllocator spyingAllocator = (isSelfContained, capacity) -> {
+            FrameEncoder.Payload payload = Mockito.spy(FrameEncoderCrc.instance.allocator().allocate(isSelfContained, capacity));
+            captured.set(payload);
+            return payload;
+        };
+
+        StallingOutboundHandler stall = new StallingOutboundHandler();
+        EmbeddedChannel channel = new EmbeddedChannel()
+        {
+            @Override
+            protected SocketAddress remoteAddress0()
+            {
+                return new InetSocketAddress("127.0.0.1", 9042);
+            }
+        };
+        channel.pipeline()
+               .addLast(stall)
+               .addLast(ExceptionHandlers.postV5Handler(spyingAllocator, ProtocolVersion.V5))
+               .fireExceptionCaught(ProtocolException.toFatalException(new ProtocolException("boom")));
+
+        FrameEncoder.Payload payload = captured.get();
+        assertThat(payload).as("expected the handler to encode an error frame payload").isNotNull();
+        assertThat(stall.writePromise).as("expected the handler to write the error frame").isNotNull();
+        Mockito.verify(payload, Mockito.never()).release();
     }
 
     @Test
