@@ -20,13 +20,17 @@ package org.apache.cassandra.repair.autorepair;
 
 import java.net.UnknownHostException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.google.common.collect.ImmutableSet;
+import com.google.common.util.concurrent.Uninterruptibles;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -36,15 +40,19 @@ import org.apache.cassandra.config.DurationSpec;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.WriteType;
 import org.apache.cassandra.db.marshal.UUIDType;
 import org.apache.cassandra.distributed.test.log.ClusterMetadataTestHelper;
+import org.apache.cassandra.exceptions.CasWriteTimeoutException;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.repair.autorepair.AutoRepairConfig.RepairType;
 import org.apache.cassandra.repair.autorepair.AutoRepairUtils.AutoRepairHistory;
 import org.apache.cassandra.repair.autorepair.AutoRepairUtils.CurrentRepairStatus;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.SystemDistributedKeyspace;
+import org.apache.cassandra.service.AutoRepairService;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.tcm.membership.NodeAddresses;
 import org.apache.cassandra.tcm.membership.NodeVersion;
@@ -64,6 +72,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * Unit tests for {@link org.apache.cassandra.repair.autorepair.AutoRepairUtils}
@@ -72,6 +81,8 @@ public class AutoRepairUtilsTest extends CQLTester
 {
     static final RepairType repairType = RepairType.INCREMENTAL;
     static UUID hostId;
+    private Boolean previousRepairTypeEnabled;
+    private boolean repairTypeEnabledOverridden;
 
     static InetAddressAndPort localEndpoint;
 
@@ -726,5 +737,167 @@ public class AutoRepairUtilsTest extends CQLTester
             QueryProcessor.executeInternal("DROP KEYSPACE IF EXISTS ks_nts");
             ClusterMetadataTestHelper.removeEndpoint(otherEndpoint, true);
         }
+    }
+
+    @After
+    public void resetRetryState()
+    {
+        AutoRepair.sleepFunc = Uninterruptibles::sleepUninterruptibly;
+        if (repairTypeEnabledOverridden)
+        {
+            DatabaseDescriptor.getAutoRepairConfig().getOptions(repairType).enabled = previousRepairTypeEnabled;
+            repairTypeEnabledOverridden = false;
+        }
+    }
+
+    private static CasWriteTimeoutException casContentionTimeout()
+    {
+        return new CasWriteTimeoutException(WriteType.CAS, ConsistencyLevel.SERIAL, 0, 1, 11);
+    }
+
+    private List<Long> recordSleepsWithRepairTypeEnabled()
+    {
+        AutoRepairService.setup();
+        AutoRepairConfig.Options options = DatabaseDescriptor.getAutoRepairConfig().getOptions(repairType);
+        previousRepairTypeEnabled = options.enabled;
+        repairTypeEnabledOverridden = true;
+        options.enabled = true;
+
+        List<Long> sleepsMs = new ArrayList<>();
+        AutoRepair.sleepFunc = (duration, unit) -> sleepsMs.add(unit.toMillis(duration));
+        return sleepsMs;
+    }
+
+    @Test
+    public void testRetryOnRequestFailureRetriesUntilSuccess()
+    {
+        List<Long> sleepsMs = recordSleepsWithRepairTypeEnabled();
+        AtomicInteger attempts = new AtomicInteger();
+
+        AutoRepairUtils.retryWhileAutoRepairEnabled(repairType, "test write", () -> {
+            if (attempts.incrementAndGet() <= 3)
+                throw casContentionTimeout();
+        });
+
+        assertEquals(4, attempts.get());
+        long initial = AutoRepairUtils.WRITE_RETRY_INITIAL_BACKOFF_MS;
+        assertEquals(Arrays.asList(initial, initial * 2, initial * 4), sleepsMs);
+    }
+
+    @Test
+    public void testRetryOnRequestFailureBackoffIsCapped()
+    {
+        List<Long> sleepsMs = recordSleepsWithRepairTypeEnabled();
+        AtomicInteger attempts = new AtomicInteger();
+
+        AutoRepairUtils.retryWhileAutoRepairEnabled(repairType, "test write", () -> {
+            if (attempts.incrementAndGet() <= 20)
+                throw casContentionTimeout();
+        });
+
+        assertEquals(21, attempts.get());
+        assertEquals(20, sleepsMs.size());
+        for (long sleepMs : sleepsMs)
+            assertTrue(sleepMs <= AutoRepairUtils.WRITE_RETRY_MAX_BACKOFF_MS);
+        assertEquals(AutoRepairUtils.WRITE_RETRY_MAX_BACKOFF_MS, (long) sleepsMs.get(sleepsMs.size() - 1));
+    }
+
+    @Test
+    public void testRetryOnRequestFailureRethrowsAfterMaxAttempts()
+    {
+        List<Long> sleepsMs = recordSleepsWithRepairTypeEnabled();
+        AtomicInteger attempts = new AtomicInteger();
+
+        try
+        {
+            AutoRepairUtils.retryOnRequestFailure("test write", 3, () -> true, () -> {
+                attempts.incrementAndGet();
+                throw casContentionTimeout();
+            });
+            fail("Expected CasWriteTimeoutException");
+        }
+        catch (CasWriteTimeoutException expected)
+        {
+            // expected: attempts are exhausted
+        }
+
+        assertEquals(3, attempts.get());
+        assertEquals(2, sleepsMs.size());
+    }
+
+    @Test
+    public void testRetryOnRequestFailureNonRequestFailureIsNotRetried()
+    {
+        List<Long> sleepsMs = recordSleepsWithRepairTypeEnabled();
+        AtomicInteger attempts = new AtomicInteger();
+
+        try
+        {
+            AutoRepairUtils.retryWhileAutoRepairEnabled(repairType, "test write", () -> {
+                attempts.incrementAndGet();
+                throw new IllegalStateException("not a request failure");
+            });
+            fail("Expected IllegalStateException");
+        }
+        catch (IllegalStateException expected)
+        {
+            // expected: only request failures are retried
+        }
+
+        assertEquals(1, attempts.get());
+        assertTrue(sleepsMs.isEmpty());
+    }
+
+    @Test
+    public void testRetryWhileAutoRepairEnabledStopsWhenDisabled()
+    {
+        List<Long> sleepsMs = recordSleepsWithRepairTypeEnabled();
+        AtomicInteger attempts = new AtomicInteger();
+
+        try
+        {
+            AutoRepairUtils.retryWhileAutoRepairEnabled(repairType, "test write", () -> {
+                if (attempts.incrementAndGet() == 2)
+                    DatabaseDescriptor.getAutoRepairConfig().setAutoRepairEnabled(repairType, false);
+                throw casContentionTimeout();
+            });
+            fail("Expected CasWriteTimeoutException");
+        }
+        catch (CasWriteTimeoutException expected)
+        {
+            // expected: auto-repair was disabled while retrying
+        }
+
+        assertEquals(2, attempts.get());
+        assertEquals(1, sleepsMs.size());
+    }
+
+    @Test
+    public void testRetryOnRequestFailureStopsWhenInterrupted()
+    {
+        List<Long> sleepsMs = recordSleepsWithRepairTypeEnabled();
+        AtomicInteger attempts = new AtomicInteger();
+
+        try
+        {
+            AutoRepairUtils.retryWhileAutoRepairEnabled(repairType, "test write", () -> {
+                attempts.incrementAndGet();
+                Thread.currentThread().interrupt();
+                throw casContentionTimeout();
+            });
+            fail("Expected CasWriteTimeoutException");
+        }
+        catch (CasWriteTimeoutException expected)
+        {
+            // expected: the interrupted thread stops retrying
+        }
+        finally
+        {
+            // clear the interrupt so it does not leak into other tests
+            Thread.interrupted();
+        }
+
+        assertEquals(1, attempts.get());
+        assertTrue(sleepsMs.isEmpty());
     }
 }
