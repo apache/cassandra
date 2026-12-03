@@ -74,8 +74,8 @@ public class CassandraStreamReceiver implements StreamReceiver
     // Transaction tracking new files received
     private final LifecycleTransaction txn;
 
-    // every sstable the receive transaction tracked, so files created after an abort can still be found
-    // (CASSANDRA-21923)
+    // sstables still being written under the receive transaction, so files created after an abort can still be
+    // found (CASSANDRA-21923); finished and untracked sstables are removed, as the transaction deletes those
     private final Set<Descriptor> trackedNew = new HashSet<>(); // guarded by this
 
     //  holds references to SSTables received
@@ -126,6 +126,9 @@ public class CassandraStreamReceiver implements StreamReceiver
         }
         txn.update(finished, false);
         sstables.addAll(finished);
+        // complete now, so aborting the transaction deletes them
+        for (SSTableReader reader : finished)
+            trackedNew.remove(reader.descriptor);
         receivedEntireSSTable = file.isEntireSSTable();
     }
 
@@ -133,7 +136,7 @@ public class CassandraStreamReceiver implements StreamReceiver
     public void discardStream(IncomingStream stream)
     {
         CassandraIncomingFile file = getFile(stream);
-        Throwables.maybeFail(file.getSSTable().abort(null));
+        Throwables.maybeFail(cleanupAfterAbort(file.getSSTable().abort(null)));
     }
 
     /**
@@ -158,9 +161,10 @@ public class CassandraStreamReceiver implements StreamReceiver
             {
                 synchronized (CassandraStreamReceiver.this)
                 {
-                    // a writer aborted after this receiver cannot untrack from the completed transaction;
-                    // cleanupAfterAbort removes its files instead (CASSANDRA-21923)
-                    if (!isAborted())
+                    // a writer aborted after this receiver cannot untrack from the completed transaction, so
+                    // cleanupAfterAbort removes its files instead; untracking twice (a rejected stream whose
+                    // receive already aborted it) is a no-op (CASSANDRA-21923)
+                    if (!isAborted() && trackedNew.remove(table.descriptor))
                         txn.untrackNew(table);
                 }
             }
@@ -182,8 +186,8 @@ public class CassandraStreamReceiver implements StreamReceiver
 
     /**
      * A receive that was still writing when this receiver was aborted can create files after the aborted transaction
-     * listed and deleted what existed (CASSANDRA-21923). Delete whatever is left of every sstable the transaction
-     * tracked. Does nothing unless the transaction was aborted, so nothing deleted here can be live.
+     * listed and deleted what existed (CASSANDRA-21923). Delete whatever is left of every sstable that was still being
+     * written. Does nothing unless the transaction was aborted, so nothing deleted here can be live.
      */
     public synchronized Throwable cleanupAfterAbort(Throwable accumulate)
     {
@@ -203,13 +207,20 @@ public class CassandraStreamReceiver implements StreamReceiver
     {
         String prefix = desc.baseFile().name() + Component.separator;
         File[] files = desc.directory.tryList((dir, name) -> name.startsWith(prefix));
-        if (files == null || files.length == 0)
+        if (files != null && files.length == 0)
             return accumulate;
-        logger.info("Deleting files of {} written after its stream session was aborted", desc);
-        // Data.db first: if this is interrupted, what remains has no Data.db and startup removes it as an orphan
+        if (files == null)
+            logger.warn("Could not list {} to delete the files of {}; deleting its Data.db only", desc.directory, desc);
+        else
+            logger.info("Deleting files of {} written after its stream session was aborted", desc);
+        // Data.db first, even if the listing failed: if this is interrupted, what remains has no Data.db and startup
+        // removes it as an orphan
         accumulate = Throwables.perform(accumulate, desc.fileFor(Components.DATA)::deleteIfExists);
-        for (File file : files)
-            accumulate = Throwables.perform(accumulate, file::deleteIfExists);
+        if (files != null)
+        {
+            for (File file : files)
+                accumulate = Throwables.perform(accumulate, file::deleteIfExists);
+        }
         return accumulate;
     }
 
