@@ -44,6 +44,8 @@ public class CassandraIncomingFile implements IncomingStream
     private final StreamMessageHeader header;
 
     private volatile SSTableMultiWriter sstable;
+    // kept from read(): once the session aborts, its receive task no longer hands out the receiver
+    private volatile CassandraStreamReceiver receiver;
     private volatile long size = -1;
     private volatile int numFiles = 1;
 
@@ -84,7 +86,24 @@ public class CassandraIncomingFile implements IncomingStream
             reader = new CassandraStreamReader(header, streamHeader, session);
 
         size = streamHeader.size();
-        sstable = reader.read(in);
+        receiver = CassandraStreamReceiver.fromReceiver(session.getAggregator(header.tableId));
+        try
+        {
+            sstable = reader.read(in);
+        }
+        catch (Throwable t)
+        {
+            // the reader has aborted its writer; if the session was aborted meanwhile, its files are still on disk
+            throw receiver.cleanupAfterAbort(t);
+        }
+    }
+
+    @Override
+    public synchronized Throwable abort(Throwable accumulate)
+    {
+        if (sstable != null)
+            accumulate = sstable.abort(accumulate);
+        return receiver == null ? accumulate : receiver.cleanupAfterAbort(accumulate);
     }
 
     @Override
