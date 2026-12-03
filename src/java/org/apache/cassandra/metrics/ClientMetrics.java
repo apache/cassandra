@@ -71,9 +71,9 @@ public final class ClientMetrics
     @VisibleForTesting
     Gauge<Integer> connectedNativeClients;
 
-    public AtomicInteger connectionsDraining = new AtomicInteger();
+    private final AtomicInteger connectionsDraining = new AtomicInteger();
 
-    public Meter forcedDisconnects;
+    private Meter forcedDisconnects;
 
     @VisibleForTesting
     Gauge<Integer> encryptedConnectedNativeClients;
@@ -192,14 +192,31 @@ public final class ClientMetrics
         protocolException.mark();
     }
 
+    public void startDraining(int connections)
+    {
+        connectionsDraining.addAndGet(connections);
+    }
+
     public void decrementConnectionsDraining()
     {
         connectionsDraining.decrementAndGet();
     }
 
+    @VisibleForTesting
+    public int getConnectionsDraining()
+    {
+        return connectionsDraining.get();
+    }
+
     public void markForcedDisconnect(int forceDisconnectedClients)
     {
         forcedDisconnects.mark(forceDisconnectedClients);
+    }
+
+    @VisibleForTesting
+    public long getForcedDisconnectsCount()
+    {
+        return forcedDisconnects.getCount();
     }
 
     public void markSSLHandshakeException()
@@ -226,7 +243,6 @@ public final class ClientMetrics
         registerGauge("ClientsByProtocolVersion", "clientsByProtocolVersion", this::recentClientStats);
         registerGauge("RequestsSize", ClientResourceLimits::getCurrentGlobalUsage);
 
-        connectionsDraining = new AtomicInteger();
         registerGauge("ConnectionsDraining", connectionsDraining::get);
         forcedDisconnects = registerMeter("ForcedDisconnects");
 

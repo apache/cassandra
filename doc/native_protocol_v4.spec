@@ -488,11 +488,11 @@ Table of Contents
   for events on all connections, as this would only result in receiving
   multiple times the same event messages, wasting bandwidth.
 
-  Note: Unlike cluster-wide events (such as TOPOLOGY_CHANGE, STATUS_CHANGE,
-  and SCHEMA_CHANGE) which are distributed to any registered connection, the
-  "GRACEFUL_DISCONNECT" event is strictly connection-specific. To benefit from
-  graceful connection draining, clients must register for the "GRACEFUL_DISCONNECT"
-  event type on all connections they establish.
+  The "GRACEFUL_DISCONNECT" event is an exception to the advice above: it is
+  sent on every connection that registered for it, and each event concerns only
+  the connection it arrives on. A client that wants all its connections drained
+  gracefully must register for "GRACEFUL_DISCONNECT" on each of them. Clients
+  should register for it only if the server advertises it in SUPPORTED.
 
 
 4.2. Responses
@@ -547,12 +547,6 @@ Table of Contents
 
   The body of a SUPPORTED message is a [string multimap]. This multimap gives
   for each of the supported STARTUP options, the list of supported values.
-
-  It also includes:
-  - "GRACEFUL_DISCONNECT": if graceful disconnect is supported and enabled
-    by the server, this key will be present with the list of supported values
-    set to ["true"]. If the key is absent, the server does not support or has
-    disabled the graceful disconnect feature.
 
 
 4.2.5. RESULT
@@ -801,12 +795,14 @@ Table of Contents
             - [string] keyspace containing the user defined function / aggregate
             - [string] the function/aggregate name
             - [string list] one string for each argument type (as CQL type)
-    - "GRACEFUL_DISCONNECT": events related to an impending clean shutdown of
-      the node. This event signals to the client that the server is shutting down
-      and will close the connection after the configured grace period. The body of
-      the message (after the event type) is empty. Upon receiving this event,
-      the client must stop sending new queries on this connection, let in-flight
-      queries finish, and cleanly close the socket.
+    - "GRACEFUL_DISCONNECT": sent when the node is about to gracefully stop its
+      native transport (for example on drain or shutdown). The body of the
+      message consists only of the event type [string]; nothing follows it. The
+      event only concerns the connection it is received on. On receiving it,
+      the client should send no new requests on that connection, wait for the
+      responses to its in-flight requests, and then close the connection. The
+      server closes any connection still open once its configured grace period
+      expires, abandoning the requests still in flight on it.
 
   All EVENT messages have a streamId of -1 (Section 2.3).
 

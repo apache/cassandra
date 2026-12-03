@@ -57,6 +57,7 @@ import org.apache.cassandra.service.NativeTransportService;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.transport.messages.EventMessage;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.JVMStabilityInspector;
 
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
@@ -155,6 +156,25 @@ public class Server implements CassandraDaemon.Server
             close(force);
     }
 
+    /**
+     * @return true if the graceful disconnect completed, false if it failed and the caller should fall back
+     * to stopping the transport as if graceful disconnect were disabled
+     */
+    private boolean tryGracefulDisconnect()
+    {
+        try
+        {
+            gracefulDisconnect();
+            return true;
+        }
+        catch (Throwable t)
+        {
+            JVMStabilityInspector.inspectThrowable(t);
+            logger.warn("Graceful disconnect of native transport clients failed; stopping the native transport without it", t);
+            return false;
+        }
+    }
+
     private void gracefulDisconnect()
     {
         stopAcceptingNewConnections();
@@ -164,7 +184,7 @@ public class Server implements CassandraDaemon.Server
         // count and the close listeners must refer to the same set of channels to keep the gauge accurate.
         // A listener on an already-closed channel fires immediately, which keeps the count balanced.
         List<Channel> snapshot = new ArrayList<>(draining);
-        ClientMetrics.instance.connectionsDraining.set(snapshot.size());
+        ClientMetrics.instance.startDraining(snapshot.size());
         for (Channel channel : snapshot)
             channel.closeFuture().addListener(future -> ClientMetrics.instance.decrementConnectionsDraining());
 
@@ -278,36 +298,44 @@ public class Server implements CassandraDaemon.Server
 
     private void close(boolean force)
     {
-        if (!force)
+        // isRunning is already false when we get here, so stop() cannot be retried. Whatever fails while
+        // stopping, still stop serving requests and close the client connections, so that the transport is
+        // not left reporting itself stopped while existing connections keep being served.
+        try
         {
-            if (DatabaseDescriptor.getGracefulDisconnectEnabled())
-                gracefulDisconnect();
-            else
-                stopAcceptingNewConnections();
-
-            acceptingRequests.set(false);
-
-            long deadline = nanoTime() + DatabaseDescriptor.getNativeTransportTimeout(TimeUnit.NANOSECONDS);
-            while (!dispatcher.isDone())
+            if (!force)
             {
-                if (nanoTime() > deadline)
+                // Graceful disconnect is best-effort: if it fails, carry on exactly as if it were disabled.
+                if (!DatabaseDescriptor.getGracefulDisconnectEnabled() || !tryGracefulDisconnect())
+                    stopAcceptingNewConnections();
+
+                acceptingRequests.set(false);
+
+                long deadline = nanoTime() + DatabaseDescriptor.getNativeTransportTimeout(TimeUnit.NANOSECONDS);
+                while (!dispatcher.isDone())
                 {
-                    logger.warn("Some connections took longer than the native transport timeout to complete");
-                    break;
+                    if (nanoTime() > deadline)
+                    {
+                        logger.warn("Some connections took longer than the native transport timeout to complete");
+                        break;
+                    }
+                    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(100));
                 }
-                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(100));
+            }
+            else
+            {
+                stopAcceptingNewConnections();
             }
         }
-        else
+        finally
         {
-            stopAcceptingNewConnections();
             acceptingRequests.set(false);
+
+            // Close opened connections
+            connectionTracker.closeAll();
+
+            logger.info("Stop listening for CQL clients");
         }
-
-        // Close opened connections
-        connectionTracker.closeAll();
-
-        logger.info("Stop listening for CQL clients");
     }
 
     public void disconnect(Predicate<AuthenticatedUser> userPredicate)

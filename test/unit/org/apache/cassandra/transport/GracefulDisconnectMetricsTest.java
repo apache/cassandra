@@ -38,7 +38,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 public class GracefulDisconnectMetricsTest
 {
-
     private InetAddress address;
     private int port;
 
@@ -50,6 +49,7 @@ public class GracefulDisconnectMetricsTest
         DatabaseDescriptor.setAuthorizer(new AllowAllAuthorizer());
         DatabaseDescriptor.setNetworkAuthorizer(new AllowAllNetworkAuthorizer());
 
+        // graceful_disconnect_enabled has no dedicated setter (yaml-only by design); poke the raw config.
         DatabaseDescriptor.getRawConfig().graceful_disconnect_enabled = true;
         DatabaseDescriptor.setGracefulDisconnectGracePeriod(1000);
 
@@ -65,6 +65,7 @@ public class GracefulDisconnectMetricsTest
     {
         Server server = new Server.Builder().withHost(address).withPort(port).build();
         server.start();
+        // No-op if some earlier test in this JVM already initialized the (process-wide) singleton.
         ClientMetrics.instance.init(server);
         return server;
     }
@@ -72,7 +73,7 @@ public class GracefulDisconnectMetricsTest
     private SimpleClient registeredClient(boolean cooperative) throws Exception
     {
         SimpleClient.Builder builder = SimpleClient.builder(address.getHostAddress(), port)
-                                                   .protocolVersion(ProtocolVersion.V5);
+                                                    .protocolVersion(ProtocolVersion.V5);
         if (!cooperative)
             builder.ignoreGracefulDisconnect();
 
@@ -83,7 +84,7 @@ public class GracefulDisconnectMetricsTest
     }
 
     @Test
-    public void cooperativeClientDrainsAndMetricsReturnToBaseline() throws Exception
+    public void testCooperativeClientDrainsAndMetricsReturnToBaseline() throws Exception
     {
         Server server = startServer();
         long baselineForced = ClientMetrics.instance.getForcedDisconnectsCount();
@@ -91,14 +92,17 @@ public class GracefulDisconnectMetricsTest
 
         try (SimpleClient client = registeredClient(true))
         {
+            // Cooperative client closes its own channel as soon as it sees the event, so the drain
+            // should complete well within the grace period, with nothing force-disconnected.
             server.stop();
 
+            // The gauge is decremented by close listeners on the channel's event loop, so wait for it to settle.
             Awaitility.await()
+                      .atMost(5, TimeUnit.SECONDS)
                       .untilAsserted(() -> {
                           assertThat(ClientMetrics.instance.getConnectionsDraining())
                           .as("connectionsDraining should settle back to its pre-drain baseline")
                           .isEqualTo(baselineDraining);
-
                           assertThat(ClientMetrics.instance.getForcedDisconnectsCount())
                           .as("a cooperative disconnect must not be counted as forced")
                           .isEqualTo(baselineForced);
@@ -107,29 +111,37 @@ public class GracefulDisconnectMetricsTest
     }
 
     @Test
-    public void uncooperativeClientIsCountedDrainingThenForceDisconnected() throws Exception
+    public void testUncooperativeClientIsCountedDrainingThenForceDisconnected() throws Exception
     {
         Server server = startServer();
         long baselineForced = ClientMetrics.instance.getForcedDisconnectsCount();
         int baselineDraining = ClientMetrics.instance.getConnectionsDraining();
 
-        try (SimpleClient ignored = registeredClient(false))
+        try (SimpleClient client = registeredClient(false))
         {
             Thread stopper = new Thread(server::stop);
             stopper.start();
 
+            // While the grace period is still running, the uncooperative client's channel is still open,
+            // so it must be reflected as draining.
             Awaitility.await()
-                      .atMost(10, TimeUnit.SECONDS)
+                      .atMost(2, TimeUnit.SECONDS)
                       .until(() -> ClientMetrics.instance.getConnectionsDraining() == baselineDraining + 1);
 
             stopper.join(10_000);
+            assertThat(stopper.isAlive()).as("server.stop() should return once the grace period expires").isFalse();
 
-            assertThat(ClientMetrics.instance.getConnectionsDraining())
-            .as("connectionsDraining should settle back to baseline once the channel is force-closed")
-            .isEqualTo(baselineDraining);
-            assertThat(ClientMetrics.instance.getForcedDisconnectsCount())
-            .as("the uncooperative client should be counted as a forced disconnect")
-            .isEqualTo(baselineForced + 1);
+            // The force-close is not awaited by the drain, so the gauge's decrement can land after stop() returns.
+            Awaitility.await()
+                      .atMost(5, TimeUnit.SECONDS)
+                      .untilAsserted(() -> {
+                          assertThat(ClientMetrics.instance.getConnectionsDraining())
+                          .as("connectionsDraining should settle back to baseline once the channel is force-closed")
+                          .isEqualTo(baselineDraining);
+                          assertThat(ClientMetrics.instance.getForcedDisconnectsCount())
+                          .as("the uncooperative client should be counted as a forced disconnect")
+                          .isEqualTo(baselineForced + 1);
+                      });
         }
     }
 }

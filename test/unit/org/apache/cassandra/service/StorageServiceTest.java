@@ -210,11 +210,11 @@ public class StorageServiceTest extends TestBaseImpl
         try
         {
             storageService.setGracefulDisconnectGracePeriod(3000);
-            Assertions.assertThat(3000).isEqualTo(storageService.getGracefulDisconnectGracePeriod());
+            Assertions.assertThat(storageService.getGracefulDisconnectGracePeriod()).isEqualTo(3000);
 
             Assertions.assertThatThrownBy(() -> storageService.setGracefulDisconnectGracePeriod(-1)).isInstanceOf(IllegalArgumentException.class);
 
-            Assertions.assertThat(3000).isEqualTo(storageService.getGracefulDisconnectGracePeriod());
+            Assertions.assertThat(storageService.getGracefulDisconnectGracePeriod()).isEqualTo(3000);
         }
         finally
         {

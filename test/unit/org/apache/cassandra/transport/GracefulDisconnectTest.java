@@ -22,86 +22,104 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
-import org.junit.BeforeClass;
 import org.junit.Test;
-
-import org.apache.cassandra.config.DatabaseDescriptor;
 
 import io.netty.channel.DefaultChannelId;
 import io.netty.channel.embedded.EmbeddedChannel;
-import io.netty.channel.group.ChannelGroup;
 import io.netty.channel.group.DefaultChannelGroup;
 import io.netty.util.concurrent.GlobalEventExecutor;
 
+import static org.apache.cassandra.transport.Server.awaitGracefulDisconnect;
 import static org.assertj.core.api.Assertions.assertThat;
 
 public class GracefulDisconnectTest
 {
-    @BeforeClass
-    public static void setup()
+    @Test
+    public void testCompletesImmediatelyWithNoChannels()
     {
-        DatabaseDescriptor.daemonInitialization();
+        DefaultChannelGroup channels = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
+
+        assertThat(awaitGracefulDisconnect(channels, 1000)).isEqualTo(0);
     }
 
     @Test
-    public void testEmptyChannelGroupGracefulHandling()
+    public void testCompletesWhenChannelClosesWithinGracePeriod() throws Exception
     {
-        ChannelGroup group = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
-        boolean completed = group.newCloseFuture().awaitUninterruptibly(100, TimeUnit.MILLISECONDS);
-        assertThat(completed).isTrue();
-        assertThat(group.size()).isEqualTo(0);
-    }
+        DefaultChannelGroup channels = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
+        EmbeddedChannel channel = new EmbeddedChannel();
+        channels.add(channel);
 
-    @Test
-    public void testChannelGroupAutomaticRemovalOnClose()
-    {
-        ChannelGroup group = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
-        EmbeddedChannel channel = new EmbeddedChannel(DefaultChannelId.newInstance());
-        group.add(channel);
+        Future<Integer> result = CompletableFuture.supplyAsync(() -> awaitGracefulDisconnect(channels, 5000));
 
-        assertThat(group.size()).isEqualTo(1);
+        assertThat(result.isDone()).isFalse();
+
         channel.close();
-        assertThat(group.size()).isEqualTo(0);
+
+        assertThat(result.get(5, TimeUnit.SECONDS)).isEqualTo(0);
+        assertThat(channel.isOpen()).isFalse();
     }
 
     @Test
-    public void testCloseFutureTriggersWhenAllChannelsTerminate() throws Exception
+    public void testForceClosesChannelAfterGracePeriod()
     {
-        ChannelGroup group = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
-        EmbeddedChannel ch1 = new EmbeddedChannel(DefaultChannelId.newInstance());
-        EmbeddedChannel ch2 = new EmbeddedChannel(DefaultChannelId.newInstance());
-        group.add(ch1);
-        group.add(ch2);
+        DefaultChannelGroup channels = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
+        EmbeddedChannel channel = new EmbeddedChannel();
+        channels.add(channel);
 
-        Future<Boolean> closeFutureCompletion = CompletableFuture.supplyAsync(() -> group.newCloseFuture().awaitUninterruptibly(3000, TimeUnit.MILLISECONDS));
-
-        assertThat(closeFutureCompletion.isDone()).isFalse();
-
-        ch1.close();
-        ch2.close();
-
-        assertThat(closeFutureCompletion.get(2, TimeUnit.SECONDS)).isTrue();
+        assertThat(awaitGracefulDisconnect(channels, 100)).isEqualTo(1);
+        assertThat(channel.isOpen()).isFalse();
     }
 
     @Test
-    public void testGracePeriodTimeoutTriggersBulkForceClose()
+    public void testWaitsForAllChannelsToClose() throws Exception
     {
-        ChannelGroup group = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
+        DefaultChannelGroup channels = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
+        EmbeddedChannel channel1 = new EmbeddedChannel();
+        EmbeddedChannel channel2 = new EmbeddedChannel();
+        channels.add(channel1);
+        channels.add(channel2);
+
+        Future<Integer> result = CompletableFuture.supplyAsync(() -> awaitGracefulDisconnect(channels, 5000));
+
+        channel1.close();
+        assertThat(result.isDone()).isFalse();
+
+        channel2.close();
+
+        assertThat(result.get(5, TimeUnit.SECONDS)).isEqualTo(0);
+        assertThat(channel1.isOpen()).isFalse();
+        assertThat(channel2.isOpen()).isFalse();
+    }
+
+    @Test
+    public void testOnlyForceClosesUncooperativeChannels() throws Exception
+    {
+        DefaultChannelGroup channels = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
         EmbeddedChannel cooperative = new EmbeddedChannel(DefaultChannelId.newInstance());
         EmbeddedChannel uncooperative = new EmbeddedChannel(DefaultChannelId.newInstance());
-        group.add(cooperative);
-        group.add(uncooperative);
+        channels.add(cooperative);
+        channels.add(uncooperative);
+
+        Future<Integer> result = CompletableFuture.supplyAsync(() -> awaitGracefulDisconnect(channels, 200));
 
         cooperative.close();
 
-        boolean completedCleanly = group.newCloseFuture().awaitUninterruptibly(50, TimeUnit.MILLISECONDS);
-
-        assertThat(completedCleanly).isFalse();
-
-        int unclosedCount = group.size();
-        assertThat(unclosedCount).isEqualTo(1);
-
-        group.close();
+        assertThat(result.get(5, TimeUnit.SECONDS))
+                  .as("Only the uncooperative channel should be force closed")
+                  .isEqualTo(1);
+        assertThat(cooperative.isOpen()).isFalse();
         assertThat(uncooperative.isOpen()).isFalse();
+    }
+
+    @Test
+    public void testChannelAlreadyClosedBeforeWaitStarts()
+    {
+        DefaultChannelGroup channels = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
+        EmbeddedChannel alreadyClosed = new EmbeddedChannel();
+        alreadyClosed.close();
+        channels.add(alreadyClosed);
+
+        assertThat(awaitGracefulDisconnect(channels, 1000)).isEqualTo(0);
+        assertThat(alreadyClosed.isOpen()).isFalse();
     }
 }

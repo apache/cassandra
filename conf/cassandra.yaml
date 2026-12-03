@@ -1161,6 +1161,7 @@ native_transport_allow_older_protocols: true
 # GRACEFUL_DISCONNECT event is emitted. Connections still open when it expires are force-closed.
 # It should be longer than native_transport_timeout (12s by default), otherwise requests that are
 # legitimately still running can be cut off; a warning is logged at startup if it is shorter.
+# Must be positive; to skip the wait, disable graceful_disconnect_enabled instead.
 # graceful_disconnect_grace_period: 15s
 
 # The address or interface to bind the native transport server to.

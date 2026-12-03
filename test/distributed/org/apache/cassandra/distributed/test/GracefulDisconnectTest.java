@@ -132,8 +132,7 @@ public class GracefulDisconnectTest
                 int subscribedCount = cluster.get(1).callOnInstance(() ->
                                                                     CassandraDaemon.getInstanceForTesting()
                                                                                    .nativeTransportService()
-                                                                                   .getChannelsSubscribedToGracefulDisconnect()
-                                                                                   .size());
+                                                                                   .getChannelsSubscribedToGracefulDisconnectCount());
 
                 assertThat(subscribedCount)
                 .as("One channel should be subscribed to GRACEFUL_DISCONNECT")
@@ -158,8 +157,7 @@ public class GracefulDisconnectTest
                 int subscribedCount = cluster.get(1).callOnInstance(() ->
                                                                     CassandraDaemon.getInstanceForTesting()
                                                                                    .nativeTransportService()
-                                                                                   .getChannelsSubscribedToGracefulDisconnect()
-                                                                                   .size());
+                                                                                   .getChannelsSubscribedToGracefulDisconnectCount());
 
                 assertThat(subscribedCount)
                 .as("Graceful disconnect is supported from protocol v4, so a V4 client should be able to subscribe")
@@ -182,8 +180,7 @@ public class GracefulDisconnectTest
                 int subscribedCount = cluster.get(1).callOnInstance(() ->
                                                                     CassandraDaemon.getInstanceForTesting()
                                                                                    .nativeTransportService()
-                                                                                   .getChannelsSubscribedToGracefulDisconnect()
-                                                                                   .size());
+                                                                                   .getChannelsSubscribedToGracefulDisconnectCount());
                 assertThat(subscribedCount).isEqualTo(0);
             }
         }
@@ -224,8 +221,7 @@ public class GracefulDisconnectTest
                 int subscribedCount = cluster.get(1).callOnInstance(() ->
                                                                     CassandraDaemon.getInstanceForTesting()
                                                                                    .nativeTransportService()
-                                                                                   .getChannelsSubscribedToGracefulDisconnect()
-                                                                                   .size());
+                                                                                   .getChannelsSubscribedToGracefulDisconnectCount());
 
                 assertThat(subscribedCount).isEqualTo(0);
 
@@ -274,8 +270,7 @@ public class GracefulDisconnectTest
                 int subscribedCount = cluster.get(1).callOnInstance(() ->
                                                                     CassandraDaemon.getInstanceForTesting()
                                                                                    .nativeTransportService()
-                                                                                   .getChannelsSubscribedToGracefulDisconnect()
-                                                                                   .size());
+                                                                                   .getChannelsSubscribedToGracefulDisconnectCount());
 
                 assertThat(subscribedCount).isEqualTo(2);
             }
@@ -333,7 +328,7 @@ public class GracefulDisconnectTest
                 .as("the client closes its connection once its in-flight query has completed")
                 .isFalse();
 
-                long forcedCount = cluster.get(1).callOnInstance(() -> ClientMetrics.instance.forcedDisconnects.getCount());
+                long forcedCount = cluster.get(1).callOnInstance(() -> ClientMetrics.instance.getForcedDisconnectsCount());
                 assertThat(forcedCount)
                 .as("a client that closed after its in-flight query completed must not be force-disconnected")
                 .isEqualTo(0);
@@ -356,8 +351,7 @@ public class GracefulDisconnectTest
 
             cluster.get(1).nodetool("drain");
 
-            long forcedCount = cluster.get(1).callOnInstance(() ->
-                ClientMetrics.instance.forcedDisconnects.getCount()
+            long forcedCount = cluster.get(1).callOnInstance(() -> ClientMetrics.instance.getForcedDisconnectsCount()
             );
             assertThat(forcedCount).as("ForcedDisconnects metric should be 0 for a cooperative client").isEqualTo(0);
         }
@@ -434,7 +428,7 @@ public class GracefulDisconnectTest
                 // Wait until GRACEFUL_DISCONNECT has been sent, i.e. the grace period is running.
                 Awaitility.await()
                           .atMost(15, TimeUnit.SECONDS)
-                          .until(() -> cluster.get(1).callOnInstance(() -> ClientMetrics.instance.connectionsDraining.get()) == 1);
+                          .until(() -> cluster.get(1).callOnInstance(() -> ClientMetrics.instance.getConnectionsDraining()) == 1);
 
                 // With native transport shutdown confirmed underway, a request made now is not merely
                 // rejected cleanly - it is processed normally, because the grace period is still running.
@@ -531,8 +525,7 @@ public class GracefulDisconnectTest
         {
             InetSocketAddress nativeAddr = cluster.get(1).config().broadcastAddress();
 
-            long baselineForced = cluster.get(1).callOnInstance(() ->
-                ClientMetrics.instance.forcedDisconnects.getCount()
+            long baselineForced = cluster.get(1).callOnInstance(() -> ClientMetrics.instance.getForcedDisconnectsCount()
             );
 
             // A client that registers for GRACEFUL_DISCONNECT but ignores it instead of closing its own
@@ -552,18 +545,15 @@ public class GracefulDisconnectTest
                 // While the grace period is running, the still-open connection must be reflected as draining.
                 Awaitility.await()
                           .atMost(2, TimeUnit.SECONDS)
-                          .until(() -> cluster.get(1).callOnInstance(() ->
-                              ClientMetrics.instance.connectionsDraining.get()) == 1);
+                          .until(() -> cluster.get(1).callOnInstance(() -> ClientMetrics.instance.getConnectionsDraining()) == 1);
 
                 drainFuture.get(10, TimeUnit.SECONDS);
 
-                int draining = cluster.get(1).callOnInstance(() ->
-                    ClientMetrics.instance.connectionsDraining.get()
+                int draining = cluster.get(1).callOnInstance(() -> ClientMetrics.instance.getConnectionsDraining()
                 );
                 assertThat(draining).as("connectionsDraining should settle back to 0 once force-closed").isEqualTo(0);
 
-                long forcedCount = cluster.get(1).callOnInstance(() ->
-                    ClientMetrics.instance.forcedDisconnects.getCount()
+                long forcedCount = cluster.get(1).callOnInstance(() -> ClientMetrics.instance.getForcedDisconnectsCount()
                 );
                 assertThat(forcedCount)
                 .as("ForcedDisconnects metric should count the uncooperative client")
@@ -584,8 +574,7 @@ public class GracefulDisconnectTest
         {
             InetSocketAddress nativeAddr = cluster.get(1).config().broadcastAddress();
 
-            long baselineForced = cluster.get(1).callOnInstance(() ->
-                ClientMetrics.instance.forcedDisconnects.getCount()
+            long baselineForced = cluster.get(1).callOnInstance(() -> ClientMetrics.instance.getForcedDisconnectsCount()
             );
 
             // Client does not close the connection but wait
@@ -617,8 +606,7 @@ public class GracefulDisconnectTest
                           .atMost(5, TimeUnit.SECONDS)
                           .until(() -> !client.isConnected());
 
-                long forcedCount = cluster.get(1).callOnInstance(() ->
-                    ClientMetrics.instance.forcedDisconnects.getCount()
+                long forcedCount = cluster.get(1).callOnInstance(() -> ClientMetrics.instance.getForcedDisconnectsCount()
                 );
                 assertThat(forcedCount)
                 .as("ForcedDisconnects metric should count the uncooperative client")
