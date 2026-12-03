@@ -525,7 +525,11 @@ public class AutoRepair
         if (turn == MY_TURN_DUE_TO_PRIORITY)
         {
             logger.info("Remove current host from priority list");
-            AutoRepairUtils.removePriorityStatus(repairType, myId);
+            // Failing here would skip the finish time below and keep every other node's turn blocked behind this one.
+            AutoRepairUtils.retryWhileAutoRepairEnabled(
+                repairType,
+                "Removing " + myId + " from the " + repairType + " priority list",
+                () -> AutoRepairUtils.removePriorityStatus(repairType, myId));
         }
         long repairScheduleElapsedInMillis = timeFunc.get() - startTimeInMillis;
         if (repairScheduleElapsedInMillis < SLEEP_IF_REPAIR_FINISHES_QUICKLY.toMilliseconds())
@@ -556,7 +560,14 @@ public class AutoRepair
         repairState.setLastRepairTime(timeFunc.get());
         repairState.setRepairInProgress(false);
 
-        AutoRepairUtils.updateFinishAutoRepairHistory(repairType, myId, timeFunc.get(), turn == MY_TURN_FORCE_REPAIR);
+        // Nothing rewrites the finish time if this is lost: this node considers itself done, while the rest of the
+        // cluster sees it as still repairing until min_repair_interval elapses.
+        long finishTime = timeFunc.get();
+        boolean forceTurn = turn == MY_TURN_FORCE_REPAIR;
+        AutoRepairUtils.retryWhileAutoRepairEnabled(
+            repairType,
+            "Recording " + repairType + " repair finish time",
+            () -> AutoRepairUtils.updateFinishAutoRepairHistory(repairType, myId, finishTime, forceTurn));
     }
 
     public AutoRepairState getRepairState(AutoRepairConfig.RepairType repairType)
