@@ -34,6 +34,7 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -62,6 +63,7 @@ import org.apache.cassandra.db.marshal.UUIDType;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Splitter;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.metadata.CompactionMetadata;
@@ -115,6 +117,19 @@ import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
 public class AutoRepairUtils
 {
     private static final Logger logger = LoggerFactory.getLogger(AutoRepairUtils.class);
+
+    @VisibleForTesting
+    static final long WRITE_RETRY_INITIAL_BACKOFF_MS = TimeUnit.SECONDS.toMillis(1);
+    @VisibleForTesting
+    static final long WRITE_RETRY_MAX_BACKOFF_MS = TimeUnit.MINUTES.toMillis(1);
+    // AutoRepair.sleepFunc does not wake on interrupt, so the backoff is slept in slices short enough that a drain
+    // or shutdown is noticed promptly.
+    @VisibleForTesting
+    static final long WRITE_RETRY_SLEEP_SLICE_MS = TimeUnit.SECONDS.toMillis(1);
+    // Bounded so a joining node is not held up indefinitely: the backoff between 8 attempts totals about 2 minutes.
+    @VisibleForTesting
+    static final int NEW_NODE_FORCE_REPAIR_MAX_ATTEMPTS = 8;
+
     static final String COL_REPAIR_TYPE = "repair_type";
     static final String COL_HOST_ID = "host_id";
     static final String COL_REPAIR_START_TS = "repair_start_ts";
@@ -483,10 +498,111 @@ public class AutoRepairUtils
     {
         // this function will be called when a node bootstrap finished
         UUID hostId = StorageService.instance.getHostIdForEndpoint(FBUtilities.getBroadcastAddressAndPort());
-        // insert the data first
         long timestamp = currentTimeMillis();
-        insertNewRepairHistory(repairType, timestamp, timestamp);
-        setForceRepair(repairType, hostId);
+        try
+        {
+            retryOnRequestFailure("Marking new node " + hostId + " for forced " + repairType + " repair",
+                                  NEW_NODE_FORCE_REPAIR_MAX_ATTEMPTS,
+                                  () -> true,
+                                  () -> {
+                                      // insert the data first
+                                      insertNewRepairHistoryOrThrow(repairType, hostId, timestamp, timestamp);
+                                      setForceRepair(repairType, hostId);
+                                  });
+        }
+        catch (RequestExecutionException e)
+        {
+            logger.error("Could not mark new node {} for forced {} repair after {} attempts; it will only be " +
+                         "repaired on its regular turn. Run 'nodetool setautorepairconfig forcerepair_hosts " +
+                         "<this node> -t {}' to force it.",
+                         hostId, repairType, NEW_NODE_FORCE_REPAIR_MAX_ATTEMPTS, repairType, e);
+        }
+    }
+
+    /**
+     * Same as {@link #retryOnRequestFailure} with no attempt limit: retries until the write succeeds, auto-repair
+     * for {@code repairType} is disabled at runtime, or the node starts draining or shutting down, then rethrows
+     * the last failure.
+     * <p>
+     * Stopping on shutdown does not lose the write for good: after a restart the node still appears as repairing in
+     * the history table, so {@link #myTurnToRunRepair} resumes it and the write is reissued when that repair finishes.
+     */
+    static void retryWhileAutoRepairEnabled(RepairType repairType, String description, Runnable write)
+    {
+        // Drain sets StorageService's flag first, before it shuts down messaging; AutoRepair's own flag is only set
+        // later in drain, but also covers AutoRepair being shut down on its own.
+        retryOnRequestFailure(description, Integer.MAX_VALUE,
+                              () -> !StorageService.instance.isShutdown() &&
+                                    !AutoRepair.instance.isShutDown &&
+                                    AutoRepairService.instance.getAutoRepairConfig().isAutoRepairEnabled(repairType),
+                              write);
+    }
+
+    /**
+     * Runs {@code write}, retrying request failures (timeouts, unavailability, CAS contention) with exponential
+     * backoff for up to {@code maxAttempts} attempts, or until {@code keepRetrying} returns false, then rethrows
+     * the last failure. Other exceptions propagate immediately, and an interrupted thread stops retrying.
+     * {@code keepRetrying} and the interrupt flag are checked before each retry and at least every
+     * {@link #WRITE_RETRY_SLEEP_SLICE_MS} during the backoff.
+     * <p>
+     * Only use for idempotent writes: a timed-out write may still have been applied.
+     */
+    @VisibleForTesting
+    static void retryOnRequestFailure(String description, int maxAttempts, BooleanSupplier keepRetrying, Runnable write)
+    {
+        long backoffMs = WRITE_RETRY_INITIAL_BACKOFF_MS;
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                write.run();
+                if (attempt > 1)
+                    logger.info("{} succeeded after {} attempts", description, attempt);
+                return;
+            }
+            catch (RequestExecutionException e)
+            {
+                if (attempt >= maxAttempts)
+                    throw e;
+                if (shouldStopRetrying(keepRetrying))
+                {
+                    logger.warn("{} failed on attempt {}; giving up since auto-repair was disabled, the node is " +
+                                "shutting down, or the thread was interrupted", description, attempt);
+                    throw e;
+                }
+                logger.warn("{} failed on attempt {}, retrying in {} ms: {}",
+                            description, attempt, backoffMs, e.toString());
+                if (!sleepUnlessStopped(backoffMs, keepRetrying))
+                {
+                    logger.warn("{} giving up during backoff after {} attempts since auto-repair was disabled, " +
+                                "the node is shutting down, or the thread was interrupted", description, attempt);
+                    throw e;
+                }
+                backoffMs = Math.min(backoffMs * 2, WRITE_RETRY_MAX_BACKOFF_MS);
+            }
+        }
+    }
+
+    private static boolean shouldStopRetrying(BooleanSupplier keepRetrying)
+    {
+        return Thread.currentThread().isInterrupted() || !keepRetrying.getAsBoolean();
+    }
+
+    /**
+     * @return false if retrying should stop, checked after each slice of at most {@link #WRITE_RETRY_SLEEP_SLICE_MS}
+     */
+    private static boolean sleepUnlessStopped(long durationMs, BooleanSupplier keepRetrying)
+    {
+        long remainingMs = durationMs;
+        while (remainingMs > 0)
+        {
+            long sliceMs = Math.min(remainingMs, WRITE_RETRY_SLEEP_SLICE_MS);
+            AutoRepair.sleepFunc.accept(sliceMs, TimeUnit.MILLISECONDS);
+            remainingMs -= sliceMs;
+            if (shouldStopRetrying(keepRetrying))
+                return false;
+        }
+        return true;
     }
 
     public static void setForceRepair(RepairType repairType, Set<InetAddressAndPort> hosts)
@@ -1172,34 +1288,39 @@ public class AutoRepairUtils
     {
         try
         {
-            Keyspace autoRepairKS = Schema.instance.getKeyspaceInstance(SchemaConstants.DISTRIBUTED_KEYSPACE_NAME);
-            ConsistencyLevel cl = autoRepairKS.getReplicationStrategy().getClass() == NetworkTopologyStrategy.class ?
-                                  ConsistencyLevel.LOCAL_SERIAL : null;
-
-            UntypedResultSet resultSet;
-            ResultMessage.Rows resultMessage = (ResultMessage.Rows) insertNewRepairHistoryStatement.execute(
-            QueryState.forInternalCalls(), QueryOptions.create(internalQueryCL, Lists.newArrayList(
-            ByteBufferUtil.bytes(repairType.toString()),
-            ByteBufferUtil.bytes(hostId),
-            ByteBufferUtil.bytes(startTime),
-            ByteBufferUtil.bytes(finishTime),
-            ByteBufferUtil.bytes(currentTimeMillis())
-            ), false, PageSize.NONE, null, cl, ProtocolVersion.CURRENT, SchemaConstants.DISTRIBUTED_KEYSPACE_NAME),
-            Dispatcher.RequestTime.forImmediateExecution());
-            resultSet = UntypedResultSet.create(resultMessage.result);
-            boolean applied = resultSet.one().getBoolean(ModificationStatement.CAS_RESULT_COLUMN.toString());
-            if (applied)
-            {
-                logger.info("Successfully inserted a new auto repair history record for host id: {}", hostId);
-            }
-            else
-            {
-                logger.info("Record exists, no need to insert again for host id: {}", hostId);
-            }
+            insertNewRepairHistoryOrThrow(repairType, hostId, startTime, finishTime);
         }
         catch (Exception e)
         {
             logger.error("Exception in inserting new repair history:", e);
+        }
+    }
+
+    private static void insertNewRepairHistoryOrThrow(RepairType repairType, UUID hostId, long startTime, long finishTime)
+    {
+        Keyspace autoRepairKS = Schema.instance.getKeyspaceInstance(SchemaConstants.DISTRIBUTED_KEYSPACE_NAME);
+        ConsistencyLevel cl = autoRepairKS.getReplicationStrategy().getClass() == NetworkTopologyStrategy.class ?
+                              ConsistencyLevel.LOCAL_SERIAL : null;
+
+        UntypedResultSet resultSet;
+        ResultMessage.Rows resultMessage = (ResultMessage.Rows) insertNewRepairHistoryStatement.execute(
+        QueryState.forInternalCalls(), QueryOptions.create(internalQueryCL, Lists.newArrayList(
+        ByteBufferUtil.bytes(repairType.toString()),
+        ByteBufferUtil.bytes(hostId),
+        ByteBufferUtil.bytes(startTime),
+        ByteBufferUtil.bytes(finishTime),
+        ByteBufferUtil.bytes(currentTimeMillis())
+        ), false, PageSize.NONE, null, cl, ProtocolVersion.CURRENT, SchemaConstants.DISTRIBUTED_KEYSPACE_NAME),
+        Dispatcher.RequestTime.forImmediateExecution());
+        resultSet = UntypedResultSet.create(resultMessage.result);
+        boolean applied = resultSet.one().getBoolean(ModificationStatement.CAS_RESULT_COLUMN.toString());
+        if (applied)
+        {
+            logger.info("Successfully inserted a new auto repair history record for host id: {}", hostId);
+        }
+        else
+        {
+            logger.info("Record exists, no need to insert again for host id: {}", hostId);
         }
     }
 
