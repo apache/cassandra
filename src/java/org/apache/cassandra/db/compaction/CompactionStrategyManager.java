@@ -32,8 +32,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
-import java.util.function.Consumer;
-import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -57,7 +55,6 @@ import org.apache.cassandra.db.commitlog.CommitLogPosition;
 import org.apache.cassandra.db.commitlog.IntervalSet;
 import org.apache.cassandra.db.compaction.AbstractStrategyHolder.TaskSupplier;
 import org.apache.cassandra.db.compaction.PendingRepairManager.CleanupTask;
-import org.apache.cassandra.db.compaction.UnifiedCompactionStrategy.Level;
 import org.apache.cassandra.db.lifecycle.ILifecycleTransaction;
 import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
 import org.apache.cassandra.db.lifecycle.SSTableSet;
@@ -694,95 +691,20 @@ public class CompactionStrategyManager implements INotificationConsumer
         }
     }
 
-    public int[] getSSTableCountPerUCSLevel()
+    public UnifiedCompactionLevelStats getUCSLevelStats()
     {
-        return computeUCSMetric(
-                data -> {
-                    data.sstableCountPerLevel[data.levelIndex]++;
-                },
-                data -> Arrays.copyOf(data.sstableCountPerLevel, data.numberOfLevels)
-        );
-    }
+        readLock.lock();
+        try
+        {
+            if (!(repaired.first() instanceof UnifiedCompactionStrategy))
+                return null;
 
-    public long[] getPerUCSLevelSizeBytes()
-    {
-        return computeUCSMetric(
-                data -> {
-                    data.totalOnDiskSizePerLevel[data.levelIndex] += data.sstable.onDiskLength();
-                },
-                data -> Arrays.copyOf(data.totalOnDiskSizePerLevel, data.numberOfLevels)
-        );
-    }
-
-    public double[] getPerLevelAvgTokenSpace()
-    {
-        return computeUCSMetric(
-                data -> {
-                    double reported = data.sstable.tokenSpaceCoverage();
-                    double coverage;
-                    if (reported > 0)   // also false for NaN
-                        coverage = reported;
-                    else
-                        coverage = data.strategy.getShardManager().rangeSpanned(data.sstable.getFirst(), data.sstable.getLast());
-                    data.totalTokenSpaceCoveragePerLevel[data.levelIndex] += coverage;
-                    data.sstableCountPerLevel[data.levelIndex]++;
-                },
-                data -> averageArrayFinalizer(data, data.totalTokenSpaceCoveragePerLevel)
-        );
-    }
-
-    public double[] getPerLevelMaxDensityThreshold()
-    {
-        return computeUCSMetric(data -> {}, data -> Arrays.copyOf(data.maxDensityThresholdPerLevel, data.numberOfLevels));
-    }
-
-    public double[] getPerLevelAvgSize()
-    {
-        return computeUCSMetric(
-                data -> {
-                    data.totalOnDiskSizePerLevel[data.levelIndex] += data.sstable.onDiskLength();
-                    data.sstableCountPerLevel[data.levelIndex]++;
-                },
-                data -> averageArrayFinalizer(data, data.totalOnDiskSizePerLevel)
-        );
-    }
-
-    public double[] getPerLevelAvgDensity()
-    {
-        return computeUCSMetric(
-                data -> {
-                    data.totalDensityPerLevel[data.levelIndex] += data.strategy.getDensity(data.sstable);
-                    data.sstableCountPerLevel[data.levelIndex]++;
-                },
-                data -> averageArrayFinalizer(data, data.totalDensityPerLevel)
-        );
-    }
-
-    public double[] getPerLevelAvgDensityMaxDensityThresholdRatio()
-    {
-        return computeUCSMetric(
-                data -> {
-                    data.totalDensityPerLevel[data.levelIndex] += data.strategy.getDensity(data.sstable);
-                    data.sstableCountPerLevel[data.levelIndex]++;
-                },
-                data -> {
-                    double[] ratioPerLevel = averageArrayFinalizer(data, data.totalDensityPerLevel);
-                    for (int level = 0; level < ratioPerLevel.length; level++)
-                        ratioPerLevel[level] /= data.maxDensityThresholdPerLevel[level];
-                    return ratioPerLevel;
-                }
-        );
-    }
-
-    public double[] getPerLevelMaxDensityMaxDensityThresholdRatio()
-    {
-        return computeUCSMetric(
-                data -> {
-                    double ratio = data.strategy.getDensity(data.sstable) / data.level.max;
-                    data.maxDensityToThresholdRatioPerLevel[data.levelIndex] = Math.max(data.maxDensityToThresholdRatioPerLevel[data.levelIndex], ratio);
-                },
-                data -> Arrays.copyOf(data.maxDensityToThresholdRatioPerLevel, data.numberOfLevels)
-        );
+            return UnifiedCompactionLevelStats.compute(Iterables.transform(getAllStrategies(), strategy -> (UnifiedCompactionStrategy) strategy));
+        }
+        finally
+        {
+            readLock.unlock();
+        }
     }
 
     public boolean isLeveledCompaction()
@@ -795,92 +717,6 @@ public class CompactionStrategyManager implements INotificationConsumer
         {
             readLock.unlock();
         }
-    }
-
-    /**
-     * Data class for accumulating UCS metrics computation state.
-     * Holds intermediate values during metric calculation across all strategies and levels.
-     */
-    @VisibleForTesting
-    static class CompactionStatsMetricsData
-    {
-        final long[] totalOnDiskSizePerLevel = new long[UnifiedCompactionStrategy.MAX_LEVELS];
-        final double[] totalTokenSpaceCoveragePerLevel = new double[UnifiedCompactionStrategy.MAX_LEVELS];
-        final double[] totalDensityPerLevel = new double[UnifiedCompactionStrategy.MAX_LEVELS];
-        final int[] sstableCountPerLevel = new int[UnifiedCompactionStrategy.MAX_LEVELS];
-        final double[] maxDensityThresholdPerLevel = new double[UnifiedCompactionStrategy.MAX_LEVELS];
-        final double[] maxDensityToThresholdRatioPerLevel = new double[UnifiedCompactionStrategy.MAX_LEVELS];
-        int numberOfLevels = 0;
-
-        int levelIndex;
-        Level level;
-        SSTableReader sstable;
-        UnifiedCompactionStrategy strategy;
-    }
-
-    /**
-     * Generic helper to compute UCS metrics across all strategies and levels.
-     * Reduces code duplication for per-level metric calculations.
-     *
-     * @param accumulator processes each sstable and updates the metrics data state
-     * @param finalizer computes the final result array from the accumulated metrics data
-     * @return computed metric array, one value per level, or null if not using UCS
-     */
-    private <T> T computeUCSMetric(Consumer<CompactionStatsMetricsData> accumulator, Function<CompactionStatsMetricsData, T> finalizer)
-    {
-        readLock.lock();
-        try
-        {
-            if (repaired.first() instanceof UnifiedCompactionStrategy)
-            {
-                CompactionStatsMetricsData data = new CompactionStatsMetricsData();
-
-                for (AbstractCompactionStrategy strategy : getAllStrategies())
-                {
-                    UnifiedCompactionStrategy ucsStrategy = (UnifiedCompactionStrategy) strategy;
-                    List<Level> levels = ucsStrategy.getLevelsSnapshot();
-
-                    data.numberOfLevels = Math.max(data.numberOfLevels, levels.size());
-                    data.strategy = ucsStrategy;
-
-                    for (int i = 0; i < levels.size(); i++)
-                    {
-                        data.levelIndex = i;
-                        data.level = levels.get(i);
-                        data.maxDensityThresholdPerLevel[i] = Math.max(data.maxDensityThresholdPerLevel[i], data.level.max);
-                        for (SSTableReader sstable : levels.get(i).getSSTables())
-                        {
-                            data.sstable = sstable;
-                            accumulator.accept(data);
-                        }
-                    }
-                }
-
-                return finalizer.apply(data);
-            }
-            return null;
-        }
-        finally {
-            readLock.unlock();
-        }
-    }
-
-    @VisibleForTesting
-    static double[] averageArrayFinalizer(CompactionStatsMetricsData data, double[] totalsPerLevel)
-    {
-        double[] averagePerLevel = new double[data.numberOfLevels];
-        for (int i = 0; i < data.numberOfLevels; i++)
-            averagePerLevel[i] = data.sstableCountPerLevel[i] == 0 ? 0 : totalsPerLevel[i] / data.sstableCountPerLevel[i];
-        return averagePerLevel;
-    }
-
-    @VisibleForTesting
-    static double[] averageArrayFinalizer(CompactionStatsMetricsData data, long[] totalsPerLevel)
-    {
-        double[] averagePerLevel = new double[data.numberOfLevels];
-        for (int i = 0; i < data.numberOfLevels; i++)
-            averagePerLevel[i] = data.sstableCountPerLevel[i] == 0 ? 0 : (double) totalsPerLevel[i] / data.sstableCountPerLevel[i];
-        return averagePerLevel;
     }
 
     public int[] getSSTableCountPerTWCSBucket()

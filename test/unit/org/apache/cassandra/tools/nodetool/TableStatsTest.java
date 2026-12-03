@@ -31,6 +31,7 @@ import org.yaml.snakeyaml.Yaml;
 
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.compaction.UnifiedCompactionLevelStats;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.schema.MockSchema;
@@ -108,7 +109,7 @@ public class TableStatsTest extends CQLTester
     {
         createTableWithOneSSTable("UnifiedCompactionStrategy");
 
-        double averageSize = getCurrentColumnFamilyStore().getPerLevelAvgSize()[0];
+        double averageSize = ucsLevelStats().avgSize[0];
 
         ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("tablestats", "-H", KEYSPACE + "." + currentTable());
         tool.assertOnCleanExit();
@@ -120,10 +121,10 @@ public class TableStatsTest extends CQLTester
     {
         createTableWithOneSSTable("UnifiedCompactionStrategy");
 
-        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
-        long maxDensityThreshold = (long) cfs.getPerLevelMaxDensityThreshold()[0];
-        long averageSize = (long) cfs.getPerLevelAvgSize()[0];
-        long averageDensity = (long) cfs.getPerLevelAvgDensity()[0];
+        UnifiedCompactionLevelStats stats = ucsLevelStats();
+        long maxDensityThreshold = (long) stats.maxDensityThreshold[0];
+        long averageSize = (long) stats.avgSize[0];
+        long averageDensity = (long) stats.avgDensity[0];
 
         ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("tablestats", KEYSPACE + "." + currentTable());
         tool.assertOnCleanExit();
@@ -141,7 +142,7 @@ public class TableStatsTest extends CQLTester
         ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
         assertThat(cfs.getLiveSSTables()).allMatch(sstable -> Double.isNaN(sstable.tokenSpaceCoverage()));
 
-        double averageTokenSpace = cfs.getPerLevelAvgTokenSpace()[0];
+        double averageTokenSpace = ucsLevelStats().avgTokenSpace[0];
         assertThat(averageTokenSpace).isNotNaN();
 
         ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("tablestats", KEYSPACE + "." + currentTable());
@@ -158,10 +159,16 @@ public class TableStatsTest extends CQLTester
 
         // create sstable in level > 0
         cfs.addSSTable(MockSchema.sstable(1, 1 << 20, true, 0, 1L << 54, cfs));
-        assertThat(cfs.getSSTableCountPerUCSLevel()[0]).isZero();
-        assertThat(cfs.getPerLevelMaxDensityThreshold()[0]).isPositive();
-        assertThat(cfs.getPerLevelAvgDensityMaxDensityThresholdRatio()[0]).isZero();
-        assertThat(cfs.getPerLevelMaxDensityMaxDensityThresholdRatio()[0]).isZero();
+        UnifiedCompactionLevelStats stats = ucsLevelStats();
+        assertThat(stats.sstableCount[0]).isZero();
+        assertThat(stats.maxDensityThreshold[0]).isPositive();
+        assertThat(stats.avgDensityMaxDensityThresholdRatio[0]).isZero();
+        assertThat(stats.maxDensityMaxDensityThresholdRatio[0]).isZero();
+    }
+
+    private UnifiedCompactionLevelStats ucsLevelStats()
+    {
+        return getCurrentColumnFamilyStore().getCompactionStrategyManager().getUCSLevelStats();
     }
 
     private void createTableWithOneSSTable(String compactionClass)

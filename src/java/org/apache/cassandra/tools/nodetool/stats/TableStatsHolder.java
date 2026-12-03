@@ -31,8 +31,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.TimeZone;
 import java.util.function.DoubleFunction;
+import java.util.function.IntFunction;
+import java.util.function.LongFunction;
 
 import javax.management.InstanceNotFoundException;
+import javax.management.openmbean.CompositeData;
 
 import com.google.common.collect.ArrayListMultimap;
 
@@ -41,6 +44,7 @@ import org.apache.commons.lang3.time.DurationFormatUtils;
 import org.apache.cassandra.db.ColumnFamilyStoreMBean;
 import org.apache.cassandra.db.compaction.TimeWindowCompactionStrategy;
 import org.apache.cassandra.db.compaction.TimeWindowCompactionStrategyOptions;
+import org.apache.cassandra.db.compaction.UnifiedCompactionLevelStats;
 import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.metrics.CassandraMetricsRegistry;
 import org.apache.cassandra.schema.SchemaConstants;
@@ -297,39 +301,20 @@ public class TableStatsHolder implements StatsHolder
                     }
                 }
 
-                int[] ucsSSTables = table.getSSTableCountPerUCSLevel();
-                if (ucsSSTables != null)
+                CompositeData ucsLevelStatsData = table.getUCSLevelStats();
+                if (ucsLevelStatsData != null)
                 {
+                    UnifiedCompactionLevelStats ucsLevelStats = UnifiedCompactionLevelStats.fromCompositeData(ucsLevelStatsData);
                     statsTable.isUCSSstable = true;
-                    for (int level = 0; level < ucsSSTables.length; level++)
-                    {
-                        int count = ucsSSTables[level];
-                        statsTable.sstablesInEachLevel.add(Integer.toString(count));
-                    }
+                    addUCSMetric(statsTable.sstablesInEachLevel, ucsLevelStats.sstableCount, Integer::toString);
+                    addUCSMetric(statsTable.sstableBytesInEachLevel, ucsLevelStats.totalOnDiskSize, size -> FileUtils.stringifyFileSize(size, humanReadable));
+                    addUCSMetric(statsTable.sstableAvgTokenSpaceInEachLevel, ucsLevelStats.avgTokenSpace, FBUtilities::prettyPrintRatio);
+                    addUCSMetric(statsTable.sstableMaxDensityThresholdInEachLevel, ucsLevelStats.maxDensityThreshold, TableStatsHolder::formatWholeNumber);
+                    addUCSMetric(statsTable.sstableAvgSizeInEachLevel, ucsLevelStats.avgSize, this::formatFileSize);
+                    addUCSMetric(statsTable.sstableAvgDensityInEachLevel, ucsLevelStats.avgDensity, TableStatsHolder::formatWholeNumber);
+                    addUCSMetric(statsTable.sstableAvgDensityMaxDensityThresholdRatioInEachLevel, ucsLevelStats.avgDensityMaxDensityThresholdRatio, FBUtilities::prettyPrintRatio);
+                    addUCSMetric(statsTable.sstableMaxDensityMaxDensityThresholdRatioInEachLevel, ucsLevelStats.maxDensityMaxDensityThresholdRatio, FBUtilities::prettyPrintRatio);
                 }
-
-                long[] ucsSSTablesBytes = table.getPerUCSLevelSizeBytes();
-                if (ucsSSTablesBytes != null)
-                {
-                    statsTable.isUCSSstable = true;
-                    for (int level = 0; level < ucsSSTablesBytes.length; level++)
-                    {
-                        long size = ucsSSTablesBytes[level];
-                        statsTable.sstableBytesInEachLevel.add(FileUtils.stringifyFileSize(size, humanReadable));
-                    }
-                }
-
-                addUCSMetric(statsTable, statsTable.sstableAvgTokenSpaceInEachLevel, table.getPerLevelAvgTokenSpace());
-
-                addUCSMetric(statsTable, statsTable.sstableMaxDensityThresholdInEachLevel, table.getPerLevelMaxDensityThreshold(), TableStatsHolder::formatWholeNumber);
-
-                addUCSMetric(statsTable, statsTable.sstableAvgSizeInEachLevel, table.getPerLevelAvgSize(), this::formatFileSize);
-
-                addUCSMetric(statsTable, statsTable.sstableAvgDensityInEachLevel, table.getPerLevelAvgDensity(), TableStatsHolder::formatWholeNumber);
-
-                addUCSMetric(statsTable, statsTable.sstableAvgDensityMaxDensityThresholdRatioInEachLevel, table.getPerLevelAvgDensityMaxDensityThresholdRatio());
-
-                addUCSMetric(statsTable, statsTable.sstableMaxDensityMaxDensityThresholdRatioInEachLevel, table.getPerLevelMaxDensityMaxDensityThresholdRatio());
 
                 if (locationCheck)
                     statsTable.isInCorrectLocation = !table.hasMisplacedSSTables();
@@ -510,21 +495,22 @@ public class TableStatsHolder implements StatsHolder
         }
     }
 
-    private void addUCSMetric(StatsTable statsTable, List<String> acc, double[] values)
+    private static void addUCSMetric(List<String> acc, int[] values, IntFunction<String> formatter)
     {
-        addUCSMetric(statsTable, acc, values, FBUtilities::prettyPrintRatio);
+        for (int value : values)
+            acc.add(formatter.apply(value));
     }
 
-    private void addUCSMetric(StatsTable statsTable, List<String> acc, double[] values, DoubleFunction<String> formatter)
+    private static void addUCSMetric(List<String> acc, long[] values, LongFunction<String> formatter)
     {
-        if (values != null)
-        {
-            statsTable.isUCSSstable = true;
-            for (int level = 0; level < values.length; level++)
-            {
-                acc.add(formatter.apply(values[level]));
-            }
-        }
+        for (long value : values)
+            acc.add(formatter.apply(value));
+    }
+
+    private static void addUCSMetric(List<String> acc, double[] values, DoubleFunction<String> formatter)
+    {
+        for (double value : values)
+            acc.add(formatter.apply(value));
     }
 
     private static String formatWholeNumber(double value)

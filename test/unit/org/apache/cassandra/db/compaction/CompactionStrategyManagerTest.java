@@ -67,7 +67,6 @@ import org.apache.cassandra.tcm.Epoch;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
 import static org.apache.cassandra.utils.TimeUUID.Generator.nextTimeUUID;
-import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -435,28 +434,6 @@ public class CompactionStrategyManagerTest extends CassandraTestBase
             CompactionStrategyManager.sumCountsByBucket(ImmutableList.of(
                 Collections.emptyMap(),
                 Collections.emptyMap()), CompactionStrategyManager.TWCS_BUCKET_COUNT_MAX));
-    }
-
-    @Test
-    public void testAverageArrayFinalizer()
-    {
-        CompactionStrategyManager.CompactionStatsMetricsData data = new CompactionStrategyManager.CompactionStatsMetricsData();
-        data.numberOfLevels = 2;
-        data.totalDensityPerLevel[0] = 30;
-        data.sstableCountPerLevel[0] = 4;
-
-        assertArrayEquals(new double[]{ 7.5, 0 }, CompactionStrategyManager.averageArrayFinalizer(data, data.totalDensityPerLevel), 0.0);
-    }
-
-    @Test
-    public void testAverageArrayFinalizerForOnDiskSize()
-    {
-        CompactionStrategyManager.CompactionStatsMetricsData data = new CompactionStrategyManager.CompactionStatsMetricsData();
-        data.numberOfLevels = 2;
-        data.totalOnDiskSizePerLevel[0] = 3000;
-        data.sstableCountPerLevel[0] = 2;
-
-        assertArrayEquals(new double[]{ 1500, 0 }, CompactionStrategyManager.averageArrayFinalizer(data, data.totalOnDiskSizePerLevel), 0.0);
     }
 
     private MockCFS createJBODMockCFS(int disks)

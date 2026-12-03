@@ -86,6 +86,7 @@ import org.apache.cassandra.db.compaction.CompactionInfo;
 import org.apache.cassandra.db.compaction.CompactionManager;
 import org.apache.cassandra.db.compaction.CompactionStrategyManager;
 import org.apache.cassandra.db.compaction.OperationType;
+import org.apache.cassandra.db.compaction.UnifiedCompactionLevelStats;
 import org.apache.cassandra.db.compression.CompressionDictionaryManager;
 import org.apache.cassandra.db.filter.ClusteringIndexFilter;
 import org.apache.cassandra.db.filter.DataLimits;
@@ -3108,51 +3109,10 @@ public <T> T withAllSSTables(final OperationType operationType, Function<Lifecyc
     }
 
     @Override
-    public int[] getSSTableCountPerUCSLevel()
+    public CompositeData getUCSLevelStats()
     {
-        return compactionStrategyManager.getSSTableCountPerUCSLevel();
-    }
-
-    @Override
-    public long[] getPerUCSLevelSizeBytes()
-    {
-        return compactionStrategyManager.getPerUCSLevelSizeBytes();
-    }
-
-    @Override
-    public double[] getPerLevelAvgTokenSpace()
-    {
-        return compactionStrategyManager.getPerLevelAvgTokenSpace();
-    }
-
-    @Override
-    public double[] getPerLevelMaxDensityThreshold()
-    {
-        return compactionStrategyManager.getPerLevelMaxDensityThreshold();
-    }
-
-    @Override
-    public double[] getPerLevelAvgSize()
-    {
-        return compactionStrategyManager.getPerLevelAvgSize();
-    }
-
-    @Override
-    public double[] getPerLevelAvgDensity()
-    {
-        return compactionStrategyManager.getPerLevelAvgDensity();
-    }
-
-    @Override
-    public double[] getPerLevelAvgDensityMaxDensityThresholdRatio()
-    {
-        return compactionStrategyManager.getPerLevelAvgDensityMaxDensityThresholdRatio();
-    }
-
-    @Override
-    public double[] getPerLevelMaxDensityMaxDensityThresholdRatio()
-    {
-        return compactionStrategyManager.getPerLevelMaxDensityMaxDensityThresholdRatio();
+        UnifiedCompactionLevelStats stats = compactionStrategyManager.getUCSLevelStats();
+        return stats == null ? null : stats.toCompositeData();
     }
 
     @Override

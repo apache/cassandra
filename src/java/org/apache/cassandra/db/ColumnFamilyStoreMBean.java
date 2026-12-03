@@ -278,58 +278,12 @@ public interface ColumnFamilyStoreMBean
     public long[] getPerLevelSizeBytes();
 
     /**
-     * @return sstable count for each UCS level. null unless unified compaction strategy is used.
-     *         array index corresponds to level(int[0] is for level 0, ...).
-     */
-    public int[] getSSTableCountPerUCSLevel();
-
-    /**
-     * @return total size on disk for each UCS level. null unless unified compaction strategy is used.
-     *         array index corresponds to level(int[0] is for level 0, ...).
-     */
-    public long[] getPerUCSLevelSizeBytes();
-
-    /**
-     * @return average of sstable covered token spaces in each level.
+     * @return CompositeData representing {@link org.apache.cassandra.db.compaction.UnifiedCompactionLevelStats},
+     *         the per-level statistics for UCS, computed together in a single pass.
      *         null unless unified compaction strategy is used.
-     *         array index corresponds to level(int[0] is for level 0, ...).
+     *         array index of each item corresponds to level(int[0] is for level 0, ...).
      */
-    public double[] getPerLevelAvgTokenSpace();
-
-    /**
-     * @return the maximum density each level is allowed to hold.
-     *         null unless unified compaction strategy is used.
-     *         array index corresponds to level(int[0] is for level 0, ...).
-     */
-    public double[] getPerLevelMaxDensityThreshold();
-
-    /**
-     * @return the average size of sstables in each level.
-     *         null unless unified compaction strategy is used.
-     *         array index corresponds to level(int[0] is for level 0, ...).
-     */
-    public double[] getPerLevelAvgSize();
-
-    /**
-     * @return the average density of sstables in each level.
-     *         null unless unified compaction strategy is used.
-     *         array index corresponds to level(int[0] is for level 0, ...).
-     */
-    public double[] getPerLevelAvgDensity();
-
-    /**
-     * @return the ratio of avg density to the maximum density threshold of that level
-     *         in each level. null unless unified compaction strategy is used.
-     *         array index corresponds to level(int[0] is for level 0, ...).
-     */
-    public double[] getPerLevelAvgDensityMaxDensityThresholdRatio();
-
-    /**
-     * @return the ratio of maximum density to the maximum density threshold of that level
-     *         in each level. null unless unified compaction strategy is used.
-     *         array index corresponds to level(int[0] is for level 0, ...).
-     */
-    public double[] getPerLevelMaxDensityMaxDensityThresholdRatio();
+    public CompositeData getUCSLevelStats();
 
     /**
      * @return true if the table is using LeveledCompactionStrategy. false otherwise.

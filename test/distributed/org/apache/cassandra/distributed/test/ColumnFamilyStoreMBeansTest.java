@@ -26,6 +26,7 @@ import org.junit.Test;
 
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.compaction.UnifiedCompactionLevelStats;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 
@@ -65,7 +66,7 @@ public class ColumnFamilyStoreMBeansTest extends TestBaseImpl
     {
         CLUSTER.get(1).runOnInstance(() -> {
             ColumnFamilyStore cfs = Keyspace.open(KEYSPACE).getColumnFamilyStore("cf");
-            assertArrayEquals(new int[]{ cfs.getLiveSSTables().size() }, cfs.getSSTableCountPerUCSLevel());
+            assertArrayEquals(new int[]{ cfs.getLiveSSTables().size() }, UnifiedCompactionLevelStats.fromCompositeData(cfs.getUCSLevelStats()).sstableCount);
         });
     }
 
@@ -75,7 +76,7 @@ public class ColumnFamilyStoreMBeansTest extends TestBaseImpl
         CLUSTER.get(1).runOnInstance(() -> {
             ColumnFamilyStore cfs = Keyspace.open(KEYSPACE).getColumnFamilyStore("cf");
             long sstableBytes = cfs.getLiveSSTables().stream().mapToLong(SSTableReader::onDiskLength).sum();
-            assertArrayEquals(new long[]{ sstableBytes }, cfs.getPerUCSLevelSizeBytes());
+            assertArrayEquals(new long[]{ sstableBytes }, UnifiedCompactionLevelStats.fromCompositeData(cfs.getUCSLevelStats()).totalOnDiskSize);
         });
     }
 
@@ -84,7 +85,7 @@ public class ColumnFamilyStoreMBeansTest extends TestBaseImpl
     {
         CLUSTER.get(1).runOnInstance(() -> {
             ColumnFamilyStore cfs = Keyspace.open(KEYSPACE).getColumnFamilyStore("cf");
-            double[] perLevelAvgTokenSpace = cfs.getPerLevelAvgTokenSpace();
+            double[] perLevelAvgTokenSpace = UnifiedCompactionLevelStats.fromCompositeData(cfs.getUCSLevelStats()).avgTokenSpace;
             assertTrue(perLevelAvgTokenSpace.length > 0);
             for (int i = 0; i < perLevelAvgTokenSpace.length; i++)
                 assertTrue(perLevelAvgTokenSpace[i] > 0);
@@ -96,7 +97,7 @@ public class ColumnFamilyStoreMBeansTest extends TestBaseImpl
     {
         CLUSTER.get(1).runOnInstance(() -> {
             ColumnFamilyStore cfs = Keyspace.open(KEYSPACE).getColumnFamilyStore("cf");
-            assertTrue(cfs.getPerLevelMaxDensityThreshold().length > 0);
+            assertTrue(UnifiedCompactionLevelStats.fromCompositeData(cfs.getUCSLevelStats()).maxDensityThreshold.length > 0);
         });
     }
 
@@ -105,7 +106,7 @@ public class ColumnFamilyStoreMBeansTest extends TestBaseImpl
     {
         CLUSTER.get(1).runOnInstance(() -> {
             ColumnFamilyStore cfs = Keyspace.open(KEYSPACE).getColumnFamilyStore("cf");
-            double[] perLevelAvgSize = cfs.getPerLevelAvgSize();
+            double[] perLevelAvgSize = UnifiedCompactionLevelStats.fromCompositeData(cfs.getUCSLevelStats()).avgSize;
             assertTrue(perLevelAvgSize.length > 0);
             for (int i = 0; i < perLevelAvgSize.length; i++)
                 assertTrue(perLevelAvgSize[i] > 0);
@@ -117,7 +118,7 @@ public class ColumnFamilyStoreMBeansTest extends TestBaseImpl
     {
         CLUSTER.get(1).runOnInstance(() -> {
             ColumnFamilyStore cfs = Keyspace.open(KEYSPACE).getColumnFamilyStore("cf");
-            double[] perLevelAvgDensity = cfs.getPerLevelAvgDensity();
+            double[] perLevelAvgDensity = UnifiedCompactionLevelStats.fromCompositeData(cfs.getUCSLevelStats()).avgDensity;
             assertTrue(perLevelAvgDensity.length > 0);
             for (int i = 0; i < perLevelAvgDensity.length; i++)
                 assertTrue(perLevelAvgDensity[i] > 0);
@@ -129,7 +130,7 @@ public class ColumnFamilyStoreMBeansTest extends TestBaseImpl
     {
         CLUSTER.get(1).runOnInstance(() -> {
             ColumnFamilyStore cfs = Keyspace.open(KEYSPACE).getColumnFamilyStore("cf");
-            double[] perLevelAvgDensityMaxDensityThresholdRatio = cfs.getPerLevelAvgDensityMaxDensityThresholdRatio();
+            double[] perLevelAvgDensityMaxDensityThresholdRatio = UnifiedCompactionLevelStats.fromCompositeData(cfs.getUCSLevelStats()).avgDensityMaxDensityThresholdRatio;
             assertTrue(perLevelAvgDensityMaxDensityThresholdRatio.length > 0);
             for (int i = 0; i < perLevelAvgDensityMaxDensityThresholdRatio.length; i++)
             {
@@ -144,7 +145,7 @@ public class ColumnFamilyStoreMBeansTest extends TestBaseImpl
     {
         CLUSTER.get(1).runOnInstance(() -> {
             ColumnFamilyStore cfs = Keyspace.open(KEYSPACE).getColumnFamilyStore("cf");
-            double[] perLevelMaxDensityMaxDensityThresholdRatio = cfs.getPerLevelMaxDensityMaxDensityThresholdRatio();
+            double[] perLevelMaxDensityMaxDensityThresholdRatio = UnifiedCompactionLevelStats.fromCompositeData(cfs.getUCSLevelStats()).maxDensityMaxDensityThresholdRatio;
             assertTrue(perLevelMaxDensityMaxDensityThresholdRatio.length > 0);
             for (int i = 0; i < perLevelMaxDensityMaxDensityThresholdRatio.length; i++) {
                 assertTrue(0 <= perLevelMaxDensityMaxDensityThresholdRatio[i]);
