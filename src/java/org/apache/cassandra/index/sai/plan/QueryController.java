@@ -23,7 +23,6 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.NavigableSet;
-import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -199,22 +198,6 @@ public class QueryController
         return partition.queryMemtableAndDisk(cfs, executionController);
     }
 
-    private static Runnable getIndexReleaser(Set<SSTableIndex> referencedIndexes)
-    {
-        return new Runnable()
-        {
-            boolean closed;
-            @Override
-            public void run()
-            {
-                if (closed)
-                    return;
-                closed = true;
-                referencedIndexes.forEach(SSTableIndex::releaseQuietly);
-            }
-        };
-    }
-
     /**
      * Get an iterator over the row(s) for this primary key. Restrict the search to the specified view. Apply the
      * {@link #SOURCE_TABLE_ROW_TRANSFORMER} so that resulting cells have the source memtable/sstable. Expect one row
@@ -272,6 +255,7 @@ public class QueryController
                                            ? KeyRangeIntersectionIterator.builder(expressions.size(), queryView::close)
                                            : KeyRangeUnionIterator.builder(expressions.size(), queryView::close);
 
+        KeyRangeIterator.Builder repairedBuilder = null;
         try
         {
             maybeTriggerGuardrails(queryView);
@@ -279,14 +263,14 @@ public class QueryController
             if (command.rowFilter().isStrict())
             {
                 // If strict filtering is enabled, evaluate indexes for both repaired and un-repaired SSTables together.
-                // This usually means we are making this local index query in the context of a user query that reads 
+                // This usually means we are making this local index query in the context of a user query that reads
                 // from a single replica and thus can safely perform local intersections.
                 for (QueryViewBuilder.QueryExpressionView queryExpressionView : queryView.view)
                     builder.add(IndexSearchResultIterator.build(queryExpressionView, mergeRange, queryContext, true, () -> {}));
             }
             else
             {
-                KeyRangeIterator.Builder repairedBuilder = KeyRangeIntersectionIterator.builder(expressions.size(), () -> {});
+                repairedBuilder = KeyRangeIntersectionIterator.builder(expressions.size(), () -> {});
 
                 for (QueryViewBuilder.QueryExpressionView queryExpressionView : queryView.view)
                 {
@@ -325,13 +309,21 @@ public class QueryController
                 }
 
                 if (repairedBuilder.rangeCount() > 0)
-                    builder.add(repairedBuilder.build());
+                {
+                    KeyRangeIterator repairedIterator = repairedBuilder.build();
+                    repairedBuilder = null; // pass the responsibility of closing on failure to the main builder
+                    builder.add(repairedIterator);
+                }
             }
         }
         catch (Throwable t)
         {
             // all sstable indexes in view have been referenced, need to clean up when exception is thrown
             builder.cleanup();
+
+            // the repaired builder needs to be cleaned up separately if it hasn't been merged to the main builder yet
+            if (repairedBuilder != null)
+                repairedBuilder.cleanup();
             throw t;
         }
         return builder;
@@ -396,8 +388,6 @@ public class QueryController
         }
         catch (Throwable t)
         {
-            // all sstable indexes in view have been referenced, need to clean up when exception is thrown
-            queryExpressionView.sstableIndexes.forEach(SSTableIndex::releaseQuietly);
             intermediateResults.forEach(FileUtils::closeQuietly);
             throw Throwables.cleaned(t);
         }
@@ -428,8 +418,6 @@ public class QueryController
         }
         catch (Throwable t)
         {
-            // all sstable indexes in view have been referenced, need to clean up when exception is thrown
-            queryExpressionView.sstableIndexes.forEach(SSTableIndex::releaseQuietly);
             intermediateResults.forEach(FileUtils::closeQuietly);
             throw Throwables.cleaned(t);
         }

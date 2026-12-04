@@ -620,9 +620,6 @@ public class IndexTermType
         // Expression, so it is correct to compare with the base/unwrapped type
         else if (isLong() || isBigDecimal() || isBigInteger())
             return indexType.unwrap().compare(requestedValue, columnValue);
-        // Override comparisons for frozen collections and composite types (map entries)
-        else if (isComposite() || isFrozen())
-            return FastByteOperations.compareUnsigned(requestedValue, columnValue);
 
         // Reversed types are treated as such by Expression here, so we cannot blindly compare with the unwrapped type.
         // In the future, we might consider simplifying things to have SAI ignore reversed types altogether, but this
