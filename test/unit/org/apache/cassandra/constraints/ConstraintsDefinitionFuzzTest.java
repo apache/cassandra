@@ -48,10 +48,7 @@ import static org.junit.Assert.fail;
  * purpose), constraints that do not support the column type, terms that cannot be parsed or do not fit the type,
  * and the types and columns that cannot carry a constraint at all.
  * <p>
- * Where the implementation is known to disagree with the documentation (see the {@code CONSTRAINT_*} entries of
- * {@link org.apache.cassandra.cql3.KnownIssue}) the test requires the current behaviour, so that fixing an issue makes
- * it fail until the model is updated.
- */
+ *  */
 public class ConstraintsDefinitionFuzzTest extends ConstraintFuzzTester
 {
     private static final int EXAMPLES = 400;
@@ -244,6 +241,6 @@ public class ConstraintsDefinitionFuzzTest extends ConstraintFuzzTester
     private static String describe(String family, String atoms, Verdict verdict)
     {
         return family + ' ' + atoms + " -> spec " + (verdict.spec ? "accepts" : "refuses") + ", implementation " + (verdict.actual ? "accepts" : "refuses")
-               + " (" + verdict.reason + (verdict.issue == null ? "" : ", " + verdict.issue) + ')';
+               + " (" + verdict.reason + ')';
     }
 }

@@ -47,10 +47,6 @@ public enum KnownIssue
                                           "When an 'UPDATE SET s += [0] WHERE pk = ? AND ck IN (?, ?)' happens the static operation happens twice, so the list append adds 2 elements!"),
     ACCORD_JOURNAL_SUPPORT_DROP_TABLE("",
                                       "When DROP TABLE is done, this is currently not plumbed through to Journals snapshot logic, which leads to unknown keyspace/table errors"),
-    CONSTRAINT_NEQ_OUTSIDE_RANGE_REJECTED("",
-                                          "Satisfiability check rejects a satisfiable pair such as 'v > 5 AND v != 3' (the != term is outside the other constraint's range) as 'not satisfiable'"),
-    CONSTRAINT_THREE_CONSTRAINTS_NOT_CHECKED("",
-                                              "Satisfiability and unsupported-combination checks only run when exactly 2 constraints of the same family are defined, so 'v > 10 AND v < 5 AND v != 7' is accepted"),
     ;
 
     KnownIssue(String url, String description)

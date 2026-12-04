@@ -40,7 +40,6 @@ import java.util.regex.Pattern;
 
 import accord.utils.RandomSource;
 
-import org.apache.cassandra.cql3.KnownIssue;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.AsciiType;
 import org.apache.cassandra.db.marshal.BooleanType;
@@ -67,8 +66,7 @@ import org.apache.cassandra.db.marshal.UUIDType;
  * <p>
  * The oracles are written against the documented semantics (doc/.../constraints.adoc) and plain JDK types
  * ({@link BigInteger}, {@link BigDecimal}, {@link String}, {@link Pattern}), not against the comparators or checkers in
- * {@code org.apache.cassandra.cql3.constraints}. Where the implementation is known to disagree with the documented
- * behaviour the disagreement is recorded as a {@link KnownIssue} and kept out of the generators.
+ * {@code org.apache.cassandra.cql3.constraints}.
  */
 final class ConstraintFuzzModel
 {
@@ -184,6 +182,29 @@ final class ConstraintFuzzModel
             return null;
         }
 
+        /** Whether the type has only whole numbers, so that no value lies between 5 and 6. */
+        boolean isWhole()
+        {
+            return false;
+        }
+
+        /** The value as a whole number, for the types where {@link #isWhole()}. */
+        BigInteger wholeValue(Object v)
+        {
+            throw new UnsupportedOperationException(cqlType);
+        }
+
+        /** Smallest and largest value of the type, null when it has none (or when the model does not need it). */
+        BigInteger typeMin()
+        {
+            return null;
+        }
+
+        BigInteger typeMax()
+        {
+            return null;
+        }
+
         /** Values that compare equal to {@code v} but are represented differently. */
         List<Object> equivalents(Object v)
         {
@@ -254,6 +275,39 @@ final class ConstraintFuzzModel
         private final long min;
         private final long max;
         private final LongFunction<String> raw;
+        private BigInteger typeMin;
+        private BigInteger typeMax;
+
+        LongDomain withLimits(Long typeMin, Long typeMax)
+        {
+            this.typeMin = typeMin == null ? null : BigInteger.valueOf(typeMin);
+            this.typeMax = typeMax == null ? null : BigInteger.valueOf(typeMax);
+            return this;
+        }
+
+        @Override
+        boolean isWhole()
+        {
+            return true;
+        }
+
+        @Override
+        BigInteger wholeValue(Object v)
+        {
+            return BigInteger.valueOf((Long) v);
+        }
+
+        @Override
+        BigInteger typeMin()
+        {
+            return typeMin;
+        }
+
+        @Override
+        BigInteger typeMax()
+        {
+            return typeMax;
+        }
 
         LongDomain(String cqlType, AbstractType<?> type, boolean quoted, long min, long max, LongFunction<String> raw)
         {
@@ -265,7 +319,7 @@ final class ConstraintFuzzModel
 
         static LongDomain integral(String cqlType, AbstractType<?> type, long min, long max)
         {
-            return new LongDomain(cqlType, type, false, min, max, Long::toString);
+            return new LongDomain(cqlType, type, false, min, max, Long::toString).withLimits(min, max);
         }
 
         /** INSERT JSON refuses a timestamp written as a JSON integer that fits an int, so it is written as a string */
@@ -335,7 +389,7 @@ final class ConstraintFuzzModel
 
         static LongDomain time()
         {
-            return new LongDomain("time", TimeType.instance, true, 0, 86_399_999_999_999L, n -> LocalTime.ofNanoOfDay(n).format(TIME));
+            return new LongDomain("time", TimeType.instance, true, 0, 86_399_999_999_999L, n -> LocalTime.ofNanoOfDay(n).format(TIME)).withLimits(0L, 86_399_999_999_999L);
         }
 
         static LongDomain timestamp()
@@ -361,6 +415,18 @@ final class ConstraintFuzzModel
                 return BigInteger.valueOf(rs.nextInt(-20, 21));
             BigInteger v = new BigInteger(rs.nextInt(1, 101), rs.asJdkRandom());
             return rs.nextBoolean() ? v : v.negate();
+        }
+
+        @Override
+        boolean isWhole()
+        {
+            return true;
+        }
+
+        @Override
+        BigInteger wholeValue(Object v)
+        {
+            return (BigInteger) v;
         }
 
         @Override
@@ -573,7 +639,7 @@ final class ConstraintFuzzModel
                                                        LongDomain.time());
 
     /** Small non-negative integers, the terms of LENGTH() / OCTET_LENGTH(). */
-    static final Domain LENGTH_TERMS = LongDomain.integral("int", Int32Type.instance, 0, 16);
+    static final Domain LENGTH_TERMS = new LongDomain("int", Int32Type.instance, false, 0, 16, Long::toString).withLimits(0L, null); // a length is never negative
 
     // ------------------------------------------------------------------------------------------------------------
     // Textual domains (text, ascii, blob)
@@ -1223,6 +1289,18 @@ final class ConstraintFuzzModel
      */
     static List<Atom> legalAtoms(RandomSource rs, Domain domain)
     {
+        // over whole numbers an interval such as > 5 AND < 6 holds no value: keep what the verdict accepts
+        for (int attempt = 0; attempt < 50; attempt++)
+        {
+            List<Atom> atoms = legalAtomsOnce(rs, domain);
+            if (verdict(atoms, domain).actual)
+                return atoms;
+        }
+        return List.of(new Atom(Op.GTE, term(rs, domain)));
+    }
+
+    private static List<Atom> legalAtomsOnce(RandomSource rs, Domain domain)
+    {
         Object a = term(rs, domain);
         Object b = term(rs, domain);
         if (domain.compare(a, b) > 0)
@@ -1366,35 +1444,33 @@ final class ConstraintFuzzModel
     // Verdict on a combination of constraints of one family (the satisfiability checks)
     // ------------------------------------------------------------------------------------------------------------
 
-    /** What the documentation says should happen, and what the implementation is known to do instead (if different). */
+    /** What the documentation says should happen, and what the implementation does. */
     static final class Verdict
     {
         /** the combination should be accepted */
         final boolean spec;
         /** the combination is accepted today */
         final boolean actual;
-        final KnownIssue issue;
         final String reason;
         /** when the implementation refuses the combination, a substring of the message */
         final String fragment;
 
-        Verdict(boolean spec, boolean actual, KnownIssue issue, String reason, String fragment)
+        Verdict(boolean spec, boolean actual, String reason, String fragment)
         {
             this.spec = spec;
             this.actual = actual;
-            this.issue = issue;
             this.reason = reason;
             this.fragment = fragment;
         }
 
         static Verdict accept()
         {
-            return new Verdict(true, true, null, "legal", null);
+            return new Verdict(true, true, "legal", null);
         }
 
         static Verdict reject(String reason, String fragment)
         {
-            return new Verdict(false, false, null, reason, fragment);
+            return new Verdict(false, false, reason, fragment);
         }
     }
 
@@ -1428,7 +1504,7 @@ final class ConstraintFuzzModel
                 return Verdict.reject("duplicate != term", "duplicate constraint definitions|can not be more than 2");
 
         if (atoms.size() == 1 || neqs.size() == atoms.size())
-            return Verdict.accept();
+            return satisfiable(bounds, neqs, termDomain) ? Verdict.accept() : Verdict.reject("not satisfiable", "not satisfiable");
 
         boolean specOk = true;
         String reason = "legal";
@@ -1450,27 +1526,64 @@ final class ConstraintFuzzModel
 
         if (atoms.size() == 2)
         {
-            if (neqs.size() == 1 && specOk)
-            {
-                // KnownIssue.CONSTRAINT_NEQ_OUTSIDE_RANGE_REJECTED: the != term has to be inside the other constraint's range
-                Atom bound = bounds.get(0);
-                Atom neq = neqs.get(0);
-                int cmp = termDomain.compare(neq.term, bound.term);
-                boolean accepted = bound.op.holds(cmp) && cmp != 0;
-                return accepted ? Verdict.accept()
-                                : new Verdict(true, false, KnownIssue.CONSTRAINT_NEQ_OUTSIDE_RANGE_REJECTED, "!= outside of range", "not satisfiable");
-            }
             return specOk ? Verdict.accept() : Verdict.reject(reason, reason.equals("not satisfiable") ? "not satisfiable" : "not supported");
         }
 
-        // 3 constraints: nothing but the duplicates and the count above is checked
-        if (!specOk)
-            return new Verdict(false, true, KnownIssue.CONSTRAINT_THREE_CONSTRAINTS_NOT_CHECKED, reason, null);
-        return Verdict.accept();
+        return specOk ? Verdict.accept() : Verdict.reject(reason, reason.equals("not satisfiable") ? "not satisfiable" : "not supported");
     }
 
-    /** Whether some real number satisfies all of them. */
+    /** Whether some value of the domain satisfies all of them. */
     private static boolean satisfiable(List<Atom> bounds, List<Atom> neqs, Domain d)
+    {
+        if (d.isWhole())
+            return satisfiableWhole(bounds, neqs, d);
+        return satisfiableReal(bounds, neqs, d);
+    }
+
+    /** Over whole numbers, within the limits of the type: count the values that are left. */
+    private static boolean satisfiableWhole(List<Atom> bounds, List<Atom> neqs, Domain d)
+    {
+        BigInteger lo = d.typeMin();
+        BigInteger hi = d.typeMax();
+        for (Atom a : bounds)
+        {
+            BigInteger v = d.wholeValue(a.term);
+            switch (a.op)
+            {
+                case GT: lo = max(lo, v.add(BigInteger.ONE)); break;
+                case GTE: lo = max(lo, v); break;
+                case LT: hi = min(hi, v.subtract(BigInteger.ONE)); break;
+                case LTE: hi = min(hi, v); break;
+                case EQ: lo = max(lo, v); hi = min(hi, v); break;
+                default: throw new AssertionError(a.op);
+            }
+        }
+        if (lo == null || hi == null)
+            return true; // unbounded on one side: infinitely many values
+        BigInteger count = hi.subtract(lo).add(BigInteger.ONE);
+        if (count.signum() <= 0)
+            return false;
+        Set<BigInteger> removed = new HashSet<>();
+        for (Atom n : neqs)
+        {
+            BigInteger v = d.wholeValue(n.term);
+            if (v.compareTo(lo) >= 0 && v.compareTo(hi) <= 0)
+                removed.add(v);
+        }
+        return count.compareTo(BigInteger.valueOf(removed.size())) > 0;
+    }
+
+    private static BigInteger max(BigInteger a, BigInteger b)
+    {
+        return a == null ? b : a.max(b);
+    }
+
+    private static BigInteger min(BigInteger a, BigInteger b)
+    {
+        return a == null ? b : a.min(b);
+    }
+
+    private static boolean satisfiableReal(List<Atom> bounds, List<Atom> neqs, Domain d)
     {
         Atom lower = null;
         Atom upper = null;
