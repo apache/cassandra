@@ -20,6 +20,7 @@ package org.apache.cassandra.utils.concurrent;
 
 import java.lang.ref.WeakReference;
 import java.time.Duration;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
@@ -38,10 +39,13 @@ import java.util.function.Function;
 import org.awaitility.Awaitility;
 import org.junit.Assert;
 import org.junit.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.dht.ByteOrderedPartitioner;
+import org.apache.cassandra.io.compress.ZstdCompressor;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.File;
@@ -559,6 +563,47 @@ public class RefCountedTest
         finally
         {
             Ref.ON_LEAK = prevOnLeak;
+        }
+    }
+
+    @Test
+    public void testVisitorDoesNotTraverseLoggerOrClassLoader()
+    {
+        Object compressor = ZstdCompressor.create(Collections.emptyMap());
+        ClassLoader classLoader = RefCountedTest.class.getClassLoader();
+        Logger logger = LoggerFactory.getLogger(RefCountedTest.class);
+        RefCounted.Tidy tidy = new RefCounted.Tidy()
+        {
+            final Object ref1 = compressor;
+            final ClassLoader ref2 = classLoader;
+            final Logger ref3 = logger;
+
+            @Override
+            public void tidy()
+            {
+            }
+
+            @Override
+            public String name()
+            {
+                return "logger-and-classloader-tidy";
+            }
+        };
+
+        assertThat(Ref.getFields(classLoader.getClass())).isEmpty();
+        assertThat(Ref.getFields(logger.getClass())).isEmpty();
+
+        Ref<Object> ref = new Ref<>(new Object(), tidy);
+        try
+        {
+            Visitor visitor = new Visitor();
+            visitor.visiting = ref.state.globalState;
+            visitor.traverse(tidy);
+            assertThat(visitor.visited.size()).isLessThan(50);
+        }
+        finally
+        {
+            ref.release();
         }
     }
 }

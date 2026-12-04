@@ -55,6 +55,7 @@ import org.apache.cassandra.utils.ClassLoadingTestSupport;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.ALLOW_UNLIMITED_CONCURRENT_VALIDATIONS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.CONFIG_LOADER;
+import static org.apache.cassandra.config.CassandraRelevantProperties.DTEST_IS_IN_JVM_DTEST;
 import static org.apache.cassandra.config.CassandraRelevantProperties.PARTITIONER;
 import static org.apache.cassandra.config.CassandraRelevantProperties.STARTUP_CLIENT_OPTION_VALUE_MAX_LENGTH;
 import static org.apache.cassandra.config.DataStorageSpec.DataStorageUnit.KIBIBYTES;
@@ -1294,6 +1295,21 @@ public class DatabaseDescriptorTest
 
             DatabaseDescriptor.setCompressedReadAheadBufferSizeInKb(256);
             assertEquals(256, DatabaseDescriptor.getCompressedReadAheadBufferSizeInKB());
+
+            DTEST_IS_IN_JVM_DTEST.setBoolean(true);
+            try
+            {
+                Assertions.assertThatThrownBy(() -> DatabaseDescriptor.setCompressedReadAheadBufferSizeInKb(63))
+                          .isInstanceOf(IllegalArgumentException.class)
+                          .hasMessage("compressed_read_ahead_buffer_size_in_kb must be at least 64KiB (set to 0 to disable)");
+
+                DatabaseDescriptor.setCompressedReadAheadBufferSizeInKb(64);
+                assertEquals(64, DatabaseDescriptor.getCompressedReadAheadBufferSizeInKB());
+            }
+            finally
+            {
+                DTEST_IS_IN_JVM_DTEST.reset();
+            }
         }
         finally
         {

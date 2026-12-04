@@ -100,6 +100,7 @@ public class UpgradeTestBase extends DistributedTestBase
     public static final Semver v42 = new Semver("4.2-alpha1", SemverType.LOOSE);
     public static final Semver v50 = new Semver("5.0-alpha1", SemverType.LOOSE);
     public static final Semver v60 = new Semver("6.0-alpha1", SemverType.LOOSE);
+    public static final Semver v70 = new Semver("7.0-alpha1", SemverType.LOOSE);
 
     protected static final SimpleGraph<Semver> SUPPORTED_UPGRADE_PATHS = new SimpleGraph.Builder<Semver>()
                                                                          .addEdge(v40, v41)
