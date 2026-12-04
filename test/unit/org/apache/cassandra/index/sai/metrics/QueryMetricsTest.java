@@ -99,4 +99,21 @@ public class QueryMetricsTest extends AbstractMetricsTest
         dropIndex(String.format("DROP INDEX %s." + index, keyspace));
         assertThatThrownBy(() -> getTableQueryMetrics(keyspace, table, "TotalQueriesCompleted")).hasCauseInstanceOf(InstanceNotFoundException.class);
     }
+
+    @Test
+    public void testAnnTopKQueryRecordsMetrics()
+    {
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, vec vector<float, 2>)");
+        createIndex("CREATE INDEX ON %s(vec) USING 'sai'");
+        execute("INSERT INTO %s (pk, vec) VALUES (1, [1.0, 2.0])");
+
+        String table = currentTable();
+
+        assertRows(execute("SELECT pk FROM %s ORDER BY vec ANN OF [1.0, 2.0] LIMIT 1"), row(1));
+
+        assertEquals("TotalQueriesCompleted", 1L, getTableQueryMetrics(KEYSPACE, table, "TotalQueriesCompleted"));
+        assertEquals("TotalPartitionReads", 1L, getTableQueryMetrics(KEYSPACE, table, "TotalPartitionReads"));
+        assertEquals("TotalRowsFiltered", 1L, getTableQueryMetrics(KEYSPACE, table, "TotalRowsFiltered"));
+        assertEquals("PostFilteringReadLatency", 1L, getTableQueryMetrics(KEYSPACE, table, "PostFilteringReadLatency"));
+    }
 }

@@ -464,10 +464,12 @@ public class StorageAttachedIndexSearcher implements Index.Searcher
          */
         private @Nonnull UnfilteredRowIterator iteratePartition(@Nonnull UnfilteredRowIterator startIter)
         {
+            // The declared columns() for the whole iterator must be a superset of the columns in every batch, so use 
+            // the fetched columns, or later rows can fail serialization.
             return new AbstractUnfilteredRowIterator(startIter.metadata(),
                                                      startIter.partitionKey(),
                                                      startIter.partitionLevelDeletion(),
-                                                     startIter.columns(),
+                                                     command.columnFilter().fetchedColumns(),
                                                      startIter.staticRow(),
                                                      startIter.isReverseOrder(),
                                                      startIter.stats())
@@ -800,8 +802,14 @@ public class StorageAttachedIndexSearcher implements Index.Searcher
                 queryContext.partitionsRead++;
                 queryContext.checkpoint();
 
+                long startTimeNanos = Clock.Global.nanoTime();
+
                 // Scored queries do not involve RFP, and therefore can ignore range tombstones.
                 List<Unfiltered> clusters = filterPartition(partition, filterTree, queryContext, false);
+
+                // Note that we record the duration of the read after post-filtering, which actually
+                // materializes the rows from disk.
+                tableQueryMetrics.postFilteringReadLatency.update(Clock.Global.nanoTime() - startTimeNanos, TimeUnit.NANOSECONDS);
 
                 if (clusters == null)
                 {
@@ -855,6 +863,7 @@ public class StorageAttachedIndexSearcher implements Index.Searcher
         public void close()
         {
             FileUtils.closeQuietly(scoredPrimaryKeyIterator);
+            if (tableQueryMetrics != null) tableQueryMetrics.record(queryContext);
         }
     }
 
@@ -887,7 +896,14 @@ public class StorageAttachedIndexSearcher implements Index.Searcher
                 // If we only restrict static columns, and we pass the filter, simply pass through the delegate, as all
                 // non-static rows are matches. If we fail on the filter, no rows are matches, so return nothing.
                 if (!tree.restrictsNonStaticRow())
-                    return tree.isSatisfiedBy(delegate.partitionKey(), staticRow, staticRow) ? delegate : null;
+                {
+                    if (tree.isSatisfiedBy(delegate.partitionKey(), staticRow, staticRow))
+                        return delegate;
+
+                    // close the delegate first since we're not handing it off to the caller
+                    delegate.close();
+                    return null;
+                }
 
                 return new RowIterator()
                 {
