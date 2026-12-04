@@ -3109,9 +3109,9 @@ public <T> T withAllSSTables(final OperationType operationType, Function<Lifecyc
     }
 
     @Override
-    public CompositeData getUCSLevelStats()
+    public CompositeData computeUCSLevelStats()
     {
-        UnifiedCompactionLevelStats stats = compactionStrategyManager.getUCSLevelStats();
+        UnifiedCompactionLevelStats stats = compactionStrategyManager.computeUCSLevelStats();
         return stats == null ? null : stats.toCompositeData();
     }
 

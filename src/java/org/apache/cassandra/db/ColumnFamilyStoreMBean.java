@@ -283,7 +283,7 @@ public interface ColumnFamilyStoreMBean
      *         null unless unified compaction strategy is used.
      *         array index of each item corresponds to level(int[0] is for level 0, ...).
      */
-    public CompositeData getUCSLevelStats();
+    public CompositeData computeUCSLevelStats();
 
     /**
      * @return true if the table is using LeveledCompactionStrategy. false otherwise.

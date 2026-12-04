@@ -691,7 +691,8 @@ public class CompactionStrategyManager implements INotificationConsumer
         }
     }
 
-    public UnifiedCompactionLevelStats getUCSLevelStats()
+    // Note - This method is fairly expensive to compute
+    public UnifiedCompactionLevelStats computeUCSLevelStats()
     {
         readLock.lock();
         try

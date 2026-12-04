@@ -301,7 +301,7 @@ public class TableStatsHolder implements StatsHolder
                     }
                 }
 
-                CompositeData ucsLevelStatsData = table.getUCSLevelStats();
+                CompositeData ucsLevelStatsData = table.computeUCSLevelStats();
                 if (ucsLevelStatsData != null)
                 {
                     UnifiedCompactionLevelStats ucsLevelStats = UnifiedCompactionLevelStats.fromCompositeData(ucsLevelStatsData);

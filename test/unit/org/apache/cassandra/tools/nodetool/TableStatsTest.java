@@ -168,7 +168,7 @@ public class TableStatsTest extends CQLTester
 
     private UnifiedCompactionLevelStats ucsLevelStats()
     {
-        return getCurrentColumnFamilyStore().getCompactionStrategyManager().getUCSLevelStats();
+        return getCurrentColumnFamilyStore().getCompactionStrategyManager().computeUCSLevelStats();
     }
 
     private void createTableWithOneSSTable(String compactionClass)
