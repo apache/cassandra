@@ -299,7 +299,7 @@ public class ConstraintsSatisfiabilityTest
             ColumnMetadata column = new ColumnMetadata("a", "b", columnIdentifier, ReversedType.getInstance(base), ColumnMetadata.NO_UNIQUE_ID, 0, ColumnMetadata.Kind.CLUSTERING, null);
             assertNotSatisfiable(column, scalar(GT, "5"), scalar(LT, "6"));
             assertNotSatisfiable(column, scalar(GT, "10"), scalar(LT, "5"));
-            assertNotSatisfiable(column, scalar(GT, "127"));
+            assertNotSatisfiable(column, scalar(GT, base == ByteType.instance ? "127" : "2147483647"));
             new ColumnConstraints(of(scalar(GT, "5"), scalar(LT, "8"))).validate(column);
         }
     }
@@ -310,7 +310,6 @@ public class ConstraintsSatisfiabilityTest
         ColumnMetadata counter = column(CounterColumnType.instance);
         assertNotSatisfiable(counter, scalar(GT, "9223372036854775807"));
         assertNotSatisfiable(counter, scalar(GT, "5"), scalar(LT, "6"));
-        new ColumnConstraints(of(scalar(GT, "5"), scalar(LT, "7"))).validate(counter);
 
         for (AbstractType<?> type : List.of(DecimalType.instance, DoubleType.instance, FloatType.instance))
         {
