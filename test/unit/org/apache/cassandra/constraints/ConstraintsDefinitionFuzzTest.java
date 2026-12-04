@@ -47,8 +47,7 @@ import static org.junit.Assert.fail;
  * It covers the satisfiability checks (a random mix of operators and terms, with terms repeated or unordered on
  * purpose), constraints that do not support the column type, terms that cannot be parsed or do not fit the type,
  * and the types and columns that cannot carry a constraint at all.
- * <p>
- *  */
+ */
 public class ConstraintsDefinitionFuzzTest extends ConstraintFuzzTester
 {
     private static final int EXAMPLES = 400;

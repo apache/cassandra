@@ -1524,11 +1524,6 @@ final class ConstraintFuzzModel
             reason = "not satisfiable";
         }
 
-        if (atoms.size() == 2)
-        {
-            return specOk ? Verdict.accept() : Verdict.reject(reason, reason.equals("not satisfiable") ? "not satisfiable" : "not supported");
-        }
-
         return specOk ? Verdict.accept() : Verdict.reject(reason, reason.equals("not satisfiable") ? "not satisfiable" : "not supported");
     }
 

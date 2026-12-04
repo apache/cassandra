@@ -52,6 +52,8 @@ public class JsonConstraintTest
         run("{\"a\": 5, \"b\": \"1\", \"c\": [1,2,3]}");
         run("nonsense", "Value for column 'a_column' violated JSON constraint as it is not a valid JSON.");
         run("", "Value for column 'a_column' violated JSON constraint as it is not a valid JSON.");
+        run("{\"a\":1} garbage", "Value for column 'a_column' violated JSON constraint as it is not a valid JSON.");
+        run("{\"a\":1}{\"b\":2}", "Value for column 'a_column' violated JSON constraint as it is not a valid JSON.");
     }
 
 

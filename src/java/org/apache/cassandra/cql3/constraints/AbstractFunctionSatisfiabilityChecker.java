@@ -191,7 +191,11 @@ public abstract class AbstractFunctionSatisfiabilityChecker<CONSTRAINT_TYPE exte
             Value value;
             try
             {
-                value = new Value(returnType, returnType.fromString(ParseUtils.unquote(constraint.term())));
+                ByteBuffer bytes = returnType.fromString(ParseUtils.unquote(constraint.term()));
+                // some types parse an empty term to an empty buffer, which is not a value and can not be compared
+                if (!bytes.hasRemaining())
+                    return;
+                value = new Value(returnType, bytes);
             }
             catch (MarshalException e)
             {
