@@ -97,6 +97,23 @@ New features
 
 Upgrading
 ---------
+    - Column constraints (CHECK) are stricter about definitions that can never accept a value, and one combination is
+      now accepted (CASSANDRA-20269). Constraints exist only in 6.0 pre-GA releases and trunk. Now refused:
+        * whole number gaps, e.g. int CHECK v > 5 AND v < 6
+        * values beyond the limits of the type, e.g. tinyint CHECK v > 127
+        * negative lengths, e.g. LENGTH() < 0, LENGTH() = -1 and the same with OCTET_LENGTH()
+        * combinations of three or more constraints that are not satisfiable or not supported, which were not
+          checked before, e.g. v > 10 AND v < 5 AND v != 7
+      Now accepted: a != next to one bound, e.g. v > 5 AND v != 3.
+      Definitions like the refused ones can not accept any write, but they may exist in a table created on an
+      earlier 6.0 pre-GA release. Such a table can not be altered (ALTER TABLE, CREATE INDEX) or copied
+      (CREATE TABLE ... LIKE) until the constraint is removed with ALTER TABLE ... ALTER col DROP CHECK, and a node
+      that replays such a CREATE or ALTER from the cluster metadata log stops processing the log. Fix such
+      definitions before upgrading. DDL is not blocked while the cluster runs mixed versions, so do not use
+      the newly accepted definitions until all nodes are upgraded, as older nodes refuse them.
+    - LENGTH() constraints count characters (code points) of text instead of UTF-16 units, JSON() constraints refuse
+      content after the JSON document, and NOT NULL is enforced for columns left unset (unset bind variables,
+      INSERT JSON ... DEFAULT UNSET).
     - Do not set the UnifiedCompactionStrategy table option max_sstables_per_shard_factor until every node runs
       6.0-alpha3 or later, or 5.0.10 or later. Earlier versions, including 6.0-alpha1 and 6.0-alpha2, do not
       recognize the option. When one of them coordinates a schema change that validates the whole table definition,

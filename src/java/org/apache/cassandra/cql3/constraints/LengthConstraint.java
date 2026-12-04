@@ -75,10 +75,20 @@ public class LengthConstraint extends ConstraintFunction
 
     private int getValueLength(ByteBuffer value, AbstractType<?> valueType)
     {
-        if (valueType.getClass() == BytesType.class)
+        if (valueType.unwrap().getClass() == BytesType.class)
             return value.remaining();
         else
-            return ((String) valueType.compose(value)).length();
+        {
+            String string = (String) valueType.compose(value);
+            return string.codePointCount(0, string.length());
+        }
+    }
+
+    @Override
+    public Integer smallestResult()
+    {
+        // a length is never negative
+        return 0;
     }
 
     @Override

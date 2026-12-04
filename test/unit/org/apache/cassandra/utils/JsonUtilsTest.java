@@ -20,8 +20,11 @@ package org.apache.cassandra.utils;
 
 import org.junit.Test;
 
+import org.apache.cassandra.serializers.MarshalException;
+
 import static java.time.Instant.parse;
 import static org.apache.cassandra.utils.JsonUtils.writeAsJsonString;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertEquals;
 
 public class JsonUtilsTest
@@ -32,5 +35,17 @@ public class JsonUtilsTest
         assertEquals("\"2025-01-15T13:26:45.040Z\"", writeAsJsonString(parse("2025-01-15T13:26:45.04Z")));
         assertEquals("\"2025-01-15T13:26:45.100Z\"", writeAsJsonString(parse("2025-01-15T13:26:45.1Z")));
         assertEquals("\"2025-01-15T13:26:45.123Z\"", writeAsJsonString(parse("2025-01-15T13:26:45.123Z")));
+    }
+
+    @Test
+    public void testDecodeJsonStrictRefusesTrailingContent()
+    {
+        for (String json : new String[]{ "{\"a\":1} garbage", "[1,2] ]", "1 2", "{} {}" })
+        {
+            assertThatThrownBy(() -> JsonUtils.decodeJsonStrict(json)).isInstanceOf(MarshalException.class);
+            JsonUtils.decodeJson(json); // the lenient variant, used elsewhere, keeps ignoring it
+        }
+        assertEquals(1, JsonUtils.decodeJsonStrict("1 \n\t"));
+        assertThatThrownBy(() -> JsonUtils.decodeJsonStrict("")).isInstanceOf(MarshalException.class);
     }
 }

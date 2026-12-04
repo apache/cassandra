@@ -143,6 +143,22 @@ There is a satisfiability check in place which would prevent such constaint defi
 [Invalid query] message="Constraints of scalar are not satisfiable: i < 100, i > 1000"
 ----
 
+The check takes into account that a value is a whole number or a value of a limited type. Constraints on whole
+number types (`tinyint`, `smallint`, `int`, `bigint`, `varint`, `counter`) are not satisfiable when no whole number is
+left between the bounds, and constraints on a type are not satisfiable when they leave no value the type can hold:
+
+----
+CREATE TABLE ks.tb (id int primary key, i int CHECK i > 5 AND i < 6);
+[Invalid query] message="Constraints of scalar are not satisfiable: i > 5, i < 6"
+
+CREATE TABLE ks.tb (id int primary key, t tinyint CHECK t > 127);
+[Invalid query] message="Constraints of scalar are not satisfiable: t > 127"
+----
+
+A `!=` constraint next to a bound is valid even when the excluded value lies outside of the bound, e.g.
+`i > 5 AND i != 3`, but not when the excluded values leave nothing, e.g. `i > 5 AND i < 8 AND i != 6 AND i != 7`.
+Combinations of more than two constraints are checked in the same way.
+
 It is also illegal to specify constraints which are repeating, or they repeat on their operators:
 
 ----
@@ -157,7 +173,10 @@ CREATE TABLE ks.tb7 (id int primary key, i int check i > 100 and i > 1000) ;
 
 === LENGTH CONSTRAINT
 
-Defines a condition that checks the length of text or binary type.
+Defines a condition that checks the length of text or binary type. The length of a text is its number of characters
+(Unicode code points, so an emoji counts as one), the length of a binary value is its number of bytes.
+A length is never negative, so definitions such as `LENGTH() < 0` or `LENGTH() = -1` are not satisfiable and are
+rejected, as are the same ones with `OCTET_LENGTH()`.
 
 For example, we can create a constraint that checks that name can't be longer than 256 characters:
 
@@ -255,7 +274,9 @@ as well as this statement:
 INSERT INTO ks.tb (id, cl, col1, col2) VALUES (1, 2, 3, null);
 ----
 
-A column which has `NOT NULL` constraint has to be specified in every modification statement.
+A column which has `NOT NULL` constraint has to be specified in every modification statement. A column which is
+left unset, such as a bind variable bound to `UNSET` or a column left out by `INSERT ... JSON ... DEFAULT UNSET`, counts as
+not specified, and the statement is rejected.
 
 The constraint can be removed:
 
@@ -315,7 +336,8 @@ ALTER TABLE ks.tb ALTER col2 CHECK NOT NULL AND col2 > 0;
 
 === JSON constraint
 
-Defines a constraint which checks if a column contains a string which is a valid JSON.
+Defines a constraint which checks if a column contains a string which is a valid JSON. The string must contain
+exactly one JSON document, so `{"a": 1} garbage` is not valid (whitespace after the document is accepted).
 
 `JSON` constraint can be used only for columns of `text`, `varchar` or `ascii` types.
 

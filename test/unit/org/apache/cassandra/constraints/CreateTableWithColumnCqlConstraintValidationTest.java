@@ -1488,4 +1488,28 @@ public class CreateTableWithColumnCqlConstraintValidationTest extends CqlConstra
         final String expectedErrorMessage = "Column value does not satisfy value constraint for column 'st' as it is null.";
         assertInvalidThrowMessage(expectedErrorMessage, InvalidRequestException.class, "INSERT INTO %s (pk, st) VALUES (1, null)");
     }
+
+    @Test
+    public void testBlobClusteringColumnLengthConstraint() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int, ck blob CHECK LENGTH() = 4, v int, PRIMARY KEY (pk, ck)) WITH CLUSTERING ORDER BY (ck " + order + ");");
+
+        execute("INSERT INTO %s (pk, ck, v) VALUES (1, 0x01020304, 1)");
+
+        final String expectedErrorMessage = "Column value does not satisfy value constraint for column 'ck'. It has a length of";
+        assertInvalidThrowMessage(expectedErrorMessage, InvalidRequestException.class, "INSERT INTO %s (pk, ck, v) VALUES (1, 0x010203, 1)");
+        assertInvalidThrowMessage(expectedErrorMessage, InvalidRequestException.class, "INSERT INTO %s (pk, ck, v) VALUES (1, 0x0102030405, 1)");
+    }
+
+    @Test
+    public void testLengthConstraintCountsSupplementaryCharactersAsOne() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v text CHECK LENGTH() = 1);");
+
+        // U+1F600 is one character, made of two UTF-16 chars and four bytes
+        execute("INSERT INTO %s (pk, v) VALUES (1, '\uD83D\uDE00')");
+        assertInvalidThrowMessage("Column value does not satisfy value constraint for column 'v'. It has a length of 2",
+                                  InvalidRequestException.class,
+                                  "INSERT INTO %s (pk, v) VALUES (2, '\uD83D\uDE00\uD83D\uDE00')");
+    }
 }

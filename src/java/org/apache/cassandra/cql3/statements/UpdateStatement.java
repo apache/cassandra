@@ -127,6 +127,7 @@ public class UpdateStatement extends ModificationStatement
                 updates.get(i).execute(updateBuilder.partitionKey(), params);
 
             Row row = params.buildRow();
+            checkNotNullColumnsWritten(row, false);
             evaluateConstraintsForRow(row, metadata);
             updateBuilder.add(row);
         }
@@ -139,8 +140,24 @@ public class UpdateStatement extends ModificationStatement
                 staticOps.get(i).execute(updateBuilder.partitionKey(), params);
 
             Row staticRow = params.buildRow();
+            checkNotNullColumnsWritten(staticRow, true);
             evaluateConstraintsForRow(staticRow, metadata);
             updateBuilder.add(staticRow);
+        }
+    }
+
+    /**
+     * Prepare time only checks that every NOT NULL column is named in the statement, but a named column can still end
+     * up unset (an unset bind variable, or a column left out of an INSERT JSON ... DEFAULT UNSET), in which case the
+     * row built has nothing for it.
+     */
+    private void checkNotNullColumnsWritten(Row row, boolean isStatic)
+    {
+        for (ColumnMetadata notNullColumn : metadata.notNullColumns)
+        {
+            if (notNullColumn.isStatic() == isStatic && row.getColumnData(notNullColumn) == null)
+                throw RequestValidations.invalidRequest(String.format("Column '%s' has to be specified as part of this query.",
+                                                                      notNullColumn.name));
         }
     }
 

@@ -51,7 +51,7 @@ public class JsonConstraint extends UnaryConstraintFunction
     {
         try
         {
-            JsonUtils.decodeJson(valueType.getString(columnValue));
+            JsonUtils.decodeJsonStrict(valueType.getString(columnValue));
         }
         catch (MarshalException ex)
         {
