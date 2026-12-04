@@ -41,7 +41,12 @@ public class GrantPermissionsStatement extends PermissionsManagementStatement
 {
     public GrantPermissionsStatement(Set<Permission> permissions, IResource resource, RoleName grantee)
     {
-        super(permissions, resource, grantee);
+        this(permissions, resource, grantee, false);
+    }
+
+    public GrantPermissionsStatement(Set<Permission> permissions, IResource resource, RoleName grantee, boolean isAll)
+    {
+        super(permissions, resource, grantee, isAll);
     }
 
     public void validate(ClientState state) throws RequestValidationException
@@ -68,7 +73,7 @@ public class GrantPermissionsStatement extends PermissionsManagementStatement
 
         // We want to warn the client if all the specified permissions have not been granted and the client did
         // not specify ALL in the query.
-        if (!granted.equals(permissions) && !permissions.equals(resource.applicablePermissions()))
+        if (!granted.equals(permissions) && !isAll)
         {
             String permissionsStr = permissions.stream()
                                                .filter(permission -> !granted.contains(permission))

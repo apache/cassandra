@@ -22,6 +22,7 @@ import java.util.List;
 
 import com.google.common.collect.ImmutableMap;
 
+import org.apache.cassandra.auth.ProxyExecution;
 import org.apache.cassandra.cql3.Attributes;
 import org.apache.cassandra.cql3.BatchQueryOptions;
 import org.apache.cassandra.cql3.CQLStatement;
@@ -175,6 +176,8 @@ public class BatchMessage extends Message.Request
         List<QueryHandler.Prepared> prepared = null;
         try
         {
+            state = ProxyExecution.resolve(state, getCustomPayload());
+
             if (traceRequest)
                 traceQuery(state);
 

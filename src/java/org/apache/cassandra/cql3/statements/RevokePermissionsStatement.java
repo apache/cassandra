@@ -32,6 +32,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.RoleName;
 import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestValidationException;
+import org.apache.cassandra.exceptions.UnauthorizedException;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.ClientWarn;
 import org.apache.cassandra.transport.messages.ResultMessage;
@@ -40,23 +41,52 @@ public class RevokePermissionsStatement extends PermissionsManagementStatement
 {
     public RevokePermissionsStatement(Set<Permission> permissions, IResource resource, RoleName grantee)
     {
-        super(permissions, resource, grantee);
+        this(permissions, resource, grantee, false);
+    }
+
+    public RevokePermissionsStatement(Set<Permission> permissions, IResource resource, RoleName grantee, boolean isAll)
+    {
+        super(permissions, resource, grantee, isAll);
+    }
+
+    @Override
+    public void authorize(ClientState state) throws UnauthorizedException
+    {
+        resource = maybeCorrectResource(resource, state);
+        state.ensurePermission(Permission.AUTHORIZE, resource);
+
+        for (Permission p : permissions)
+        {
+            // On REVOKE ALL, explicit-grant-only permissions (e.g. PROXY) are revoked only if
+            // the caller holds them (filtered in execute()), so non-superusers without PROXY
+            // can still REVOKE ALL on roles they manage.
+            if (!isAll || !Permission.EXPLICIT_GRANT_ONLY.contains(p))
+                state.ensurePermission(p, resource);
+        }
     }
 
     public ResultMessage execute(ClientState state) throws RequestValidationException, RequestExecutionException
     {
+        Set<Permission> toRevoke = permissions;
+        if (isAll)
+        {
+            toRevoke = permissions.stream()
+                                  .filter(p -> !Permission.EXPLICIT_GRANT_ONLY.contains(p) || state.hasPermission(p, resource))
+                                  .collect(Collectors.toSet());
+        }
+
         IAuthorizer authorizer = DatabaseDescriptor.getAuthorizer();
-        Set<Permission> revoked = authorizer.revoke(state.getUser(), permissions, resource, grantee);
+        Set<Permission> revoked = authorizer.revoke(state.getUser(), toRevoke, resource, grantee);
 
         // We want to warn the client if all the specified permissions have not been revoked and the client did
         // not specify ALL in the query.
-        if (!revoked.equals(permissions) && !permissions.equals(resource.applicablePermissions()))
+        if (!revoked.equals(permissions) && !isAll)
         {
-            String permissionsStr = permissions.stream()
-                                               .filter(permission -> !revoked.contains(permission))
-                                               .sorted(Permission::compareTo) // guarantee the order for testing
-                                               .map(Permission::name)
-                                               .collect(Collectors.joining(", "));
+            String permissionsStr = toRevoke.stream()
+                                            .filter(permission -> !revoked.contains(permission))
+                                            .sorted(Permission::compareTo) // guarantee the order for testing
+                                            .map(Permission::name)
+                                            .collect(Collectors.joining(", "));
 
             ClientWarn.instance.warn(String.format("Role '%s' was not granted %s on %s",
                                                    grantee.getRoleName(),
