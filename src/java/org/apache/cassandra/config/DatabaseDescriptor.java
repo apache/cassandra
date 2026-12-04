@@ -148,6 +148,7 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.AUTO_BOOTS
 import static org.apache.cassandra.config.CassandraRelevantProperties.CHRONICLE_ANALYTICS_DISABLE;
 import static org.apache.cassandra.config.CassandraRelevantProperties.CONFIG_LOADER;
 import static org.apache.cassandra.config.CassandraRelevantProperties.DISABLE_STCS_IN_L0;
+import static org.apache.cassandra.config.CassandraRelevantProperties.DTEST_IS_IN_JVM_DTEST;
 import static org.apache.cassandra.config.CassandraRelevantProperties.INITIAL_TOKEN;
 import static org.apache.cassandra.config.CassandraRelevantProperties.IO_NETTY_TRANSPORT_ESTIMATE_SIZE_ON_SUBMIT;
 import static org.apache.cassandra.config.CassandraRelevantProperties.NATIVE_TRANSPORT_PORT;
@@ -203,6 +204,12 @@ public class DatabaseDescriptor
      * when we send them over the wire, which works out to about 1700 tokens.
      */
     private static final int MAX_NUM_TOKENS = 1536;
+
+    /** Smallest non-zero compressed_read_ahead_buffer_size; 0 disables read-ahead. */
+    private static int minCompressedReadAheadBufferSizeKiB()
+    {
+        return DTEST_IS_IN_JVM_DTEST.getBoolean() ? 64 : 256;
+    }
 
     private static Config conf;
     private static DefaultProgressLog.Config accordProgressLogConfig;
@@ -1180,8 +1187,9 @@ public class DatabaseDescriptor
                 break;
         }
 
-        if (conf.compressed_read_ahead_buffer_size.toKibibytes() > 0 && conf.compressed_read_ahead_buffer_size.toKibibytes() < 256)
-            throw new ConfigurationException("compressed_read_ahead_buffer_size must be at least 256KiB (set to 0 to disable), but was " + conf.compressed_read_ahead_buffer_size, false);
+        int minReadAheadKiB = minCompressedReadAheadBufferSizeKiB();
+        if (conf.compressed_read_ahead_buffer_size.toKibibytes() > 0 && conf.compressed_read_ahead_buffer_size.toKibibytes() < minReadAheadKiB)
+            throw new ConfigurationException("compressed_read_ahead_buffer_size must be at least " + minReadAheadKiB + "KiB (set to 0 to disable), but was " + conf.compressed_read_ahead_buffer_size, false);
 
         if (conf.server_encryption_options != null)
         {
@@ -3145,8 +3153,9 @@ public class DatabaseDescriptor
 
     public static void setCompressedReadAheadBufferSizeInKb(int sizeInKb)
     {
-        if (sizeInKb < 0 || (sizeInKb > 0 && sizeInKb < 256))
-            throw new IllegalArgumentException("compressed_read_ahead_buffer_size_in_kb must be at least 256KiB (set to 0 to disable)");
+        int minReadAheadKiB = minCompressedReadAheadBufferSizeKiB();
+        if (sizeInKb < 0 || (sizeInKb > 0 && sizeInKb < minReadAheadKiB))
+            throw new IllegalArgumentException("compressed_read_ahead_buffer_size_in_kb must be at least " + minReadAheadKiB + "KiB (set to 0 to disable)");
 
         conf.compressed_read_ahead_buffer_size = createIntKibibyteBoundAndEnsureItIsValidForByteConversion(sizeInKb, "compressed_read_ahead_buffer_size");
     }
