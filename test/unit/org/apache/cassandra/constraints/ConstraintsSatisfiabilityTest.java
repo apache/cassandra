@@ -296,7 +296,7 @@ public class ConstraintsSatisfiabilityTest
     {
         for (AbstractType<?> base : List.of(Int32Type.instance, ByteType.instance))
         {
-            ColumnMetadata column = new ColumnMetadata("a", "b", columnIdentifier, ReversedType.getInstance(base), ColumnMetadata.NO_UNIQUE_ID, -1, ColumnMetadata.Kind.CLUSTERING, null);
+            ColumnMetadata column = new ColumnMetadata("a", "b", columnIdentifier, ReversedType.getInstance(base), ColumnMetadata.NO_UNIQUE_ID, 0, ColumnMetadata.Kind.CLUSTERING, null);
             assertNotSatisfiable(column, scalar(GT, "5"), scalar(LT, "6"));
             assertNotSatisfiable(column, scalar(GT, "10"), scalar(LT, "5"));
             assertNotSatisfiable(column, scalar(GT, "127"));

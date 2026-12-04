@@ -182,6 +182,9 @@ public abstract class AbstractFunctionSatisfiabilityChecker<CONSTRAINT_TYPE exte
 
         // the type of a clustering column in descending order compares in reverse, values are ordered by its base type
         AbstractType<?> returnType = returnType(columnMetadata).unwrap();
+        // counters are longs, but their type can not compare values
+        if (returnType instanceof CounterColumnType)
+            returnType = LongType.instance;
 
         RangeSet<Value> allowed = TreeRangeSet.create();
         allowed.add(possibleValues(returnType, allConstraints));
