@@ -32,6 +32,7 @@ import java.util.function.Function;
 import com.datastax.driver.core.ResultSet;
 import com.datastax.driver.core.exceptions.InvalidQueryException;
 import com.datastax.driver.core.exceptions.UnauthorizedException;
+import com.google.common.collect.Sets;
 
 import org.junit.Before;
 import org.junit.BeforeClass;
@@ -143,7 +144,7 @@ public class AuthorizationStatefulTest extends CQLTester
         RoleResource.root(), RoleResource.role(ROLE_A), RoleResource.role(ROLE_B)
     );
     private static final Gen<Gen<Permission>> ROLE_PERMS_MIXED = Gens.mixedDistribution(
-        Permission.ALTER, Permission.DROP, Permission.AUTHORIZE, Permission.DESCRIBE
+        Permission.ALTER, Permission.DROP, Permission.AUTHORIZE, Permission.DESCRIBE, Permission.PROXY
     );
 
     /**
@@ -598,7 +599,7 @@ public class AuthorizationStatefulTest extends CQLTester
 
         void grantAll(IResource res)
         {
-            directGrants.computeIfAbsent(res, k -> new HashSet<>()).addAll(res.applicablePermissions());
+            directGrants.computeIfAbsent(res, k -> new HashSet<>()).addAll(Sets.difference(res.applicablePermissions(), Permission.EXPLICIT_GRANT_ONLY));
         }
 
         void revokeAll(IResource res)

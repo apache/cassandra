@@ -90,4 +90,37 @@ public class AuditLogEntryTest
                                                          "type=LOGIN_SUCCESS category=AUTH " +
                                                          "operation=LOGIN SUCCESSFUL identity=cassandra_user_identity");
     }
+
+    @Test
+    public void testProxiedEntryRecordsAuthenticatedUserAndTarget()
+    {
+        AuthenticatedUser proxy = mock(AuthenticatedUser.class);
+        when(proxy.getName()).thenReturn("proxy_svc");
+        when(proxy.getMetadata()).thenReturn(ImmutableMap.of(METADATA_IDENTITY_KEY, "proxy_identity"));
+        AuthenticatedUser target = mock(AuthenticatedUser.class);
+        when(target.getName()).thenReturn("alice");
+
+        ClientState clientState = mock(ClientState.class);
+        when(clientState.isProxied()).thenReturn(true);
+        when(clientState.getProxiedBy()).thenReturn(proxy);
+        when(clientState.getUser()).thenReturn(target);
+        QueryState queryState = mock(QueryState.class);
+        when(queryState.getClientState()).thenReturn(clientState);
+
+        AuditLogEntry proxied = new AuditLogEntry.Builder(queryState).setType(AuditLogEntryType.SELECT).build();
+
+        assertThat(proxied.getUser()).isEqualTo("proxy_svc");
+        assertThat(proxied.getExecutedAs()).isEqualTo("alice");
+        assertThat(proxied.getLogString()).startsWith("user:proxy_svc|executed_as:alice|host:");
+        assertThat(proxied.getLogString()).contains(METADATA_IDENTITY_KEY + ":proxy_identity");
+        assertThat(new AuditLogEntry.Builder(proxied).build().getExecutedAs()).isEqualTo("alice");
+    }
+
+    @Test
+    public void testNonProxiedEntryHasNoExecutedAs()
+    {
+        assertThat(entry.getExecutedAs()).isNull();
+        assertThat(entry.getLogString()).doesNotContain("executed_as");
+    }
+
 }
