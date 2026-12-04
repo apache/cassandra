@@ -44,6 +44,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.auth.AuthEvents;
+import org.apache.cassandra.auth.ProxyExecution;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.ParameterizedClass;
 import org.apache.cassandra.cql3.CQLStatement;
@@ -167,6 +168,10 @@ public class AuditLogManager implements QueryEvents.Listener, AuthEvents.Listene
     private void log(AuditLogEntry logEntry, Exception e, List<String> queries)
     {
         AuditLogEntry.Builder builder = new AuditLogEntry.Builder(logEntry);
+
+        // a refused proxy attempt never got a proxied state, so take its target from the refusal
+        if (e instanceof ProxyExecution.ProxyUnauthorizedException)
+            builder.setExecutedAs(((ProxyExecution.ProxyUnauthorizedException) e).target);
 
         if (e instanceof UnauthorizedException)
         {

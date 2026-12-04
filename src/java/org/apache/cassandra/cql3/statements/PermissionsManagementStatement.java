@@ -37,12 +37,19 @@ public abstract class PermissionsManagementStatement extends AuthorizationStatem
     protected final Set<Permission> permissions;
     protected IResource resource;
     protected final RoleResource grantee;
+    protected final boolean isAll;
 
     protected PermissionsManagementStatement(Set<Permission> permissions, IResource resource, RoleName grantee)
+    {
+        this(permissions, resource, grantee, false);
+    }
+
+    protected PermissionsManagementStatement(Set<Permission> permissions, IResource resource, RoleName grantee, boolean isAll)
     {
         this.permissions = permissions;
         this.resource = resource;
         this.grantee = RoleResource.role(grantee.getName());
+        this.isAll = isAll;
     }
 
     public void validate(ClientState state) throws RequestValidationException
