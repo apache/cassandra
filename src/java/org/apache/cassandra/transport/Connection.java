@@ -84,5 +84,14 @@ public class Connection
     {
         void addConnection(Channel ch, Connection connection);
         boolean isRunning();
+
+        /**
+         * @return whether a new request on {@code channel} should be executed rather than rejected because the
+         * server is shutting down
+         */
+        default boolean isAcceptingRequests(Channel channel)
+        {
+            return isRunning();
+        }
     }
 }
