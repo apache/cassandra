@@ -78,6 +78,12 @@ public enum CassandraRelevantProperties
     ASYNC_PROFILER_UNSAFE_MODE("cassandra.async_profiler.unsafe_mode", "false"),
     /** 2 ** GENSALT_LOG2_ROUNDS rounds of hashing will be performed. */
     AUTH_BCRYPT_GENSALT_LOG2_ROUNDS("cassandra.auth_bcrypt_gensalt_log2_rounds", "4"),
+    /**
+     * Maximum bcrypt cost (log2 rounds) accepted for a client-supplied {@code HASHED PASSWORD}. The cost is
+     * attacker-controllable and determines the work performed by every subsequent login verification of that
+     * role, so it is capped to bound per-login CPU. Values are clamped to the jBCrypt range [4, 30].
+     */
+    AUTH_BCRYPT_MAX_HASHED_PASSWORD_COST("cassandra.auth_bcrypt_max_hashed_password_cost", "10"),
     /** We expect default values on cache retries and interval to be sufficient for everyone but have this escape hatch just in case. */
     AUTH_CACHE_WARMING_MAX_RETRIES("cassandra.auth_cache.warming.max_retries"),
     AUTH_CACHE_WARMING_RETRY_INTERVAL_MS("cassandra.auth_cache.warming.retry_interval_ms"),
