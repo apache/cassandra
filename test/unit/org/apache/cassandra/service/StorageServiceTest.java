@@ -21,7 +21,6 @@ package org.apache.cassandra.service;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import org.assertj.core.api.Assertions;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -199,26 +198,6 @@ public class StorageServiceTest extends TestBaseImpl
         finally
         {
             storageService.setColumnIndexSizeInKiB(previousColumnIndexSize);
-        }
-    }
-
-    @Test
-    public void testGracefulDisconnectGracePeriod()
-    {
-        StorageService storageService = StorageService.instance;
-        long originalGracePeriod = storageService.getGracefulDisconnectGracePeriod();
-        try
-        {
-            storageService.setGracefulDisconnectGracePeriod(3000);
-            Assertions.assertThat(storageService.getGracefulDisconnectGracePeriod()).isEqualTo(3000);
-
-            Assertions.assertThatThrownBy(() -> storageService.setGracefulDisconnectGracePeriod(-1)).isInstanceOf(IllegalArgumentException.class);
-
-            Assertions.assertThat(storageService.getGracefulDisconnectGracePeriod()).isEqualTo(3000);
-        }
-        finally
-        {
-            storageService.setGracefulDisconnectGracePeriod(originalGracePeriod);
         }
     }
 

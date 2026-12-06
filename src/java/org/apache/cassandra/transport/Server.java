@@ -100,8 +100,8 @@ public class Server implements CassandraDaemon.Server
     public final EncryptionOptions.TlsEncryptionPolicy tlsEncryptionPolicy;
     /**
      * RUNNING: every request is served.
-     * DRAINING: a graceful disconnect is in progress. Only connections subscribed to GRACEFUL_DISCONNECT are serving
-     * requests, other connections return OverloadedException, just like how it does with graceful disconnect disabled
+     * DRAINING: a graceful disconnect is in progress. Only connections subscribed to GRACEFUL_DISCONNECT are served;
+     * others get OverloadedException, as when graceful disconnect is disabled.
      * STOPPED: no request is served.
      */
     enum State { STOPPED, RUNNING, DRAINING }
@@ -185,14 +185,15 @@ public class Server implements CassandraDaemon.Server
 
         int forcedDisconnects = awaitGracefulDisconnect(draining, DatabaseDescriptor.getGracefulDisconnectGracePeriod());
         if (forcedDisconnects > 0)
-            logger.warn("Graceful disconnect grace period expired with {} client(s) still connected; forcing disconnect", forcedDisconnects);
+            logger.warn("Graceful disconnect grace period expired with {} client(s) still connected; " +
+                        "forcing disconnect", forcedDisconnects);
         ClientMetrics.instance.markForcedDisconnect(forcedDisconnects);
     }
 
     /**
      * Waits for all channels in {@code channels} to close on their own (e.g. in response to a
      * {@link Event.GracefulDisconnect}) up to {@code gracePeriodMillis}, then force-closes whatever
-     * is left. {@link io.netty.channel.group.DefaultChannelGroup} removes a channel from itself as
+     * is left. {@link DefaultChannelGroup} removes a channel from itself as
      * soon as it closes, so {@code channels.size()} after the wait is exactly the count still open.
      *
      * @return the number of channels that had to be force-closed
@@ -218,7 +219,7 @@ public class Server implements CassandraDaemon.Server
 
     public synchronized void start()
     {
-        if (isRunning())
+        if(isRunning())
             return;
 
         // Configure the server.
@@ -232,12 +233,7 @@ public class Server implements CassandraDaemon.Server
         state.set(State.RUNNING);
     }
 
-    /**
-     * Permanently stops the native transport acceptor from accepting new connections.
-     * This does NOT reopen on its own — a full native transport restart is required
-     * to accept new connections again after this is called.
-     */
-    public void stopAcceptingNewConnections()
+    private void stopAcceptingNewConnections()
     {
         if (bindChannel != null && bindChannel.isOpen())
         {
@@ -302,6 +298,7 @@ public class Server implements CassandraDaemon.Server
                 }
                 catch (Throwable t)
                 {
+                    // Graceful disconnect is best-effort: fall back to a normal stop.
                     JVMStabilityInspector.inspectThrowable(t);
                     logger.warn("Graceful disconnect failed; stopping the native transport without it", t);
                 }

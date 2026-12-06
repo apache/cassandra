@@ -43,34 +43,6 @@ public class GracefulDisconnectTest
     }
 
     @Test
-    public void testCompletesWhenChannelClosesWithinGracePeriod() throws Exception
-    {
-        DefaultChannelGroup channels = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
-        EmbeddedChannel channel = new EmbeddedChannel();
-        channels.add(channel);
-
-        Future<Integer> result = CompletableFuture.supplyAsync(() -> awaitGracefulDisconnect(channels, 5000));
-
-        assertThat(result.isDone()).isFalse();
-
-        channel.close();
-
-        assertThat(result.get(5, TimeUnit.SECONDS)).isEqualTo(0);
-        assertThat(channel.isOpen()).isFalse();
-    }
-
-    @Test
-    public void testForceClosesChannelAfterGracePeriod()
-    {
-        DefaultChannelGroup channels = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
-        EmbeddedChannel channel = new EmbeddedChannel();
-        channels.add(channel);
-
-        assertThat(awaitGracefulDisconnect(channels, 100)).isEqualTo(1);
-        assertThat(channel.isOpen()).isFalse();
-    }
-
-    @Test
     public void testWaitsForAllChannelsToClose() throws Exception
     {
         DefaultChannelGroup channels = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);

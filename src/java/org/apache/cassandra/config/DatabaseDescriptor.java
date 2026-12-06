@@ -2754,7 +2754,8 @@ public class DatabaseDescriptor
     public static void setGracefulDisconnectGracePeriod(long gracefulDisconnectGracePeriod)
     {
         if (gracefulDisconnectGracePeriod <= 0)
-            throw new IllegalArgumentException(String.format("graceful_disconnect_grace_period must be positive, got %dms", gracefulDisconnectGracePeriod));
+            throw new IllegalArgumentException(String.format("graceful_disconnect_grace_period must be positive, " +
+                                                             "got %dms", gracefulDisconnectGracePeriod));
         conf.graceful_disconnect_grace_period = new DurationSpec.LongMillisecondsBound(gracefulDisconnectGracePeriod);
         if (conf.graceful_disconnect_enabled)
             warnIfGracePeriodShorterThanNativeTransportTimeout(conf);
@@ -2764,7 +2765,9 @@ public class DatabaseDescriptor
     static void validateGracefulDisconnectConfig(Config config)
     {
         if (config.graceful_disconnect_grace_period == null || config.graceful_disconnect_grace_period.toMilliseconds() <= 0)
-            throw new ConfigurationException(String.format("graceful_disconnect_grace_period must be positive, got %s", config.graceful_disconnect_grace_period), false);
+            throw new ConfigurationException(String.format("graceful_disconnect_grace_period must be positive, got %s",
+                                                           config.graceful_disconnect_grace_period),
+                                             false);
 
         if (config.graceful_disconnect_enabled)
             warnIfGracePeriodShorterThanNativeTransportTimeout(config);

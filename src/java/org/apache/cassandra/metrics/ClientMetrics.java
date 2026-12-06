@@ -71,10 +71,6 @@ public final class ClientMetrics
     @VisibleForTesting
     Gauge<Integer> connectedNativeClients;
 
-    private final AtomicInteger connectionsDraining = new AtomicInteger();
-
-    private Meter forcedDisconnects;
-
     @VisibleForTesting
     Gauge<Integer> encryptedConnectedNativeClients;
 
@@ -101,6 +97,12 @@ public final class ClientMetrics
     private Meter sslHandshakeException;
     private Meter unknownException;
     private Timer queueTime;
+
+    private AtomicInteger connectionsDraining;
+
+    @SuppressWarnings({ "unused", "FieldCanBeLocal" })
+    private Gauge<Integer> connectionsDrainingGauge;
+    private Meter forcedDisconnects;
 
     private static final String AUTH_SUCCESS = "AuthSuccess";
 
@@ -243,9 +245,6 @@ public final class ClientMetrics
         registerGauge("ClientsByProtocolVersion", "clientsByProtocolVersion", this::recentClientStats);
         registerGauge("RequestsSize", ClientResourceLimits::getCurrentGlobalUsage);
 
-        registerGauge("ConnectionsDraining", connectionsDraining::get);
-        forcedDisconnects = registerMeter("ForcedDisconnects");
-
         CassandraReservoir ipUsageReservoir = ClientResourceLimits.ipUsageReservoir();
         Metrics.register(factory.createMetricName("RequestsSizeByIpDistribution"),
                          new OverrideHistogram(ipUsageReservoir)
@@ -286,6 +285,10 @@ public final class ClientMetrics
         connectionPaused = registerMeter("ConnectionPaused");
         requestDiscarded = registerMeter("RequestDiscarded");
         requestDispatched = registerMeter("RequestDispatched");
+
+        connectionsDraining = new AtomicInteger();
+        connectionsDrainingGauge = registerGauge("ConnectionsDraining", connectionsDraining::get);
+        forcedDisconnects = registerMeter("ForcedDisconnects");
 
         timedOutBeforeProcessing = registerMeter("TimedOutBeforeProcessing");
         protocolException = registerMeter("ProtocolException");

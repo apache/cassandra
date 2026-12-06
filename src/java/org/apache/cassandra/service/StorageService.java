@@ -1199,7 +1199,6 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         return DatabaseDescriptor.getRpcTimeout(MILLISECONDS);
     }
 
-
     @Override
     public boolean getGracefulDisconnectEnabled()
     {
