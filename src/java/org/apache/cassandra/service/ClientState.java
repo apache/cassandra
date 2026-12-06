@@ -29,6 +29,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
@@ -113,6 +114,8 @@ public class ClientState
 
     // Current user for the session
     private volatile AuthenticatedUser user;
+    // Role that sent this request when it executes on behalf of user (proxy execution), null otherwise
+    private volatile AuthenticatedUser proxiedBy;
     // Memoized outcome of the last superuser status check
     private volatile SuperuserStatus superuserStatus;
     private volatile String keyspace;
@@ -212,6 +215,7 @@ public class ClientState
         this.isInternal = source.isInternal;
         this.remoteAddress = source.remoteAddress;
         this.user = source.user;
+        this.proxiedBy = source.proxiedBy;
         this.superuserStatus = source.superuserStatus;
         this.keyspace = source.keyspace;
         this.driverName = source.driverName;
@@ -256,6 +260,23 @@ public class ClientState
         ClientState clientState = new ClientState(this);
         clientState.setKeyspace(keyspace);
         return clientState;
+    }
+
+    /**
+     * Copy this ClientState to execute as {@code target} on behalf of this state's user (proxy execution).
+     * The caller must have already authorized the proxying
+     */
+    public ClientState withProxiedUser(AuthenticatedUser target)
+    {
+        Preconditions.checkNotNull(target);
+        Preconditions.checkState(user != null, "Cannot proxy from a state with no user");
+        Preconditions.checkState(proxiedBy == null, "Request is already proxied by %s", proxiedBy);
+
+        ClientState state = new ClientState(this);
+        state.user = target;
+        state.proxiedBy = user;
+        state.superuserStatus = null;
+        return state;
     }
 
     /**
@@ -507,19 +528,19 @@ public class ClientState
         ensurePermission(perm, resource);
     }
 
-    public void ensurePermission(Permission perm, IResource resource)
+    public boolean hasPermission(Permission perm, IResource resource)
     {
         if (!DatabaseDescriptor.getAuthorizer().requireAuthorization())
-            return;
+            return true;
 
         // Access to built in functions is unrestricted
-        if(resource instanceof FunctionResource && resource.hasParent())
-            if (((FunctionResource)resource).getKeyspace().equals(SchemaConstants.SYSTEM_KEYSPACE_NAME))
-                return;
+        if (resource instanceof FunctionResource && resource.hasParent())
+            if (((FunctionResource) resource).getKeyspace().equals(SchemaConstants.SYSTEM_KEYSPACE_NAME))
+                return true;
 
         if (resource instanceof DataResource && isOrdinaryUser())
         {
-            DataResource dataResource = (DataResource)resource;
+            DataResource dataResource = (DataResource) resource;
             if (!dataResource.isRootLevel())
             {
                 String keyspace = dataResource.getKeyspace();
@@ -528,14 +549,20 @@ public class ClientState
                 // transitively. The set of grantable permissions for non-virtual system keyspaces is further limited,
                 // see the Permission enum for details.
                 if (SchemaConstants.isSystemKeyspace(keyspace))
-                {
-                    ensurePermissionOnResourceChain(perm, Resources.chain(dataResource, IResource::hasParent));
-                    return;
-                }
+                    return hasPermissionOnResourceChain(perm, Resources.chain(dataResource, IResource::hasParent));
             }
         }
 
-        ensurePermissionOnResourceChain(perm, resource);
+        return hasPermissionOnResourceChain(perm, Resources.chain(resource));
+    }
+
+    public void ensurePermission(Permission perm, IResource resource)
+    {
+        if (!hasPermission(perm, resource))
+            throw new UnauthorizedException(String.format("User %s has no %s permission on %s or any of its parents",
+                                                          user.getName(),
+                                                          perm,
+                                                          resource));
     }
 
     // Convenience method called from authorize method of CQLStatement
@@ -562,18 +589,23 @@ public class ClientState
 
     private void ensurePermissionOnResourceChain(Permission perm, List<? extends IResource> resources)
     {
-        IResource resource = resources.get(0);
+        if (!hasPermissionOnResourceChain(perm, resources))
+            throw new UnauthorizedException(String.format("User %s has no %s permission on %s or any of its parents",
+                                                          user.getName(),
+                                                          perm,
+                                                          resources.get(0)));
+    }
+
+    private boolean hasPermissionOnResourceChain(Permission perm, List<? extends IResource> resources)
+    {
         if (DatabaseDescriptor.getAuthFromRoot())
             resources = Lists.reverse(resources);
 
         for (IResource r : resources)
             if (authorize(r).contains(perm))
-                return;
+                return true;
 
-        throw new UnauthorizedException(String.format("User %s has no %s permission on %s or any of its parents",
-                                                      user.getName(),
-                                                      perm,
-                                                      resource));
+        return false;
     }
 
     private void preventSystemKSSchemaModification(String keyspace, DataResource resource, Permission perm)
@@ -739,6 +771,19 @@ public class ClientState
     public AuthenticatedUser getUser()
     {
         return user;
+    }
+
+    /**
+     * @return the role that sent this request when it executes on behalf of {@link #getUser()}, null otherwise
+     */
+    public AuthenticatedUser getProxiedBy()
+    {
+        return proxiedBy;
+    }
+
+    public boolean isProxied()
+    {
+        return proxiedBy != null;
     }
 
     private Set<Permission> authorize(IResource resource)

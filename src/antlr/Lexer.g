@@ -237,6 +237,7 @@ K_LIKE:        L I K E;
 K_MASKED:      M A S K E D;
 K_UNMASK:      U N M A S K;
 K_SELECT_MASKED: S E L E C T '_' M A S K E D;
+K_PROXY:       P R O X Y;
 
 K_VECTOR:      V E C T O R;
 K_ANN:         A N N;

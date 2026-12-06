@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.service;
 
+import java.net.InetSocketAddress;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -45,6 +46,9 @@ import org.apache.cassandra.schema.SchemaConstants;
 import static org.apache.cassandra.config.CassandraRelevantProperties.ORG_APACHE_CASSANDRA_DISABLE_MBEAN_REGISTRATION;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -333,6 +337,83 @@ public class ClientStateTest
         });
     }
 
+    @Test
+    public void proxiedStateCopiesConnectionStateAndSwapsUser()
+    {
+        InetSocketAddress address = new InetSocketAddress("127.0.0.1", 9042);
+        CountingUser caller = new CountingUser("proxy_svc", false);
+        AuthenticatedUser target = new AuthenticatedUser("alice");
+
+        ClientState state = ClientState.forExternalCalls(address);
+        state.login(caller);
+        state.setKeyspace(SchemaConstants.SYSTEM_KEYSPACE_NAME);
+        state.setDriverName("test-driver");
+
+        ClientState proxied = state.withProxiedUser(target);
+
+        assertSame(target, proxied.getUser());
+        assertSame(caller, proxied.getProxiedBy());
+        assertTrue(proxied.isProxied());
+        assertEquals(address, proxied.getRemoteAddress());
+        assertEquals(SchemaConstants.SYSTEM_KEYSPACE_NAME, proxied.getRawKeyspace());
+        assertEquals("test-driver", proxied.getDriverName().get());
+
+        // the connection's own state is untouched
+        assertSame(caller, state.getUser());
+        assertNull(state.getProxiedBy());
+        assertFalse(state.isProxied());
+    }
+
+    @Test
+    public void proxiedStateDoesNotUseCallerSuperuserStatus()
+    {
+        withAuthenticationRequired(() -> {
+            DatabaseDescriptor.setRolesValidity(60_000);
+            CountingUser caller = new CountingUser("proxy_svc", true);
+            CountingUser target = new CountingUser("alice", false);
+            ClientState state = ClientState.forInternalCalls();
+            state.login(caller);
+            assertTrue(state.isSuper());
+
+            ClientState proxied = state.withProxiedUser(target);
+
+            assertFalse(proxied.isSuper());
+            assertEquals(1, target.superuserChecks);
+        });
+    }
+
+    @Test
+    public void proxiedStateIsPreservedWhenCloned()
+    {
+        CountingUser caller = new CountingUser("proxy_svc", false);
+        AuthenticatedUser target = new AuthenticatedUser("alice");
+        ClientState state = ClientState.forInternalCalls();
+        state.login(caller);
+
+        ClientState proxied = state.withProxiedUser(target);
+        ClientState cloned = proxied.cloneWithKeyspaceIfSet(SchemaConstants.SYSTEM_KEYSPACE_NAME);
+
+        assertNotSame(proxied, cloned);
+        assertSame(target, cloned.getUser());
+        assertSame(caller, cloned.getProxiedBy());
+    }
+
+    @Test(expected = IllegalStateException.class)
+    public void cannotProxyAnAlreadyProxiedState()
+    {
+        ClientState state = ClientState.forInternalCalls();
+        state.login(new CountingUser("proxy_svc", false));
+
+        state.withProxiedUser(new AuthenticatedUser("alice"))
+             .withProxiedUser(new AuthenticatedUser("bob"));
+    }
+
+    @Test(expected = IllegalStateException.class)
+    public void cannotProxyFromAStateWithNoUser()
+    {
+        ClientState.forInternalCalls().withProxiedUser(new AuthenticatedUser("alice"));
+    }
+
     private static void withAuthenticationRequired(Runnable test)
     {
         IAuthenticator previousAuthenticator = DatabaseDescriptor.getAuthenticator();
@@ -365,7 +446,12 @@ public class ClientStateTest
 
         private CountingUser(boolean isSuper)
         {
-            super("counting_user");
+            this("counting_user", isSuper);
+        }
+
+        private CountingUser(String name, boolean isSuper)
+        {
+            super(name);
             this.isSuper = isSuper;
         }
 

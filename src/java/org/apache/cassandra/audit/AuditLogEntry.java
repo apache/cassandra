@@ -45,6 +45,7 @@ public class AuditLogEntry
     private final InetAddressAndPort host = FBUtilities.getBroadcastAddressAndPort();
     private final InetAddressAndPort source;
     private final String user;
+    private final String executedAs;
     private final long timestamp;
     private final AuditLogEntryType type;
     private final UUID batch;
@@ -60,6 +61,7 @@ public class AuditLogEntry
         this.type = builder.type;
         this.source = builder.source;
         this.user = builder.user;
+        this.executedAs = builder.executedAs;
         this.timestamp = builder.timestamp;
         this.batch = builder.batch;
         this.keyspace = builder.keyspace;
@@ -79,8 +81,10 @@ public class AuditLogEntry
     String getLogString(String keyValueSeparator, String fieldSeparator)
     {
         StringBuilder builder = new StringBuilder(100);
-        builder.append("user").append(keyValueSeparator).append(user)
-               .append(fieldSeparator).append("host").append(keyValueSeparator).append(host);
+        builder.append("user").append(keyValueSeparator).append(user);
+        if (executedAs != null)
+            builder.append(fieldSeparator).append("executed_as").append(keyValueSeparator).append(executedAs);
+        builder.append(fieldSeparator).append("host").append(keyValueSeparator).append(host);
 
         // Source is only expected to be null during testing
         // in MacOS when running in-jvm dtests
@@ -133,6 +137,11 @@ public class AuditLogEntry
     public String getUser()
     {
         return user;
+    }
+
+    public String getExecutedAs()
+    {
+        return executedAs;
     }
 
     public long getTimestamp()
@@ -197,6 +206,7 @@ public class AuditLogEntry
         private AuditLogEntryType type;
         private InetAddressAndPort source;
         private String user;
+        private String executedAs;
         private long timestamp;
         private UUID batch;
         private String keyspace;
@@ -220,7 +230,9 @@ public class AuditLogEntry
                     source = InetAddressAndPort.getByAddressOverrideDefaults(addr.getAddress(), addr.getPort());
                 }
 
-                AuthenticatedUser authenticatedUser = clientState.getUser();
+                AuthenticatedUser authenticatedUser = clientState.isProxied() ? clientState.getProxiedBy() : clientState.getUser();
+                if (clientState.isProxied())
+                    executedAs = clientState.getUser().getName();
                 if (authenticatedUser != null)
                 {
                     user = authenticatedUser.getName();
@@ -246,6 +258,7 @@ public class AuditLogEntry
             type = entry.type;
             source = entry.source;
             user = entry.user;
+            executedAs = entry.executedAs;
             timestamp = entry.timestamp;
             batch = entry.batch;
             keyspace = entry.keyspace;
@@ -271,6 +284,12 @@ public class AuditLogEntry
         public Builder setUser(String user)
         {
             this.user = user;
+            return this;
+        }
+
+        public Builder setExecutedAs(String executedAs)
+        {
+            this.executedAs = executedAs;
             return this;
         }
 
