@@ -884,7 +884,6 @@ public class DatabaseDescriptorTest
     @Test
     public void testGracefulDisconnectDefaults()
     {
-        // Check the defaults on a fresh Config rather than the loaded yaml, which differs between test configurations.
         Config config = new Config();
         Assertions.assertThat(config.graceful_disconnect_enabled).as("Graceful disconnect should be disabled by default").isFalse();
         Assertions.assertThat(config.graceful_disconnect_grace_period.toMilliseconds())

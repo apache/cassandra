@@ -86,8 +86,9 @@ public class Connection
         boolean isRunning();
 
         /**
-         * @return whether a new request on {@code channel} should be executed rather than rejected because the
-         * server is shutting down
+         * @return whether a request that reaches the server on {@code channel} should be executed rather than
+         * rejected because the server is shutting down. During a graceful disconnect, {@link #isRunning()} is
+         * false, while isAcceptingRequests is still true for the channels subscribed to {@code GRACEFUL_DISCONNECT}.
          */
         default boolean isAcceptingRequests(Channel channel)
         {

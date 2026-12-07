@@ -1231,3 +1231,4 @@ Table of Contents
     protocol. In other words, a <paging_state> returned by a node using protocol v4
     should not be used to query a node using protocol v3 (and vice-versa).
   * Added THROW_ON_OVERLOAD startup option (Section 4.1.1).
+  * Added the "GRACEFUL_DISCONNECT" event (Section 4.2.6)

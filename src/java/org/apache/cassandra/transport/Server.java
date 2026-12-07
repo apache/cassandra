@@ -193,9 +193,7 @@ public class Server implements CassandraDaemon.Server
     /**
      * Waits for all channels in {@code channels} to close on their own (e.g. in response to a
      * {@link Event.GracefulDisconnect}) up to {@code gracePeriodMillis}, then force-closes whatever
-     * is left. {@link DefaultChannelGroup} removes a channel from itself as
-     * soon as it closes, so {@code channels.size()} after the wait is exactly the count still open.
-     *
+     * is left.
      * @return the number of channels that had to be force-closed
      */
     @VisibleForTesting
@@ -238,7 +236,6 @@ public class Server implements CassandraDaemon.Server
         if (bindChannel != null && bindChannel.isOpen())
         {
             logger.info("Stopping native transport acceptor on {}", bindChannel.localAddress());
-            // syncUninterruptibly ensures we wait for the port to actually close
             bindChannel.close().syncUninterruptibly();
         }
     }
@@ -304,7 +301,7 @@ public class Server implements CassandraDaemon.Server
                 }
                 finally
                 {
-                    // Subscribed connections stop being served once the grace period is over (or the drain failed).
+                    // Subscribed connections stop being served once the grace period is over, or graceful disconnect failed.
                     state.compareAndSet(State.DRAINING, State.STOPPED);
                 }
             }
@@ -483,10 +480,11 @@ public class Server implements CassandraDaemon.Server
             allChannels.flush().close().awaitUninterruptibly();
         }
 
+        /**
+         * @return the number of client connections, not counting the server's own bind channel
+         */
         int countConnectedClients()
         {
-            // allChannels may also contain the server's own bind channel, but it is removed (closed) early
-            // during shutdown, so count client channels explicitly rather than assuming size() - 1.
             int count = 0;
             for (Channel c : allChannels)
             {

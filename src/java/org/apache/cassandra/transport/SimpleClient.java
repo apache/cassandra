@@ -112,11 +112,8 @@ public class SimpleClient implements Closeable
     private final EncryptionOptions.ClientEncryptionOptions encryptionOptions;
     private final int largeMessageThreshold;
     private final boolean closeOnWriteFailure;
-    // Test-only: simulates an uncooperative client that ignores GRACEFUL_DISCONNECT instead of closing
-    // its channel, so the server is forced to close it once the grace period expires.
+    // Test-only: simulates an uncooperative client
     private final boolean ignoreGracefulDisconnect;
-    // Guarded by drainLock: admission of new requests and the decision to close after GRACEFUL_DISCONNECT
-    // must be atomic, so a request admitted just before the event is never cut off by the close.
     private final Object drainLock = new Object();
     private volatile boolean draining = false;
     private int inFlight = 0;
@@ -184,9 +181,7 @@ public class SimpleClient implements Closeable
         }
 
         /**
-         * Test-only: makes the built client ignore any {@code GRACEFUL_DISCONNECT} event instead of
-         * closing its channel in response, simulating an uncooperative client that has to be
-         * force-disconnected once the server's grace period expires.
+         * Test-only: simulating an uncooperative client
          */
         public Builder ignoreGracefulDisconnect()
         {
@@ -296,19 +291,11 @@ public class SimpleClient implements Closeable
         return channel.isOpen();
     }
 
-    /**
-     * @return true once this client has received a {@code GRACEFUL_DISCONNECT} event and is closing
-     * (or has closed) its connection in response - i.e. it was warned before the connection died.
-     */
     public boolean isDraining()
     {
         return draining;
     }
 
-    /**
-     * @return true if the underlying channel is still open. False both when this client closed it
-     * cooperatively (after {@link #isDraining()}) and when the server severed it without warning.
-     */
     public boolean isConnected()
     {
         return channel != null && channel.isOpen();
