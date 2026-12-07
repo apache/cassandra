@@ -4,8 +4,8 @@ Without graceful disconnect, when a node is taken offline for maintenance,
 its clients can get timeout errors. With graceful disconnect enabled, the
 node first sends a `GRACEFUL_DISCONNECT` event on every connection that
 subscribed to it, so that drivers which support the event can send their subsequent
-requests elsewhere before the connection is closed, and the clients see
-no errors. Connections that did not subscribe are disconnected as they are
+requests elsewhere before the connection is closed, and the clients
+typically see no errors. Connections that did not subscribe are disconnected as they are
 without the feature.
 
 Graceful disconnect is not a crash-safety mechanism. If a node is killed
@@ -90,13 +90,14 @@ sending the event.
 A decommissioning node stops its native transport only after it has left the
 ring. During the grace period its clients are therefore connected to a node
 that is no longer a replica. The requests it coordinates are sent to the
-remaining replicas. Running `nodetool disablebinary` before `nodetool decommission` is recommended.
+remaining replicas. Running `nodetool disablebinary` before
+`nodetool decommission` is recommended, so that clients drain while the node
+is still a full replica.
 
 === Connection startup
 
-For every connection a driver opens to a node, control connections and query
-connections alike, a driver that supports the event goes through these
-steps:
+For every connection it opens to a node, control and query connections
+alike, a driver that supports the event goes through these steps:
 
 [cols="1,1",options="header"]
 |===
@@ -136,7 +137,9 @@ the connection. |Send the responses to those requests.
 |Close the connection. |Wait until every subscribed connection has been
 closed by its client, or until `graceful_disconnect_grace_period` expires,
 whichever comes first. Then close any subscribed connection that is still
-open, and count it in the `ForcedDisconnects` metric. A client can still get time out errors from force disconnected connections.
+open, and count it in the `ForcedDisconnects` metric. The driver gets an
+error for any request it is still waiting for on a connection the node
+closed.
 |Try to reconnect with exponential backoff, until the node is available
 again or a `REMOVED_NODE` event says it has left the cluster. |Refuse new
 connections until the native transport is started again.
@@ -144,17 +147,29 @@ connections until the native transport is started again.
 
 === Backward compatibility and mixed fleet
 
-Graceful disconnect is backward compatible and needs no coordination during maintenance,
-neither on the driver side nor on the server side. A node with the feature enabled can serve subscribed and
-non-subscribed connections at the same time, and a client can be connected
+Graceful disconnect is backward compatible and needs no coordination during
+a rolling upgrade, neither on the driver side nor on the server side. A node
+with the feature enabled can serve subscribed and non-subscribed connections
+at the same time, and a client can be connected
 to nodes with and without the feature at the same time.
 
 A non-subscribed connection is handled as it is without the feature. From
-the moment the shutdown begins, every request that reaches the node is
-rejected with an `OverloadedException` ("Server is shutting down"). Requests that reached the node
-before the shutdown began are still executed and answered. The node closes
-the connection at max(min(`all subscribed connections have closed`, `graceful_disconnect_grace_period expires`), min(`all requests the node dispatched are answered`, `native_transport_timeout expires`)). The driver
-gets no response to the requests the node had not answered by then.
+the moment the shutdown begins, every request that reaches the node on a
+non-subscribed connection is rejected with an `OverloadedException`
+("Server is shutting down"). Requests that reached the node before the
+shutdown began are still executed and answered.
+
+The node closes the non-subscribed connections once both of the following
+are true:
+
+* Every subscribed connection has been closed by its client, or
+`graceful_disconnect_grace_period` has expired, whichever comes first. If
+it expired, the subscribed connections still open are closed at that moment.
+* The node has answered every request it accepted, on any connection, or
+`native_transport_timeout` has expired, whichever comes first.
+
+Both periods start when the shutdown begins. The driver gets no response to
+the requests the node had not answered when it closed the connection.
 
 The following example assumes that `native_transport_timeout` is `12s`,
 `graceful_disconnect_grace_period` is `15s`, an operator runs
@@ -205,13 +220,14 @@ Metrics] for the other metrics in this group.
 [cols="1,1,3",options="header"]
 |===
 |Name |Type |Description
-|`ConnectionsDraining` |Gauge<Integer> |Number of connections that were
-sent `GRACEFUL_DISCONNECT` and have not yet closed. It rises when a
-shutdown begins and should fall to zero as the grace period expires.
-|`ForcedDisconnects` |Meter |Rate of connections that the node had to close
-because their client did not close them before the grace period expired.
+|`ConnectionsDraining` |Gauge<Integer> |Number of connections that were sent
+`GRACEFUL_DISCONNECT` during a native transport shutdown and have not yet
+closed.
+|`ForcedDisconnects` |Meter |Rate of connections that were sent
+`GRACEFUL_DISCONNECT` and closed by the node because their client did not
+close them before `graceful_disconnect_grace_period` expired.
 |===
 
 A `ForcedDisconnects` count that keeps rising across shutdowns suggests that
-the grace period is too short for your workload, or that a client driver is
+the grace period is too short, or that a client driver is
 not handling the event correctly.
