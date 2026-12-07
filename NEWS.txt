@@ -117,6 +117,13 @@ Upgrading
       return the same value as the address column. This avoids the risk of client connections overwhelming
       DNS. (CASSANDRA-21539)
     - SAI Memtable-attached indexes are now split into `cassandra.memtable.shard.count` shards by default.
+    - The percentile-based speculative retry threshold (e.g. the default '99p') is now computed from replica response
+      times instead of CoordinatorReadLatency. Each read records the slowest replica response it waited for, timed from
+      when that replica's request was sent, so the time spent waiting before speculating is no longer counted. This
+      stops the threshold from growing toward a slow replica's latency. Expect lower thresholds and more speculative
+      retries than before when a replica is occasionally slow. The SpeculativeSampleLatencyNanos gauge will show lower
+      values after upgrade. Paxos v2 and Accord reads, which do not use this speculation path, no longer affect the
+      threshold. CoordinatorReadLatency itself is unchanged. (CASSANDRA-20743)
 
 Deprecation
 -----------
