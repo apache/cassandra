@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
+import java.util.concurrent.atomic.AtomicLongFieldUpdater;
 import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 
 import org.slf4j.Logger;
@@ -53,6 +54,7 @@ import org.apache.cassandra.utils.concurrent.UncheckedInterruptedException;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.atomic.AtomicIntegerFieldUpdater.newUpdater;
 import static org.apache.cassandra.tracing.Tracing.isTracing;
+import static org.apache.cassandra.utils.MonotonicClock.Global.preciseTime;
 import static org.apache.cassandra.utils.concurrent.Condition.newOneTimeCondition;
 
 public class ReadCallback<E extends Endpoints<E>, P extends ReplicaPlan.ForRead<E, P>> implements RequestCallback<ReadResponse>
@@ -74,6 +76,15 @@ public class ReadCallback<E extends Endpoints<E>, P extends ReplicaPlan.ForRead<
     private volatile WarningContext warningContext;
     private static final AtomicReferenceFieldUpdater<ReadCallback, WarningContext> warningsUpdater
         = AtomicReferenceFieldUpdater.newUpdater(ReadCallback.class, WarningContext.class, "warningContext");
+
+    // Replica response times used for the speculative retry threshold. Each response is timed from when its own
+    // request was sent, so the time spent waiting before speculating is never counted (CASSANDRA-20743).
+    private volatile long requestsSentAtNanos;
+    private volatile long speculatedAtNanos;
+    private volatile InetAddressAndPort speculatedTo;
+    private static final AtomicLongFieldUpdater<ReadCallback> maxReplicaLatencyUpdater
+        = AtomicLongFieldUpdater.newUpdater(ReadCallback.class, "maxReplicaLatencyNanos");
+    private volatile long maxReplicaLatencyNanos = -1;
 
     public ReadCallback(ResponseResolver<E, P> resolver, ReadCommand command, ReplicaPlan.Shared<E, P> replicaPlan, Dispatcher.RequestTime requestTime)
     {
@@ -199,6 +210,7 @@ public class ReadCallback<E extends Endpoints<E>, P extends ReplicaPlan.ForRead<
             }
         }
         resolver.preprocess(message);
+        maybeRecordReplicaLatency(from);
 
         /*
          * Ensure that data is present and the response accumulator has properly published the
@@ -208,6 +220,38 @@ public class ReadCallback<E extends Endpoints<E>, P extends ReplicaPlan.ForRead<
          */
         if (resolver.isDataPresent() && resolver.responses.size() >= blockFor)
             condition.signalAll();
+    }
+
+    void markRequestsSent()
+    {
+        requestsSentAtNanos = preciseTime.now();
+    }
+
+    void markSpeculated(InetAddressAndPort to)
+    {
+        speculatedAtNanos = preciseTime.now();
+        speculatedTo = to;
+    }
+
+    /**
+     * @return the response time of the slowest replica the read waited for, each timed from when its own request
+     * was sent, or -1 if no response was timed. Time before the requests were sent is not counted, because
+     * reads that share a client request (e.g. internal paging) would otherwise include earlier reads.
+     */
+    long speculationLatencySampleNanos()
+    {
+        return maxReplicaLatencyNanos;
+    }
+
+    private void maybeRecordReplicaLatency(InetAddressAndPort from)
+    {
+        // responses arriving after the read already has enough of them did not contribute to the result
+        // requests not marked as sent: not a single-partition read executor, so nobody uses the sample
+        if (requestsSentAtNanos == 0 || condition.isSignalled())
+            return;
+
+        long sentAt = from.equals(speculatedTo) ? speculatedAtNanos : requestsSentAtNanos;
+        maxReplicaLatencyUpdater.accumulateAndGet(this, preciseTime.now() - sentAt, Math::max);
     }
 
     private WarningContext getWarningContext()
