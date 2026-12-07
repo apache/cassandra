@@ -69,7 +69,8 @@ class PartitionIndexBuilder implements AutoCloseable
     // is added, and diffPoint needs the current key's bytes while the previous key is still in use, so three keys are
     // in use at the same time.  A ring of SCRATCH_SLOTS buffers, advanced one slot per key, keeps all three unchanged
     // while they are needed; two buffers would overwrite the previous key too soon.  SCRATCH_SLOTS is 3 because three
-    // keys are in use at once.
+    // keys are in use at once.  This relies on the trie writer keeping a key only until the next add; see the
+    // warning on IncrementalTrieWriter.add.
     private static final int SCRATCH_SLOTS = 3;
     private static final int INITIAL_SCRATCH = 64;
     private final byte[][] keyScratch = new byte[SCRATCH_SLOTS][];
