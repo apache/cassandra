@@ -1,111 +1,138 @@
-= Graceful Disconnect — In-Band Connection Draining for Cassandra Node Shutdown
+= Graceful Disconnect
 
-== Vocabulary
+Without Graceful Disconnect, when a node is taken offline for maintenance, clients can get time out errors.
+Turning on Graceful Disconnect lets a node send a GRACEFUL_DISCONNECT event to subscribed connections, hence shut down gracefully without disrupting clients.
 
-in-band:: same connection
-In-flight requests:: requests that a client has sent but has not received the response
+== Requirements
 
-== Introduction
+Graceful disconnect requires:
 
-When a Cassandra node has to be taken offline client drivers have no reliable, in-band signal that the node is going away.
+* native protocol v4 or later,
+* `graceful_disconnect_enabled: true` on the node, and
+* a client driver that supports the `GRACEFUL_DISCONNECT` event.
 
-* Drivers keep sending requests to a shutting-down node until they hit a socket close or timeout.
-* In-flight requests are abandoned, producing client visible timeouts.
-
-== Solution
-
-Introduce an in-band EVENT — `GRACEFUL_DISCONNECT` — so that the server can notify clients (that have subscribed) connection before closing it. This gives drivers time to:
-
-. Stop sending new requests on that connection/node.
-. Let all in-flight requests complete.
-. Close that socket connection (this notifies server that there are no pending queries on client side).
-
-Graceful disconnect is available from native protocol v4.
-
-== Shutdown Paths
-
-Graceful disconnect applies to the following ways of stopping a node:
-
-[cols="3,1", options="header"]
+[cols="1,1",options="header"]
 |===
-| Way to disconnect | Graceful disconnect?
-| `nodetool disablebinary` | yes
-| `nodetool disablebinary -f` ("Use -f to interrupt client requests that have already started") | no
-| `nodetool drain` | yes
-| `nodetool stopdaemon` | yes
-| `nodetool decommission` | yes
-| `nodetool decommission -f` | yes
-| JVM shutdown hook / `SIGTERM` / `systemctl stop` | yes
-| `ccm node1 stop` (`SIGTERM`) | yes
-| `SIGKILL` | no
+|Driver |Status
+|Java |https://issues.apache.org/jira/browse/CASSJAVA-124[In progress]
+|Python |https://issues.apache.org/jira/browse/CASSPYTHON-16[In progress]
+|Node.js |https://issues.apache.org/jira/browse/CASSNODEJS-5[Not started]
+|Go |https://issues.apache.org/jira/browse/CASSGO-117[Not started]
+|C++ |https://issues.apache.org/jira/browse/CASSCPP-7[Not started]
 |===
 
-== New Configurations Introduced
+== Configuration
 
-`graceful_disconnect_enabled`:: A configuration that enables the server to perform graceful disconnect.
-`graceful_disconnect_grace_period`:: A configuration that forces shutdown of any active driver connection to the node after the grace period expires.
+Graceful disconnect is controlled by two settings in `cassandra.yaml`:
 
-[cols="1,1,3,1", options="header"]
+[source,yaml]
+----
+graceful_disconnect_enabled: true
+graceful_disconnect_grace_period: 15s
+----
+
+[cols="1,1,1,4,3",options="header"]
 |===
-| Parameter | Type | Description | Default
-| `graceful_disconnect_enabled` | Boolean | A configuration that enables server to perform graceful disconnect. | false
-| `graceful_disconnect_grace_period` | Duration (ms) | A configuration that determines after how much time to force close a socket connection, if there is any pending connection from driver side. | 15s
-|===
-
-`graceful_disconnect_grace_period` should be longer than `native_transport_timeout` (12s by default), so that requests that are still legitimately running are not cut off by the forced disconnect. A warning is logged at startup if it is shorter.
-
-== Client Compatibility & Upgrade Strategy
-
-=== Legacy Drivers — No Change Required
-
-Drivers that do not support graceful disconnect are not affected by any value of `graceful_disconnect_enabled` or `graceful_disconnect_grace_period`.
-
-=== Required Driver Versions
-
-To benefit from graceful draining, a compatible driver must be used.
-
-[cols="1,1", options="header"]
-|===
-| Driver | Status
-| Java | https://issues.apache.org/jira/browse/CASSJAVA-124[In progress]
-| Python | https://issues.apache.org/jira/browse/CASSPYTHON-16[Not started]
-| Node.js | https://issues.apache.org/jira/browse/CASSNODEJS-5[Not started]
-| Go | https://issues.apache.org/jira/browse/CASSGO-117[Not started]
-| C++ | https://issues.apache.org/jira/browse/CASSCPP-7[In progress]
+|Setting |Type |Default |Description |Change at runtime
+|`graceful_disconnect_enabled` |boolean |`false` |Sends `GRACEFUL_DISCONNECT` to subscribed clients before the native transport stops. |Cannot be changed at runtime. Changing it requires a restart.
+|`graceful_disconnect_grace_period` |duration |`15s` |How long the node waits for subscribed clients to close their connections before it closes them itself. Must be positive. Longer than native_transport_timeout recommended. |Can be changed at runtime by JMX through `GracefulDisconnectGracePeriod` attribute (in milliseconds) of the `org.apache.cassandra.db:type=StorageService` MBean, and it will be applied to existing connections on the next server shutdown.
 |===
 
-=== Mixed-Fleet Rollout
+== Behavior
 
-During a rolling upgrade where some nodes support the feature and others do not:
+=== Which operations disconnect gracefully
 
-* Nodes *with* `graceful_disconnect_enabled: true` advertise the capability in `SUPPORTED` and drivers subscribe.
-* Nodes *without* the feature omit the key from `SUPPORTED`. Compatible drivers silently fall back to the legacy TCP teardown path for those nodes.
-
-No special coordination is needed. Drivers handle both peers transparently within the same session.
-
-== Operational Visibility
-
-=== Metrics
-
-[cols="1,3", options="header"]
+[cols="3,1",options="header"]
 |===
-| Metric | Description
-| `ConnectionsDraining` | Current count of connections in the Draining state (subscribed and awaiting in-flight completion). Should rise at drain start and fall to zero before shutdown completes.
-| `ForcedDisconnects` | Cumulative count of connections force-closed after `graceful_disconnect_grace_period` expired without the driver closing cleanly. Persistent non-zero values here indicate driver-side issues or an undersized grace period.
+|Way to disconnect |Graceful disconnect?
+|`nodetool disablebinary` |Yes
+|`nodetool disablebinary -f` |No
+|`nodetool drain` |Yes
+|`nodetool stopdaemon` |Yes
+|`nodetool decommission` |Yes
+|`nodetool decommission -f` |Yes
+|JVM shutdown hook: `SIGTERM`, `systemctl stop` |Yes
+|`ccm node1 stop` (`SIGTERM`) |Yes
+|`SIGKILL`, out-of-memory kill, power loss |No
 |===
 
-== Failure Modes & Edge Cases
+`nodetool disablebinary -f` is intended to interrupt requests that have
+already started, so it closes all connections immediately without sending
+the event.
 
-=== What if the driver does not support `GRACEFUL_DISCONNECT`?
+Graceful disconnect sits as a part of the closing of native transport, esentially `nodetool disablebinary`.
+All other operations listed above with a Graceful Disconnect Yes perform the closing of the native transport, hence perform the graceful disconnect.
 
-If the driver never sent `REGISTER` for this event type (legacy driver, or a compatible driver connected to a legacy node), the server applies *standard TCP teardown* — the same behavior as before this feature existed. There is no error and no action required from operators.
+=== Disconnecting a subscribed connection
 
-This is the designed fallback and not an error condition.
+When graceful disconnect is enabled and the native transport is being stopped, a connection that has subscribed the GRACEFUL_DISCONNECT event goes through these steps:
 
-=== What will happen if two different driver, one supporting graceful disconnect while other not, are talking to a node supporting graceful disconnect?
+[cols="1,1",options="header"]
+|===
+|Driver behavior |Server behavior
+| |Stop accepting new connections.
+| |Send `GRACEFUL_DISCONNECT` on the connection. No gossip or coordination
+with other nodes is involved.
+|Stop sending new requests on that connection, and send them through other
+connections or to other nodes instead. |Keep serving every request on the
+connection, including new ones.
+|Wait for the responses to the requests already in flight. |Complete the
+requests in flight.
+|Close the connection once all in-flight requests have completed. |Wait until every
+subscribed connection has been closed by its client, or until
+`graceful_disconnect_grace_period` expires, whichever comes first. Then
+close any subscribed connection that is still open, abandoning the requests
+still in flight on it, and count it in the `ForcedDisconnects` metric.
+|Try to reconnect with exponential backoff, until the node is available
+again or a `REMOVED_NODE` event says it has left the cluster. |Refuse new
+connections until the native transport is started again.
+|===
 
-Driver supporting graceful disconnect will disconnect gracefully, while the one not supporting graceful disconnect will behave as a legacy driver.
+=== Backward Compatibility and Mixed fleet
 
-=== What if the server crashes instead of draining cleanly?
+Graceful disconnect is backward compatible and needs no coordination on driver side nor server side
+during a rolling upgrade. A node with the feature enabled can serve subscribed and non-subscribed
+connections at the same time. A client can connect to nodes with this feature enabled and nodes without this feature at the same time.
 
-`GRACEFUL_DISCONNECT` is *not* a crash-safety mechanism. If the JVM is killed with `SIGKILL`, the node loses power, or an OOM kill occurs, no `GRACEFUL_DISCONNECT` event is emitted. Drivers fall back to socket-close detection and gossip `DOWN` events — the current behavior.
+A non-subscribed connection is handled as it
+is without the feature: from the start of the shutdown, new requests arriving at the node are
+rejected with an `OverloadedException` ("Server is shutting down") and requests already dispatched by the node are completed, until `native_transport_timeout`.
+
+Here is an example of server behavior, assuming `native_transport_timeout` is 12s, and `graceful_disconnect_grace_period` is `15s`, and an operator runs `nodetool disablebinary` at t0. In this case, the last subscribed connection closes at t0+5s,
+and the last request being processed from a non-subscribed connection completes after t0+5s.
+
+[cols="1,3,3",options="header"]
+|===
+|Time |Subscribed connections |Non-subscribed connections
+|t0 |Sends `GRACEFUL_DISCONNECT`. Every request is still served, including
+new ones the server receives. Counted in `ConnectionsDraining`. |Does not send the event. New
+requests are rejected with `OverloadedException`; requests already dispatched continue.
+|t0 to t0+5s |Drivers complete their requests in flight and close the
+connections. |As at t0.
+|t0+5s |The last one is closed by its client. The grace period ends early.
+|The node waits for the requests still being processed by this node or peer nodes.
+|t0+5s to t0+12s |None left. |Closed by the node as soon as it serves responses to all dispatched requests, and at t0+12s at the latest, abandoning any request still running.
+|===
+
+In any cases, the `nodetool disablebinary` should take around at most max(`graceful_disconnect_grace_period`, `native_transport_timeout`), not their sum.
+
+== Monitoring
+
+Two client metrics show how shutdowns are proceeding. They are reported as
+`org.apache.cassandra.metrics.Client.<MetricName>` and exposed through JMX
+as `org.apache.cassandra.metrics:type=Client name=<MetricName>`. See
+xref:cassandra:managing/operating/metrics.adoc#_client_metrics[Client
+Metrics] for the other metrics in this group.
+
+[cols="1,1,3",options="header"]
+|===
+|Name |Type |Description
+|`ConnectionsDraining` |Gauge<Integer> |Number of connections that were
+sent `GRACEFUL_DISCONNECT` and have not yet closed. It rises when a
+shutdown begins and should fall to zero before the grace period expires.
+|`ForcedDisconnects` |Meter |Connections that the node had to close
+because their client did not close them before the grace period expired.
+|===
+
+Persisting `ForcedDisconnects` suggests that the grace period is too short for your
+workload, or that a client driver is not handling the event correctly.
