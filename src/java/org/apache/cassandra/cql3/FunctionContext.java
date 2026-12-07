@@ -22,7 +22,6 @@ import java.time.Instant;
 
 import org.apache.cassandra.cql3.functions.Arguments;
 import org.apache.cassandra.cql3.functions.FunctionArguments;
-import org.apache.cassandra.cql3.terms.Lists;
 import org.apache.cassandra.db.marshal.TimeUUIDType;
 import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.utils.Clock.Global;
@@ -35,7 +34,7 @@ public interface FunctionContext
     interface RealTimeFunctionContext extends FunctionContext
     {
         @Override default byte[] nextTimeUUIDAsBytes() { return TimeUUID.Generator.nextTimeUUIDAsBytes(); }
-        @Override default byte[] nextDecreasingTimeUUIDAsBytes() { throw new UnsupportedOperationException(); }
+        @Override default byte[] nextDecreasingTimeUUIDAsBytes() { return TimeUUID.Generator.nextDecreasingTimeUUIDAsBytes(); }
         @Override default Instant now() { return Global.currentTime(); }
         @Override default long nowMicros() { return Global.currentTimeMicros(); }
         @Override default long nowMillis() { return Global.currentTimeMillis(); }
@@ -86,7 +85,7 @@ public interface FunctionContext
         @Override
         public byte[] nextDecreasingTimeUUIDAsBytes()
         {
-            return TimeUUID.toBytes(Lists.prependMsb(TimeUUID.unixMicrosToMsb(atMicros)), TimeUUIDType.signedBytesToNativeLong(-(timeUuidNanos++)));
+            return TimeUUID.toBytes(TimeUUID.msbToDecreasingMsb(TimeUUID.unixMicrosToMsb(atMicros)), TimeUUIDType.signedBytesToNativeLong(-(timeUuidNanos++)));
         }
     }
 

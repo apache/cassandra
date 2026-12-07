@@ -26,7 +26,6 @@ import com.google.common.collect.ImmutableMap;
 import org.apache.cassandra.cql3.FunctionContext;
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.RowUpdateBuilder;
-import org.apache.cassandra.cql3.terms.Lists;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.marshal.TimeUUIDType;
 import org.apache.cassandra.db.partitions.Partition;
@@ -77,7 +76,7 @@ public class AccordUpdateParameters
         @Override
         public byte[] nextDecreasingTimeUUIDAsBytes()
         {
-            return TimeUUID.toBytes(Lists.prependMsb(Ballot.unixMicrosToMsb(timestamp)), TimeUUIDType.signedBytesToNativeLong(-nextTimeUuidNanos()));
+            return TimeUUID.toBytes(TimeUUID.msbToDecreasingMsb(Ballot.unixMicrosToMsb(timestamp)), TimeUUIDType.signedBytesToNativeLong(-nextTimeUuidNanos()));
         }
 
         public long nowMicros()

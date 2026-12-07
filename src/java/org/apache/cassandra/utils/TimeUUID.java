@@ -86,6 +86,9 @@ public class TimeUUID implements Serializable, Comparable<TimeUUID>
 
     public static final long TIMEUUID_SIZE = ObjectSizes.measureDeep(new TimeUUID(10, 10));
 
+    // Our reference time (1 jan 2010, 00:00:00) as a raw timestamp
+    private static final long DECREASING_REFERENCE_RAW_TIMESTAMP = unixMillisToRawTimestamp(1262304000000L, 0);
+
     final long uuidTimestamp, lsb;
 
     public TimeUUID(long uuidTimestamp, long lsb)
@@ -263,6 +266,16 @@ public class TimeUUID implements Serializable, Comparable<TimeUUID>
                | (rawTimestamp >>> 48)
                | ((rawTimestamp & 0xFFFF00000000L) >>> 16)
                | (rawTimestamp << 32);
+    }
+
+    public static long rawTimestampToDecreasing(long rawTimestamp)
+    {
+        return DECREASING_REFERENCE_RAW_TIMESTAMP - (rawTimestamp - DECREASING_REFERENCE_RAW_TIMESTAMP);
+    }
+
+    public static long msbToDecreasingMsb(long msb)
+    {
+        return rawTimestampToMsb(rawTimestampToDecreasing(msbToRawTimestamp(msb)));
     }
 
     @Override
@@ -465,7 +478,7 @@ public class TimeUUID implements Serializable, Comparable<TimeUUID>
         }
 
         // needs to return two different values for the same when.
-        // we can generate at most 10k UUIDs per ms.
+        // we can generate at most 1k UUIDs per ms.
         public static long nextUnixMicros()
         {
             long newLastMicros;
@@ -473,11 +486,11 @@ public class TimeUUID implements Serializable, Comparable<TimeUUID>
             {
                 //Generate a candidate value for new lastNanos
                 newLastMicros = currentTimeMillis() * 1000;
-                long originalLastNanos = lastMicros.get();
-                if (newLastMicros > originalLastNanos)
+                long originalLastMicros = lastMicros.get();
+                if (newLastMicros > originalLastMicros)
                 {
                     //Slow path once per millisecond do a CAS
-                    if (lastMicros.compareAndSet(originalLastNanos, newLastMicros))
+                    if (lastMicros.compareAndSet(originalLastMicros, newLastMicros))
                     {
                         break;
                     }
@@ -491,6 +504,11 @@ public class TimeUUID implements Serializable, Comparable<TimeUUID>
                 }
             }
             return newLastMicros;
+        }
+
+        public static byte[] nextDecreasingTimeUUIDAsBytes()
+        {
+            return toBytes(msbToDecreasingMsb(unixMicrosToMsb(nextUnixMicros())), clockSeqAndNode);
         }
 
         private static long makeClockSeqAndNode()

@@ -32,7 +32,6 @@ import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.RowUpdateBuilder;
 import org.apache.cassandra.cql3.RowUpdateBuilder.RegularRowUpdateBuilder;
-import org.apache.cassandra.cql3.terms.Lists.PrecisionTime;
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.marshal.MultiElementType;
@@ -48,72 +47,6 @@ import org.apache.cassandra.utils.UUIDGen;
 
 public class ListsTest extends CQLTester
 {
-    private static final long DEFAULT_MILLIS = 424242424242L;
-    private static final int DEFAULT_NANOS = PrecisionTime.MAX_NANOS;
-
-    @Test
-    public void testPrecisionTime_getNext_simple()
-    {
-        PrecisionTime.set(DEFAULT_MILLIS, DEFAULT_NANOS);
-
-        long millis = DEFAULT_MILLIS - 100;
-        int count = 1;
-        PrecisionTime next = PrecisionTime.getNext(millis, count);
-        Assert.assertEquals(millis, next.millis);
-        Assert.assertEquals(DEFAULT_NANOS - count, next.nanos);
-
-        next = PrecisionTime.getNext(millis, count);
-        Assert.assertEquals(millis, next.millis);
-        Assert.assertEquals(DEFAULT_NANOS - (count * 2), next.nanos);
-    }
-
-    @Test
-    public void testPrecisionTime_getNext_Mulitple()
-    {
-        PrecisionTime.set(DEFAULT_MILLIS, DEFAULT_NANOS);
-
-        long millis = DEFAULT_MILLIS - 100;
-        int count = DEFAULT_NANOS / 2;
-        PrecisionTime next = PrecisionTime.getNext(millis, count);
-        Assert.assertEquals(millis, next.millis);
-        Assert.assertEquals(DEFAULT_NANOS - count, next.nanos);
-    }
-
-    @Test
-    public void testPrecisionTime_getNext_RollOverNanos()
-    {
-        final int remainingNanos = 0;
-        PrecisionTime.set(DEFAULT_MILLIS, remainingNanos);
-
-        long millis = DEFAULT_MILLIS;
-        int count = 1;
-        PrecisionTime next = PrecisionTime.getNext(millis, count);
-        Assert.assertEquals(millis - 1, next.millis);
-        Assert.assertEquals(DEFAULT_NANOS - count, next.nanos);
-
-        next = PrecisionTime.getNext(millis, count);
-        Assert.assertEquals(millis - 1, next.millis);
-        Assert.assertEquals(DEFAULT_NANOS - (count * 2), next.nanos);
-    }
-
-    @Test
-    public void testPrecisionTime_getNext_BorkedClock()
-    {
-        final int remainingNanos = 1;
-        PrecisionTime.set(DEFAULT_MILLIS, remainingNanos);
-
-        long millis = DEFAULT_MILLIS + 100;
-        int count = 1;
-        PrecisionTime next = PrecisionTime.getNext(millis, count);
-        Assert.assertEquals(DEFAULT_MILLIS, next.millis);
-        Assert.assertEquals(remainingNanos - count, next.nanos);
-
-        // this should roll the clock
-        next = PrecisionTime.getNext(millis, count);
-        Assert.assertEquals(DEFAULT_MILLIS - 1, next.millis);
-        Assert.assertEquals(DEFAULT_NANOS - count, next.nanos);
-    }
-
     @Test
     public void testPrepender_SmallList()
     {
@@ -131,7 +64,7 @@ public class ListsTest extends CQLTester
     {
         List<ByteBuffer> terms = new ArrayList<>();
         // create a large enough array, then remove some off the end, just to make it an odd size
-        for (int i = 0; i < PrecisionTime.MAX_NANOS * 4 - 287; i++)
+        for (int i = 0; i < 9999 * 4 - 287; i++)
             terms.add(ByteBufferUtil.bytes(i));
         testPrepender_execute(terms);
     }
@@ -168,7 +101,7 @@ public class ListsTest extends CQLTester
             UUID uuid = UUIDGen.getUUID(cell.path().get(0));
 
             if (last != null)
-                Assert.assertTrue(last.compareTo(uuid) < 0);
+                Assert.assertTrue(last.timestamp() < uuid.timestamp());
             last = uuid;
 
             Assert.assertEquals(String.format("different values found: expected: '%d', found '%d'", ByteBufferUtil.toInt(terms.get(idx)), ByteBufferUtil.toInt(cell.buffer())),

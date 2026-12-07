@@ -41,7 +41,6 @@ import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.RowUpdateBuilder;
 import org.apache.cassandra.cql3.RowUpdateBuilder.NoTimeRowUpdateBuilder;
 import org.apache.cassandra.cql3.conditions.ColumnCondition;
-import org.apache.cassandra.cql3.terms.Lists;
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.Columns;
 import org.apache.cassandra.db.ConsistencyLevel;
@@ -332,7 +331,7 @@ public class CQL3CasRequest implements CASRequest
 
         public byte[] nextDecreasingTimeUUIDAsBytes()
         {
-            return TimeUUID.toBytes(Lists.prependMsb(timeUuidMsb), TimeUUIDType.signedBytesToNativeLong(-(timeUuidNanos++)));
+            return TimeUUID.toBytes(TimeUUID.msbToDecreasingMsb(timeUuidMsb), TimeUUIDType.signedBytesToNativeLong(-(timeUuidNanos++)));
         }
 
         public long nowMicros()

@@ -23,11 +23,8 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
-
-import com.google.common.annotations.VisibleForTesting;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,13 +49,10 @@ import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
-import org.apache.cassandra.utils.TimeUUID;
 
 import static org.apache.cassandra.cql3.statements.RequestValidations.checkFalse;
 import static org.apache.cassandra.cql3.statements.RequestValidations.invalidRequest;
 import static org.apache.cassandra.cql3.terms.Constants.UNSET_VALUE;
-import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
-import static org.apache.cassandra.utils.TimeUUID.Generator.atUnixMillisAsBytes;
 
 /**
  * Static helper methods and classes for lists.
@@ -219,85 +213,6 @@ public abstract class Lists
         public String getText()
         {
             return listToString(elements, Term.Raw::getText);
-        }
-    }
-
-    public static long prependMsb(long msb)
-    {
-        long reference = TimeUUID.unixMillisToRawTimestamp(PrecisionTime.REFERENCE_TIME, 0);
-        return TimeUUID.rawTimestampToMsb(reference - (TimeUUID.msbToRawTimestamp(msb) - reference));
-    }
-
-    /**
-     * For prepend, we need to be able to generate unique but decreasing time
-     * UUIDs, which is a bit challenging. To do that, given a time in milliseconds,
-     * we add a number representing the 100-nanoseconds precision and make sure
-     * that within the same millisecond, that number is always decreasing.
-     */
-    static class PrecisionTime
-    {
-        // Our reference time (1 jan 2010, 00:00:00) in milliseconds.
-        private static final long REFERENCE_TIME = 1262304000000L;
-        static final int MAX_NANOS = 9999;
-        private static final AtomicReference<PrecisionTime> last = new AtomicReference<>(new PrecisionTime(Long.MAX_VALUE, 0));
-
-        public final long millis;
-        public final int nanos;
-
-        PrecisionTime(long millis, int nanos)
-        {
-            this.millis = millis;
-            this.nanos = nanos;
-        }
-
-        // Reserves a set of monotonically decreasing unique timestamps.
-        // For the returned (millis, nanos), the reserved values are
-        // (millis, nanos + 1) .. (millis, nanos + count).
-        static PrecisionTime getNext(long millis, int count)
-        {
-            if (count == 0)
-                return last.get();
-
-            while (true)
-            {
-                PrecisionTime current = last.get();
-
-                final PrecisionTime next;
-                if (millis < current.millis)
-                {
-                    next = new PrecisionTime(millis, MAX_NANOS - count);
-                }
-                else
-                {
-                    // in addition to being at the same millisecond, we handle the unexpected case of the millis parameter
-                    // being in the past. That could happen if the Global.currentTimeMillis() not operating montonically
-                    // or if one thread is just a really big loser in the compareAndSet game of life.
-                    long millisToUse = millis <= current.millis ? millis : current.millis;
-
-                    // if we will go below zero on the nanos, decrement the millis by one
-                    final int nanosToUse;
-                    if (current.nanos - count >= 0)
-                    {
-                        nanosToUse = current.nanos - count;
-                    }
-                    else
-                    {
-                        nanosToUse = MAX_NANOS - count;
-                        millisToUse -= 1;
-                    }
-
-                    next = new PrecisionTime(millisToUse, nanosToUse);
-                }
-
-                if (last.compareAndSet(current, next))
-                    return next;
-            }
-        }
-
-        @VisibleForTesting
-        static void set(long millis, int nanos)
-        {
-            last.set(new PrecisionTime(millis, nanos));
         }
     }
 
@@ -477,31 +392,8 @@ public abstract class Lists
                 return;
 
             List<ByteBuffer> toAdd = value.getElements();
-            final int totalCount = toAdd.size();
-
-            if (!(builder instanceof FunctionContext.RealTimeFunctionContext))
-            {
-                for (int i = totalCount - 1; i >= 0; i--)
-                    builder.addCell(column, CellPath.create(ByteBuffer.wrap(builder.nextDecreasingTimeUUIDAsBytes())), toAdd.get(i));
-                return;
-            }
-
-            // we have to obey MAX_NANOS per batch - in the unlikely event a client has decided to prepend a list with
-            // an insane number of entries.
-            PrecisionTime pt = null;
-            int remainingInBatch = 0;
-            for (int i = totalCount - 1; i >= 0; i--)
-            {
-                if (remainingInBatch == 0)
-                {
-                    long time = PrecisionTime.REFERENCE_TIME - (currentTimeMillis() - PrecisionTime.REFERENCE_TIME);
-                    remainingInBatch = Math.min(PrecisionTime.MAX_NANOS, i) + 1;
-                    pt = PrecisionTime.getNext(time, remainingInBatch);
-                }
-
-                ByteBuffer uuid = ByteBuffer.wrap(atUnixMillisAsBytes(pt.millis, (pt.nanos + remainingInBatch--)));
-                builder.addCell(column, CellPath.create(uuid), toAdd.get(i));
-            }
+            for (int i = toAdd.size() - 1; i >= 0; i--)
+                builder.addCell(column, CellPath.create(ByteBuffer.wrap(builder.nextDecreasingTimeUUIDAsBytes())), toAdd.get(i));
         }
     }
 

@@ -149,4 +149,15 @@ public class UUIDTest
             es.shutdown();
         }
     }
+
+    @Test
+    public void testMsbToDecreasingMsb()
+    {
+        long earlier = nextTimeUUID().msb();
+        long later = nextTimeUUID().msb();
+        long decreasingEarlier = TimeUUID.msbToDecreasingMsb(earlier);
+        long decreasingLater = TimeUUID.msbToDecreasingMsb(later);
+
+        Assert.assertTrue(TimeUUID.msbToRawTimestamp(decreasingLater) < TimeUUID.msbToRawTimestamp(decreasingEarlier));
+    }
 }
