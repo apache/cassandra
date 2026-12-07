@@ -982,6 +982,18 @@ connnective native clients by username
 |Connections |Gauge<List<Map<String, String>> |List of all connections
 and their state information
 
+|ConnectionsDraining |Gauge<Integer> |Number of connections that were sent
+`GRACEFUL_DISCONNECT` during a native transport shutdown and have not yet
+closed. See
+xref:cassandra:managing/operating/graceful_disconnect.adoc[Graceful
+Disconnect]
+
+|ForcedDisconnects |Meter |Rate of connections that were sent
+`GRACEFUL_DISCONNECT` and closed by the node because their client did not
+close them before `graceful_disconnect_grace_period` expired. See
+xref:cassandra:managing/operating/graceful_disconnect.adoc[Graceful
+Disconnect]
+
 |PausedConnections|Gauge<Integer>|Number of connections currently
 paused by rate limiter
 

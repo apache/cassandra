@@ -97,6 +97,7 @@
 **** xref:cassandra:managing/operating/cdc.adoc[Change Data Capture (CDC)]
 **** xref:cassandra:managing/operating/compaction/index.adoc[Compaction]
 **** xref:cassandra:managing/operating/compression.adoc[Compression]
+**** xref:cassandra:managing/operating/graceful_disconnect.adoc[Graceful disconnect]
 **** xref:cassandra:managing/operating/hardware.adoc[Hardware]
 **** xref:cassandra:managing/operating/hints.adoc[Hints]
 **** xref:cassandra:managing/operating/logging.adoc[Logging]
