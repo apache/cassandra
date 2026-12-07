@@ -326,7 +326,7 @@ public class MutationTrackingSyncCoordinator
             ShardSyncState state = shardStates.get(shardRange);
             if (state != null)
             {
-                state.targets.putAll(entry.getValue());
+                state.mergeTargets(entry.getValue());
             }
         }
 
@@ -515,7 +515,13 @@ public class MutationTrackingSyncCoordinator
         void captureTargets()
         {
             Map<CoordinatorLogId, Offsets.Immutable> unionOffsets = shard.collectUnionOfWitnessedOffsetsPerLog(liveHostIds);
-            targets.putAll(unionOffsets);
+            mergeTargets(unionOffsets);
+        }
+
+        void mergeTargets(Map<CoordinatorLogId, Offsets.Immutable> offsetsByLog)
+        {
+            for (Map.Entry<CoordinatorLogId, Offsets.Immutable> entry : offsetsByLog.entrySet())
+                targets.merge(entry.getKey(), entry.getValue(), Offsets.Immutable::union);
         }
 
         boolean isComplete()
