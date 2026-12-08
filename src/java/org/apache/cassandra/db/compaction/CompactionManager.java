@@ -790,7 +790,6 @@ public class CompactionManager implements CompactionManagerMBean, ICompactionMan
             localWrites = RangesAtEndpoint.of(Replica.fullReplica(local, new Range<>(partitioner.getMinimumToken(), partitioner.getMinimumToken())));
 
         final Set<Range<Token>> allRanges = new HashSet<>(localWrites.ranges());
-        final Set<Range<Token>> transientRanges = new HashSet<>(localWrites.onlyTransient().ranges());
         final Set<Range<Token>> fullRanges = new HashSet<>(localWrites.onlyFull().ranges());
 
         return parallelAllSSTableOperation(cfStore, new OneSSTableOperation()
@@ -805,27 +804,22 @@ public class CompactionManager implements CompactionManagerMBean, ICompactionMan
                 while (sstableIter.hasNext())
                 {
                     SSTableReader sstable = sstableIter.next();
-                    boolean needsCleanupFull = needsCleanup(sstable, fullRanges);
-                    boolean needsCleanupTransient = !transientRanges.isEmpty() && sstable.isRepaired() && needsCleanup(sstable, transientRanges);
-                    //If there are no ranges for which the table needs cleanup either due to lack of intersection or lack
-                    //of the table being repaired.
+                    Collection<Range<Token>> rangesToKeep = sstable.isRepaired() ? fullRanges : allRanges;
                     totalSSTables++;
-                    if (!needsCleanupFull && !needsCleanupTransient)
+                    if (!needsCleanup(sstable, rangesToKeep))
                     {
-                        logger.debug("Skipping {} ([{}, {}]) for cleanup; all rows should be kept. Needs cleanup full ranges: {} Needs cleanup transient ranges: {} Repaired: {}",
-                                    sstable,
-                                    sstable.getFirst().getToken(),
-                                    sstable.getLast().getToken(),
-                                    needsCleanupFull,
-                                    needsCleanupTransient,
-                                    sstable.isRepaired());
+                        logger.debug("Skipping {} ([{}, {}]) for cleanup; all rows should be kept. Repaired: {}",
+                                     sstable,
+                                     sstable.getFirst().getToken(),
+                                     sstable.getLast().getToken(),
+                                     sstable.isRepaired());
                         sstableIter.remove();
                         transaction.cancel(sstable);
                         skippedSStables++;
                     }
                 }
-                logger.info("Skipping cleanup for {}/{} sstables for {}.{} since they are fully contained in owned ranges (full ranges: {}, transient ranges: {})",
-                            skippedSStables, totalSSTables, cfStore.getKeyspaceName(), cfStore.getTableName(), fullRanges, transientRanges);
+                logger.info("Skipping cleanup for {}/{} sstables for {}.{} since they are fully contained in owned ranges (all ranges: {}, full ranges: {})",
+                            skippedSStables, totalSSTables, cfStore.getKeyspaceName(), cfStore.getTableName(), allRanges, fullRanges);
                 sortedSSTables.sort(SSTableReader.sizeComparator);
                 return sortedSSTables;
             }

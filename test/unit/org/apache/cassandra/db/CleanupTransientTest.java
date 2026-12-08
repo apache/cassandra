@@ -20,8 +20,10 @@ package org.apache.cassandra.db;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import org.junit.BeforeClass;
@@ -180,12 +182,17 @@ public class CleanupTransientTest extends CassandraTestBase
 
         // record max timestamps of the sstables pre-cleanup
         List<Long> expectedMaxTimestamps = getMaxTimestampList(cfs);
+        Set<SSTableReader> beforeUnrepairedCleanup = new HashSet<>(cfs.getLiveSSTables());
 
         assertEquals(LOOPS, Util.getAll(Util.cmd(cfs).build()).size());
         assertIndexCount(cfs, indexed, LOOPS);
 
         // with two tokens RF=2/1 and the sstable not repaired this should do nothing
         runCleanup(cfs, isUserDefined);
+
+        // performCleanup should skip unrepaired sstables fully contained in owned ranges
+        if (!isUserDefined)
+            assertEquals(beforeUnrepairedCleanup, cfs.getLiveSSTables());
 
         // ensure max timestamp of the sstables are retained post-cleanup
         assert expectedMaxTimestamps.equals(getMaxTimestampList(cfs));
@@ -221,6 +228,14 @@ public class CleanupTransientTest extends CassandraTestBase
         // check less data is there, all transient data should be gone since the table was repaired
         assertEquals(fullCount, Util.getAll(Util.cmd(cfs).build()).size());
         assertIndexCount(cfs, indexed, fullCount);
+
+        // performCleanup should skip repaired sstables already fully contained in full ranges
+        if (!isUserDefined)
+        {
+            Set<SSTableReader> afterRepairedCleanup = new HashSet<>(cfs.getLiveSSTables());
+            runCleanup(cfs, false);
+            assertEquals(afterRepairedCleanup, cfs.getLiveSSTables());
+        }
     }
 
     private void runCleanup(ColumnFamilyStore cfs, boolean isUserDefined) throws Exception
