@@ -130,6 +130,7 @@ Merged from 5.0:
  * Fix ThreadLocalReadAheadBuffer#fill() to throw a CorruptBlockException if chunk metadata and file size are out of sync (CASSANDRA-21519)
  * Fix memtable on-heap accounting drift in BTree.update and BTreeRow.merge (CASSANDRA-21472)
 Merged from 4.1:
+ * Update dtest-api to 0.0.19 to fix signer mismatch for classes from signed jars in simulator tests (CASSANDRA-21801)
  * Count tasks SEPExecutor.maybeExecuteImmediately runs on the calling thread as completed (CASSANDRA-21927)
  * Do not count hard links in disk usage guardrail (CASSANDRA-21883)
  * Fix races deleting CDC files and commit log segments (CASSANDRA-19039)
