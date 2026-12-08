@@ -37,6 +37,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.UnpooledByteBufAllocator;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.ssl.OpenSsl;
+import io.netty.handler.ssl.ReferenceCountedOpenSslContext;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
 import io.netty.handler.ssl.SslHandler;
@@ -90,6 +91,10 @@ public class DefaultSslContextFactoryHandshakeTest
         SslContext serverContext = factory.createNettySslContext(false,
                                                                  ISslContextFactory.SocketType.SERVER,
                                                                  SSLFactory.LoggingCipherSuiteFilter.QUIET_FILTER);
+        // OpenSsl.isAvailable() only says that Netty can load tcnative, Cassandra can still select the JDK provider
+        // (e.g. when DISABLE_TCACTIVE_OPENSSL is set), in which case this test would not exercise the native code
+        assertTrue("Expected an OpenSSL server context but got " + serverContext.getClass().getName(),
+                   serverContext instanceof ReferenceCountedOpenSslContext);
         SslContext clientContext = SslContextBuilder.forClient()
                                                     .trustManager(cert.cert())
                                                     .protocols("TLSv1.3")
