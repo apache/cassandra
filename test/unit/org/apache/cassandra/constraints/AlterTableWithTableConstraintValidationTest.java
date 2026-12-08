@@ -20,7 +20,10 @@ package org.apache.cassandra.constraints;
 
 import org.junit.Test;
 
+import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+
+import static org.junit.Assert.assertTrue;
 
 public class AlterTableWithTableConstraintValidationTest extends CqlConstraintValidationTester
 {
@@ -262,6 +265,51 @@ public class AlterTableWithTableConstraintValidationTest extends CqlConstraintVa
     {
         createTable("CREATE TABLE %s (pk text, col1 int, primary key (pk));");
         execute("ALTER TABLE %s ADD col2 int CHECK col2 > 0");
+    }
+
+    @Test
+    public void testAlterTableAddMultipleColumnsWithLengthCheckOnFirstColumn() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY);");
+        execute("ALTER TABLE %s ADD (x text CHECK LENGTH() < 5, y text)");
+
+        assertNoConstraints("y");
+        execute("INSERT INTO %s (pk, x, y) VALUES (1, 'ab', 'abcdefgh')");
+        assertInvalidThrowMessage("Column value does not satisfy value constraint for column 'x'. It has a length of 8 and it should be < 5",
+                                  InvalidRequestException.class,
+                                  "INSERT INTO %s (pk, x) VALUES (2, 'abcdefgh')");
+    }
+
+    @Test
+    public void testAlterTableAddMultipleColumnsWithNotNullOnFirstColumn() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY);");
+        execute("ALTER TABLE %s ADD (x text CHECK NOT NULL, y text, z text)");
+
+        assertNoConstraints("y");
+        assertNoConstraints("z");
+        execute("INSERT INTO %s (pk, x, y, z) VALUES (1, 'a', null, null)");
+        assertInvalidThrowMessage("Column value does not satisfy value constraint for column 'x' as it is null.",
+                                  InvalidRequestException.class,
+                                  "INSERT INTO %s (pk, x) VALUES (2, null)");
+    }
+
+    @Test
+    public void testAlterTableAddMultipleColumnsWithScalarCheckOnFirstColumn() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY);");
+        execute("ALTER TABLE %s ADD (x int CHECK x > 0, y int)");
+
+        assertNoConstraints("y");
+        execute("INSERT INTO %s (pk, x, y) VALUES (1, 1, -1)");
+        assertInvalidThrowMessage("Column value does not satisfy value constraint for column 'x'. It should be x > 0",
+                                  InvalidRequestException.class,
+                                  "INSERT INTO %s (pk, x) VALUES (2, -1)");
+    }
+
+    private void assertNoConstraints(String column)
+    {
+        assertTrue(currentTableMetadata().getColumn(ColumnIdentifier.getInterned(column, false)).getColumnConstraints().isEmpty());
     }
 
     @Test
