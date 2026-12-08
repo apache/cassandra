@@ -92,7 +92,8 @@ public class InitialConnectionHandler extends ByteToMessageDecoder
                     supportedOptions.put(StartupMessage.CQL_VERSION, cqlVersions);
                     supportedOptions.put(StartupMessage.COMPRESSION, compressions);
                     supportedOptions.put(StartupMessage.PROTOCOL_VERSIONS, ProtocolVersion.supportedVersions());
-                    if (DatabaseDescriptor.getGracefulDisconnectEnabled())
+                    if (DatabaseDescriptor.getGracefulDisconnectEnabled()
+                        && inbound.header.version.isGreaterOrEqualTo(Event.Type.GRACEFUL_DISCONNECT.minimumVersion))
                         supportedOptions.put(StartupMessage.GRACEFUL_DISCONNECT, List.of("true"));
                     SupportedMessage supported = new SupportedMessage(supportedOptions);
                     outbound = supported.encode(inbound.header.version, inbound.header.streamId);

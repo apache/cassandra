@@ -466,5 +466,23 @@ public abstract class Event
         {
             return new GracefulDisconnect();
         }
+
+        @Override
+        public String toString()
+        {
+            return type.toString();
+        }
+
+        @Override
+        public int hashCode()
+        {
+            return type.hashCode();
+        }
+
+        @Override
+        public boolean equals(Object other)
+        {
+            return other instanceof GracefulDisconnect;
+        }
     }
 }

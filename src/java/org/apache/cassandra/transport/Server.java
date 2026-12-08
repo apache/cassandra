@@ -310,7 +310,8 @@ public class Server implements CassandraDaemon.Server
             {
                 if (nanoTime() > deadline)
                 {
-                    logger.warn("Some connections took longer than the native transport timeout to complete");
+                    if (countConnectedClients() > 0)
+                        logger.warn("Some connections took longer than the native transport timeout to complete");
                     break;
                 }
                 LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(100));
