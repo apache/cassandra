@@ -119,31 +119,56 @@ public class CleanupTransientTest extends CassandraTestBase
     @Test
     public void testCleanup() throws Exception
     {
-        doTestCleanup(KEYSPACE1, CF_STANDARD1);
+        doTestCleanup(KEYSPACE1, CF_STANDARD1, false);
     }
 
     @Test
     public void testCleanupMultiDc() throws Exception
     {
-        doTestCleanup(KEYSPACE2, CF_STANDARD2);
+        doTestCleanup(KEYSPACE2, CF_STANDARD2, false);
     }
 
     @Test
     public void testCleanupWithIndex() throws Exception
     {
-        doTestCleanup(KEYSPACE1, CF_INDEXED1);
+        doTestCleanup(KEYSPACE1, CF_INDEXED1, false);
     }
 
     @Test
     public void testCleanupWithIndexMultiDc() throws Exception
     {
-        doTestCleanup(KEYSPACE2, CF_INDEXED2);
+        doTestCleanup(KEYSPACE2, CF_INDEXED2, false);
     }
 
-    private void doTestCleanup(String ks, String cf) throws Exception
+    @Test
+    public void testUserDefinedCleanup() throws Exception
+    {
+        doTestCleanup(KEYSPACE1, CF_STANDARD1, true);
+    }
+
+    @Test
+    public void testUserDefinedCleanupMultiDc() throws Exception
+    {
+        doTestCleanup(KEYSPACE2, CF_STANDARD2, true);
+    }
+
+    @Test
+    public void testUserDefinedCleanupWithIndex() throws Exception
+    {
+        doTestCleanup(KEYSPACE1, CF_INDEXED1, true);
+    }
+
+    @Test
+    public void testUserDefinedCleanupWithIndexMultiDc() throws Exception
+    {
+        doTestCleanup(KEYSPACE2, CF_INDEXED2, true);
+    }
+
+    private void doTestCleanup(String ks, String cf, boolean isUserDefined) throws Exception
     {
         Keyspace keyspace = Keyspace.open(ks);
         ColumnFamilyStore cfs = keyspace.getColumnFamilyStore(cf);
+        cfs.truncateBlocking();
 
         boolean indexed = cfs.indexManager.hasIndexes();
 
@@ -160,7 +185,7 @@ public class CleanupTransientTest extends CassandraTestBase
         assertIndexCount(cfs, indexed, LOOPS);
 
         // with two tokens RF=2/1 and the sstable not repaired this should do nothing
-        CompactionManager.instance.performCleanup(cfs, 2);
+        runCleanup(cfs, isUserDefined);
 
         // ensure max timestamp of the sstables are retained post-cleanup
         assert expectedMaxTimestamps.equals(getMaxTimestampList(cfs));
@@ -188,7 +213,7 @@ public class CleanupTransientTest extends CassandraTestBase
         setRepaired(cfs, 1);
 
         // This should remove approximately 50% of the data, specifically whatever was transiently replicated
-        CompactionManager.instance.performCleanup(cfs, 2);
+        runCleanup(cfs, isUserDefined);
 
         // ensure max timestamp of the sstables are retained post-cleanup
         assert expectedMaxTimestamps.equals(getMaxTimestampList(cfs));
@@ -196,6 +221,19 @@ public class CleanupTransientTest extends CassandraTestBase
         // check less data is there, all transient data should be gone since the table was repaired
         assertEquals(fullCount, Util.getAll(Util.cmd(cfs).build()).size());
         assertIndexCount(cfs, indexed, fullCount);
+    }
+
+    private void runCleanup(ColumnFamilyStore cfs, boolean isUserDefined) throws Exception
+    {
+        if (isUserDefined)
+        {
+            for (SSTableReader sstable : cfs.getLiveSSTables())
+                CompactionManager.instance.forceUserDefinedCleanup(sstable.getFilename());
+        }
+        else
+        {
+            CompactionManager.instance.performCleanup(cfs, 2);
+        }
     }
 
     private void assertIndexCount(ColumnFamilyStore cfs, boolean indexed, int expected)

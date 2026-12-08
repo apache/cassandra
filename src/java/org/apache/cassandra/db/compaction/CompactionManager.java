@@ -48,7 +48,6 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Predicates;
 import com.google.common.collect.ArrayListMultimap;
-import com.google.common.collect.Collections2;
 import com.google.common.collect.ConcurrentHashMultiset;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
@@ -834,8 +833,8 @@ public class CompactionManager implements CompactionManagerMBean, ICompactionMan
             @Override
             public void execute(LifecycleTransaction txn) throws IOException
             {
-                CleanupStrategy cleanupStrategy = CleanupStrategy.get(cfStore, allRanges, transientRanges, txn.onlyOne().isRepaired(), FBUtilities.nowInSeconds());
-                doCleanupOne(cfStore, txn, cleanupStrategy, allRanges, hasIndexes);
+                CleanupStrategy cleanupStrategy = CleanupStrategy.get(cfStore, allRanges, fullRanges, txn.onlyOne().isRepaired(), FBUtilities.nowInSeconds());
+                doCleanupOne(cfStore, txn, cleanupStrategy, hasIndexes);
             }
         }, jobs, OperationType.CLEANUP);
     }
@@ -1391,7 +1390,7 @@ public class CompactionManager implements CompactionManagerMBean, ICompactionMan
             Keyspace keyspace = cfs.keyspace;
             final RangesAtEndpoint replicas = StorageService.instance.getLocalReplicas(keyspace.getName());
             final Set<Range<Token>> allRanges = replicas.ranges();
-            final Set<Range<Token>> transientRanges = replicas.onlyTransient().ranges();
+            final Set<Range<Token>> fullRanges = replicas.onlyFull().ranges();
             boolean hasIndexes = cfs.indexManager.hasIndexes();
             SSTableReader sstable = lookupSSTable(cfs, entry.getValue());
 
@@ -1401,10 +1400,10 @@ public class CompactionManager implements CompactionManagerMBean, ICompactionMan
             }
             else
             {
-                CleanupStrategy cleanupStrategy = CleanupStrategy.get(cfs, allRanges, transientRanges, sstable.isRepaired(), FBUtilities.nowInSeconds());
+                CleanupStrategy cleanupStrategy = CleanupStrategy.get(cfs, allRanges, fullRanges, sstable.isRepaired(), FBUtilities.nowInSeconds());
                 try (LifecycleTransaction txn = cfs.getTracker().tryModify(sstable, OperationType.CLEANUP))
                 {
-                    doCleanupOne(cfs, txn, cleanupStrategy, allRanges, hasIndexes);
+                    doCleanupOne(cfs, txn, cleanupStrategy, hasIndexes);
                 }
                 catch (IOException e)
                 {
@@ -1607,7 +1606,6 @@ public class CompactionManager implements CompactionManagerMBean, ICompactionMan
     private void doCleanupOne(final ColumnFamilyStore cfs,
                               LifecycleTransaction txn,
                               CleanupStrategy cleanupStrategy,
-                              Collection<Range<Token>> allRanges,
                               boolean hasIndexes) throws IOException
     {
         assert !cfs.isIndex();
@@ -1615,11 +1613,11 @@ public class CompactionManager implements CompactionManagerMBean, ICompactionMan
         SSTableReader sstable = txn.onlyOne();
 
         // if ranges is empty and no index, entire sstable is discarded
-        if (!hasIndexes && !sstable.getBounds().intersects(allRanges))
+        if (!hasIndexes && !sstable.getBounds().intersects(cleanupStrategy.rangesToKeep))
         {
             txn.obsoleteOriginals();
             txn.finish();
-            logger.info("SSTable {} ([{}, {}]) does not intersect the owned ranges ({}), dropping it", sstable, sstable.getFirst().getToken(), sstable.getLast().getToken(), allRanges);
+            logger.info("SSTable {} ([{}, {}]) does not intersect the owned ranges ({}), dropping it", sstable, sstable.getFirst().getToken(), sstable.getLast().getToken(), cleanupStrategy.rangesToKeep);
             return;
         }
 
@@ -1711,20 +1709,24 @@ public class CompactionManager implements CompactionManagerMBean, ICompactionMan
 
     private static abstract class CleanupStrategy
     {
-        protected final Collection<Range<Token>> ranges;
+        protected final Collection<Range<Token>> rangesToKeep;
         protected final long nowInSec;
 
-        protected CleanupStrategy(Collection<Range<Token>> ranges, long nowInSec)
+        protected CleanupStrategy(Collection<Range<Token>> rangesToKeep, long nowInSec)
         {
-            this.ranges = ranges;
+            this.rangesToKeep = rangesToKeep;
             this.nowInSec = nowInSec;
         }
 
-        public static CleanupStrategy get(ColumnFamilyStore cfs, Collection<Range<Token>> ranges, Collection<Range<Token>> transientRanges, boolean isRepaired, long nowInSec)
+        public static CleanupStrategy get(ColumnFamilyStore cfs, Collection<Range<Token>> ranges, Collection<Range<Token>> fullRanges, boolean isRepaired, long nowInSec)
         {
+            // If transient replication is enabled and there are transient ranges, cleanup should remove any
+            // partitions that are repaired and in a transient range as they should already be synchronized
+            // at other full replicas, keeping only the full ranges.
+            Collection<Range<Token>> rangesToKeep = isRepaired ? fullRanges : ranges;
             if (cfs.indexManager.hasIndexes())
-                return new Full(cfs, ranges, transientRanges, isRepaired, nowInSec);
-            return new Bounded(cfs, ranges, transientRanges, isRepaired, nowInSec);
+                return new Full(cfs, rangesToKeep, nowInSec);
+            return new Bounded(cfs, rangesToKeep, nowInSec);
         }
 
         public abstract ISSTableScanner getScanner(SSTableReader sstable);
@@ -1732,12 +1734,9 @@ public class CompactionManager implements CompactionManagerMBean, ICompactionMan
 
         private static final class Bounded extends CleanupStrategy
         {
-            private final Collection<Range<Token>> transientRanges;
-            private final boolean isRepaired;
-
-            public Bounded(final ColumnFamilyStore cfs, Collection<Range<Token>> ranges, Collection<Range<Token>> transientRanges, boolean isRepaired, long nowInSec)
+            public Bounded(final ColumnFamilyStore cfs, Collection<Range<Token>> rangesToKeep, long nowInSec)
             {
-                super(ranges, nowInSec);
+                super(rangesToKeep, nowInSec);
                 instance.cacheCleanupExecutor.submit(new Runnable()
                 {
                     @Override
@@ -1746,23 +1745,12 @@ public class CompactionManager implements CompactionManagerMBean, ICompactionMan
                         cfs.cleanupCache();
                     }
                 });
-                this.transientRanges = transientRanges;
-                this.isRepaired = isRepaired;
             }
 
             @Override
             public ISSTableScanner getScanner(SSTableReader sstable)
             {
-                //If transient replication is enabled and there are transient ranges
-                //then cleanup should remove any partitions that are repaired and in the transient range
-                //as they should already be synchronized at other full replicas.
-                //So just don't scan the portion of the table containing the repaired transient ranges
-                Collection<Range<Token>> rangesToScan = ranges;
-                if (isRepaired)
-                {
-                    rangesToScan = Collections2.filter(ranges, range -> !transientRanges.contains(range));
-                }
-                return sstable.getScanner(rangesToScan, DatabaseDescriptor.getCompactionReadDiskAccessMode());
+                return sstable.getScanner(rangesToKeep, DatabaseDescriptor.getCompactionReadDiskAccessMode());
             }
 
             @Override
@@ -1775,13 +1763,11 @@ public class CompactionManager implements CompactionManagerMBean, ICompactionMan
         private static final class Full extends CleanupStrategy
         {
             private final ColumnFamilyStore cfs;
-            private final Collection<Range<Token>> rangesToKeep;
 
-            public Full(ColumnFamilyStore cfs, Collection<Range<Token>> ranges, Collection<Range<Token>> transientRanges, boolean isRepaired, long nowInSec)
+            public Full(ColumnFamilyStore cfs, Collection<Range<Token>> rangesToKeep, long nowInSec)
             {
-                super(ranges, nowInSec);
+                super(rangesToKeep, nowInSec);
                 this.cfs = cfs;
-                this.rangesToKeep = calculateRangesToKeep(isRepaired, ranges, transientRanges);
             }
 
             @Override
@@ -1800,20 +1786,6 @@ public class CompactionManager implements CompactionManagerMBean, ICompactionMan
 
                 cfs.indexManager.deletePartition(partition, nowInSec);
                 return null;
-            }
-
-            private static Collection<Range<Token>> calculateRangesToKeep(boolean isRepaired, Collection<Range<Token>> ranges, Collection<Range<Token>> transientRanges)
-            {
-                if (!isRepaired || transientRanges.isEmpty())
-                    return ranges;
-
-                List<Range<Token>> rangesToKeep = new ArrayList<>();
-                for (Range<Token> range : ranges)
-                {
-                    if (!transientRanges.contains(range))
-                        rangesToKeep.add(range);
-                }
-                return rangesToKeep;
             }
         }
     }
