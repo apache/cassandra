@@ -30,6 +30,7 @@ import java.util.function.Predicate;
 
 import com.codahale.metrics.Timer;
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 
@@ -84,16 +85,18 @@ import static org.apache.cassandra.service.TimeoutStrategy.LatencySourceFactory.
 public class ProgressBarrier
 {
     private static final Logger logger = LoggerFactory.getLogger(ProgressBarrier.class);
-    private static final ConsistencyLevel MIN_CL = getProgressBarrierMinConsistencyLevel();
-    private static final ConsistencyLevel DEFAULT_CL = getProgressBarrierDefaultConsistencyLevel();
-    private static final long TIMEOUT_MILLIS = getProgressBarrierTimeout(TimeUnit.MILLISECONDS);
-    private static final long BACKOFF_MILLIS = getProgressBarrierBackoff(TimeUnit.MILLISECONDS);
-    private static final WaitStrategy WAIT_STRATEGY;
-    static
-    {
-        WAIT_STRATEGY = RetryStrategy.parse(BACKOFF_MILLIS + "ms" + "*attempts <=" + TIMEOUT_MILLIS + "ms,retries="
-                                            + getCmsDefaultRetryMaxTries(), none());
-    }
+
+    /**
+     * The order in which {@link #relaxConsistency(ConsistencyLevel)} weakens the consistency level, strongest first.
+     * Used to compare levels, so that progress_barrier_min_consistency_level acts as a floor even when it is never
+     * visited while relaxing from progress_barrier_default_consistency_level.
+     */
+    private static final List<ConsistencyLevel> RELAXATION_ORDER = ImmutableList.of(ConsistencyLevel.ALL,
+                                                                                     ConsistencyLevel.EACH_QUORUM,
+                                                                                     ConsistencyLevel.QUORUM,
+                                                                                     ConsistencyLevel.LOCAL_QUORUM,
+                                                                                     ConsistencyLevel.ONE,
+                                                                                     ConsistencyLevel.NODE_LOCAL);
 
     public final Epoch waitFor;
     // Location of the affected node; used for LOCAL_QUORUM
@@ -139,18 +142,71 @@ public class ProgressBarrier
             if (waitFor.is(Epoch.EMPTY))
                 return true;
 
-            ConsistencyLevel currentCL = DEFAULT_CL;
-            while (!await(currentCL, ClusterMetadata.current()))
-            {
-                if (currentCL == MIN_CL)
-                    return false;
-
-                ConsistencyLevel prev = currentCL;
-                currentCL = relaxConsistency(prev);
-                logger.info(String.format("Could not collect epoch acknowledgements within %dms for %s. Falling back to %s.", TIMEOUT_MILLIS, prev, currentCL));
-            }
-            return true;
+            // Read on every call rather than once at class load, so that changes made at runtime take effect
+            return awaitWithRelaxation(getProgressBarrierDefaultConsistencyLevel(),
+                                       getProgressBarrierMinConsistencyLevel(),
+                                       cl -> await(cl, ClusterMetadata.current()));
         }
+    }
+
+    /**
+     * Attempts the barrier starting from {@code defaultCL} and relaxing one level at a time on failure, but never
+     * attempts a level weaker than {@code minCL}. If {@code defaultCL} is weaker than {@code minCL}, it starts from
+     * {@code minCL} instead.
+     *
+     * @return true if an attempt succeeded, false if the attempt at {@code minCL} failed
+     */
+    @VisibleForTesting
+    static boolean awaitWithRelaxation(ConsistencyLevel defaultCL, ConsistencyLevel minCL, Predicate<ConsistencyLevel> attempt)
+    {
+        ConsistencyLevel currentCL = initialConsistencyLevel(defaultCL, minCL);
+        while (!attempt.test(currentCL))
+        {
+            if (!isStrongerThan(currentCL, minCL))
+                return false;
+
+            ConsistencyLevel prev = currentCL;
+            currentCL = relaxConsistency(prev);
+            logger.info(String.format("Could not collect epoch acknowledgements within %dms for %s. Falling back to %s.",
+                                      getProgressBarrierTimeout(TimeUnit.MILLISECONDS), prev, currentCL));
+        }
+        return true;
+    }
+
+    @VisibleForTesting
+    static ConsistencyLevel initialConsistencyLevel(ConsistencyLevel defaultCL, ConsistencyLevel minCL)
+    {
+        if (isStrongerThan(minCL, defaultCL))
+        {
+            logger.warn("progress_barrier_default_consistency_level {} is weaker than progress_barrier_min_consistency_level {}; " +
+                        "starting the progress barrier at {}", defaultCL, minCL, minCL);
+            return minCL;
+        }
+        return defaultCL;
+    }
+
+    /**
+     * @return true if {@code a} requires strictly more acknowledgements than {@code b} in the relaxation order
+     */
+    @VisibleForTesting
+    static boolean isStrongerThan(ConsistencyLevel a, ConsistencyLevel b)
+    {
+        return relaxationIndex(a) < relaxationIndex(b);
+    }
+
+    private static int relaxationIndex(ConsistencyLevel cl)
+    {
+        int index = RELAXATION_ORDER.indexOf(cl);
+        if (index < 0)
+            throw new IllegalArgumentException("Progress barrier only supports " + RELAXATION_ORDER + ", but not " + cl);
+        return index;
+    }
+
+    private static WaitStrategy waitStrategy(long timeoutMillis)
+    {
+        long backoffMillis = getProgressBarrierBackoff(TimeUnit.MILLISECONDS);
+        return RetryStrategy.parse(backoffMillis + "ms" + "*attempts <=" + timeoutMillis + "ms,retries="
+                                   + getCmsDefaultRetryMaxTries(), none());
     }
 
     @VisibleForTesting
@@ -219,7 +275,8 @@ public class ProgressBarrier
             requests.add(new WatermarkRequest(peer, messagingService, waitFor));
 
         long start = Clock.Global.nanoTime();
-        Retry deadline = Retry.untilElapsed(TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MILLIS), TCMMetrics.instance.progressBarrierRetries, WAIT_STRATEGY);
+        long timeoutMillis = getProgressBarrierTimeout(TimeUnit.MILLISECONDS);
+        Retry deadline = Retry.untilElapsed(TimeUnit.MILLISECONDS.toNanos(timeoutMillis), TCMMetrics.instance.progressBarrierRetries, waitStrategy(timeoutMillis));
         while (!deadline.hasExpired())
         {
             for (WatermarkRequest request : requests)
