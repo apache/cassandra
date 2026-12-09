@@ -424,6 +424,46 @@ public final class SSLFactory
     }
 
     /**
+     * Validates options used through a JSSE {@link SSLContext} rather than Netty, e.g. JMX. Unlike
+     * {@link #validateSslContext} this never uses OpenSSL and rejects unsupported protocols and cipher suites,
+     * as the JSSE sockets built from the options would.
+     */
+    public static void validateJsseSslContext(String contextDescription, EncryptionOptions options, boolean logProtocolAndCiphers) throws IOException
+    {
+        if (options == null || options.tlsEncryptionPolicy() == EncryptionOptions.TlsEncryptionPolicy.UNENCRYPTED)
+            return;
+
+        try
+        {
+            SSLContext sslContext = createSSLContext(options, options.getClientAuth());
+            SSLEngine engine = sslContext.createSSLEngine();
+            engine.setUseClientMode(false);
+            String[] protocols = options.acceptedProtocolsArray();
+            if (protocols != null)
+                engine.setEnabledProtocols(protocols);
+            String[] cipherSuites = options.cipherSuitesArray();
+            if (cipherSuites != null)
+                engine.setEnabledCipherSuites(cipherSuites);
+            List<String> namedGroups = options.getNamedGroups();
+            TlsNamedGroups.validateForJdk(namedGroups);
+            TlsNamedGroups.apply(engine, namedGroups);
+
+            if (logProtocolAndCiphers)
+            {
+                logger.info("{} enabled TLS protocols: {}", contextDescription,
+                            Arrays.stream(engine.getEnabledProtocols()).filter(SSLFactory::filterOutSSLv2Hello).collect(Collectors.joining(", ")));
+                logger.info("{} enabled cipher suites: {}", contextDescription, String.join(", ", engine.getEnabledCipherSuites()));
+                logger.info("{} named groups: {}", contextDescription,
+                            namedGroups == null || namedGroups.isEmpty() ? "provider default" : String.join(", ", namedGroups));
+            }
+        }
+        catch (Exception e)
+        {
+            throw new IOException("Failed to create SSL context using " + contextDescription, e);
+        }
+    }
+
+    /**
      * Sanity checks all certificates to ensure we can actually load them
      */
     public static void validateSslCerts(EncryptionOptions.ServerEncryptionOptions serverOpts, EncryptionOptions clientOpts) throws IOException

@@ -1624,8 +1624,10 @@ public class DatabaseDescriptor
         {
             SSLFactory.validateSslContext("Internode messaging", conf.server_encryption_options, REQUIRED, true);
             SSLFactory.validateSslContext("Native transport", conf.client_encryption_options, conf.client_encryption_options.getClientAuth(), true);
-            // For JMX SSL the validation is pretty much the same as the Native transport
-            SSLFactory.validateSslContext("JMX transport", conf.jmx_server_options.jmx_encryption_options, conf.jmx_server_options.jmx_encryption_options.getClientAuth(), true);
+            // JMX uses JSSE sockets, never Netty or OpenSSL, so validate it the same way. Like the JMX server,
+            // only validate explicitly enabled options: JMX has no optional TLS mode.
+            if (conf.jmx_server_options.jmx_encryption_options.getEnabled())
+                SSLFactory.validateJsseSslContext("JMX transport", conf.jmx_server_options.jmx_encryption_options, true);
             SSLFactory.initHotReloading(conf.server_encryption_options, conf.client_encryption_options, false);
             /*
             For JMX SSL, the hot reloading of the SSLContext is out of scope for CASSANDRA-18508.

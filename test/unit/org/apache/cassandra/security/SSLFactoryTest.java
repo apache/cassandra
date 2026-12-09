@@ -30,6 +30,7 @@ import java.security.NoSuchAlgorithmException;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import javax.net.ssl.X509KeyManager;
@@ -461,5 +462,46 @@ public class SSLFactoryTest
         {
             throw new RuntimeException(tr);
         }
+    }
+
+    private static EncryptionOptions.ClientEncryptionOptions.Builder jmxOptions()
+    {
+        return (EncryptionOptions.ClientEncryptionOptions.Builder) new EncryptionOptions.ClientEncryptionOptions.Builder()
+                                                                   .withEnabled(true)
+                                                                   .withKeyStore(TlsTestUtils.SERVER_KEYSTORE_PATH)
+                                                                   .withKeyStorePassword(TlsTestUtils.SERVER_KEYSTORE_PASSWORD)
+                                                                   .withTrustStore(TlsTestUtils.SERVER_TRUSTSTORE_PATH)
+                                                                   .withTrustStorePassword(TlsTestUtils.SERVER_TRUSTSTORE_PASSWORD)
+                                                                   .withRequireClientAuth(REQUIRED);
+    }
+
+    @Test
+    public void validateJsseSslContext_HappyPath() throws IOException
+    {
+        SSLFactory.validateJsseSslContext("jmx", jmxOptions().withAcceptedProtocols(List.of("TLSv1.3")).build(), true);
+    }
+
+    @Test(expected = IOException.class)
+    public void validateJsseSslContext_UnsupportedProtocol() throws IOException
+    {
+        SSLFactory.validateJsseSslContext("jmx", jmxOptions().withAcceptedProtocols(List.of("TLSv9")).build(), false);
+    }
+
+    @Test(expected = IOException.class)
+    public void validateJsseSslContext_UnsupportedCipherSuite() throws IOException
+    {
+        SSLFactory.validateJsseSslContext("jmx", jmxOptions().withCipherSuites("TLS_NOT_A_REAL_CIPHER").build(), false);
+    }
+
+    @Test(expected = IOException.class)
+    public void validateJsseSslContext_BadKeystorePassword() throws IOException
+    {
+        SSLFactory.validateJsseSslContext("jmx", jmxOptions().withKeyStorePassword("bad").build(), false);
+    }
+
+    @Test
+    public void validateJsseSslContext_SkipsDisabledOptions() throws IOException
+    {
+        SSLFactory.validateJsseSslContext("jmx", jmxOptions().withEnabled(false).withOptional(false).withKeyStorePassword("bad").build(), false);
     }
 }
