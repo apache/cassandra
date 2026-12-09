@@ -34,6 +34,7 @@ import java.util.stream.Collectors;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 
@@ -53,6 +54,7 @@ import io.netty.handler.ssl.SslContext;
 import io.netty.util.ReferenceCountUtil;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.DISABLE_TCACTIVE_OPENSSL;
+import static org.apache.cassandra.config.CassandraRelevantProperties.TLS_HANDSHAKE_CHECK_ENFORCED;
 import static org.apache.cassandra.config.EncryptionOptions.ClientEncryptionOptions.ClientAuth.REQUIRED;
 import static org.apache.cassandra.utils.LocalizeString.toLowerCaseLocalized;
 
@@ -286,7 +288,9 @@ public final class SSLFactory
         {
             try
             {
-                current = createSSLContext(options, options.getClientAuth());
+                SSLContext reloaded = createSSLContext(options, options.getClientAuth());
+                checkHandshake(contextDescription, options, true, false);
+                current = reloaded;
                 logger.info("SSL certificates have been updated for {}. Using them for new connections.", contextDescription);
             }
             catch (Throwable tr)
@@ -488,6 +492,8 @@ public final class SSLFactory
                 // Make sure it is possible to build the client context too
                 SslContext clientSslContext = createNettySslContext(options, clientAuth, SocketType.CLIENT);
                 ReferenceCountUtil.release(clientSslContext);
+
+                checkHandshake(contextDescription, options, false, options instanceof EncryptionOptions.ServerEncryptionOptions);
             }
             catch (Exception e)
             {
@@ -520,6 +526,7 @@ public final class SSLFactory
             List<String> namedGroups = options.getNamedGroups();
             TlsNamedGroups.validateForJdk(namedGroups);
             TlsNamedGroups.apply(engine, namedGroups);
+            checkHandshake(contextDescription, options, true, false);
 
             if (logProtocolAndCiphers)
             {
@@ -533,6 +540,25 @@ public final class SSLFactory
         catch (Exception e)
         {
             throw new IOException("Failed to create SSL context using " + contextDescription, e);
+        }
+    }
+
+    /**
+     * Runs the factory's TLS handshake check. A failure is only logged, unless enforced with
+     * {@code cassandra.tls.handshake_check_enforced} or required by the factory, which throws it instead.
+     */
+    private static void checkHandshake(String contextDescription, EncryptionOptions options, boolean jsse, boolean outbound) throws SSLException
+    {
+        try
+        {
+            options.sslContextFactoryInstance.checkHandshake(jsse, outbound);
+        }
+        catch (SSLException | RuntimeException e)
+        {
+            if (TLS_HANDSHAKE_CHECK_ENFORCED.getBoolean() || options.sslContextFactoryInstance.handshakeCheckRequired())
+                throw e;
+            logger.error("TLS handshake check failed for {}. Connections using this configuration may fail. " +
+                         "Set -D{}=true to fail instead.", contextDescription, TLS_HANDSHAKE_CHECK_ENFORCED.getKey(), e);
         }
     }
 

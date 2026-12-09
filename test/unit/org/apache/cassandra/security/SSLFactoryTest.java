@@ -35,6 +35,7 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.X509KeyManager;
 
 import org.apache.commons.io.FileUtils;
@@ -47,19 +48,25 @@ import org.apache.cassandra.config.EncryptionOptions;
 import org.apache.cassandra.config.EncryptionOptions.ServerEncryptionOptions;
 import org.apache.cassandra.config.EncryptionOptions.ServerEncryptionOptions.Builder;
 import org.apache.cassandra.config.ParameterizedClass;
+import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.transport.TlsTestUtils;
 
+import io.netty.handler.ssl.CipherSuiteFilter;
+import io.netty.handler.ssl.OpenSsl;
 import io.netty.handler.ssl.OpenSslClientContext;
 import io.netty.handler.ssl.OpenSslServerContext;
 import io.netty.handler.ssl.OpenSslSessionContext;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.util.SelfSignedCertificate;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.TLS_HANDSHAKE_CHECK_ENFORCED;
 import static org.apache.cassandra.config.EncryptionOptions.ClientEncryptionOptions.ClientAuth.NOT_REQUIRED;
 import static org.apache.cassandra.config.EncryptionOptions.ClientEncryptionOptions.ClientAuth.REQUIRED;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assume.assumeTrue;
 
 public class SSLFactoryTest
 {
@@ -561,6 +568,100 @@ public class SSLFactoryTest
             SSLFactory.clearHotReloadableJsseSslContexts();
             keystoreCopy.tryDelete();
             DatabaseDescriptor.loadConfig();
+        }
+    }
+
+    @Test
+    public void handshakeCheckRejectsKeyUnusableWithCipherSuitesWhenEnforced()
+    {
+        // The test keystores hold RSA keys, which no ECDSA cipher suite can use
+        ServerEncryptionOptions options = addKeystoreOptions(encryptionOptions)
+                                          .withInternodeEncryption(ServerEncryptionOptions.InternodeEncryption.all)
+                                          .withAcceptedProtocols(List.of("TLSv1.2"))
+                                          .withCipherSuites("TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256")
+                                          .build();
+        EncryptionOptions.ClientEncryptionOptions jmx = jmxOptions().withAcceptedProtocols(List.of("TLSv1.2"))
+                                                                    .withCipherSuites("TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256")
+                                                                    .build();
+        try (WithProperties ignored = new WithProperties().set(TLS_HANDSHAKE_CHECK_ENFORCED, true))
+        {
+            assertThatThrownBy(() -> SSLFactory.validateSslContext("test", options, REQUIRED, false))
+            .isInstanceOf(IOException.class)
+            .hasStackTraceContaining("TLS handshake check of the server key material failed");
+
+            assertThatThrownBy(() -> SSLFactory.validateJsseSslContext("jmx", jmx, false))
+            .isInstanceOf(IOException.class)
+            .hasStackTraceContaining("TLS handshake check of the server key material failed");
+        }
+    }
+
+    @Test
+    public void handshakeCheckAcceptsUsableKeyMaterial() throws IOException
+    {
+        ServerEncryptionOptions options = addKeystoreOptions(encryptionOptions)
+                                          .withInternodeEncryption(ServerEncryptionOptions.InternodeEncryption.all)
+                                          .withOutboundKeystore(TlsTestUtils.SERVER_OUTBOUND_KEYSTORE_PATH)
+                                          .withOutboundKeystorePassword(TlsTestUtils.SERVER_OUTBOUND_KEYSTORE_PASSWORD)
+                                          .build();
+        options.sslContextFactoryInstance.checkHandshake(false, true);
+        jmxOptions().build().sslContextFactoryInstance.checkHandshake(true, false);
+    }
+
+    @Test
+    public void handshakeCheckFailureOnlyLoggedByDefault() throws IOException
+    {
+        // Existing configurations must keep starting unless the operator opts in to enforcement
+        ServerEncryptionOptions options = addKeystoreOptions(encryptionOptions)
+                                          .withInternodeEncryption(ServerEncryptionOptions.InternodeEncryption.all)
+                                          .withAcceptedProtocols(List.of("TLSv1.2"))
+                                          .withCipherSuites("TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256")
+                                          .build();
+        SSLFactory.validateSslContext("test", options, REQUIRED, false);
+        SSLFactory.validateJsseSslContext("jmx", jmxOptions().withAcceptedProtocols(List.of("TLSv1.2"))
+                                                             .withCipherSuites("TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256")
+                                                             .build(), false);
+    }
+
+    @Test
+    public void handshakeCheckFailureFailsWhenOptionsUseNamedGroups()
+    {
+        // named_groups is new, so no existing configuration needs a failed check to only be logged
+        assumeTrue("needs a TLS provider supporting named_groups", OpenSsl.isAvailable() || TlsNamedGroups.isSupportedByJdk());
+        ServerEncryptionOptions options = addKeystoreOptions(encryptionOptions)
+                                          .withInternodeEncryption(ServerEncryptionOptions.InternodeEncryption.all)
+                                          .withAcceptedProtocols(List.of("TLSv1.2"))
+                                          .withCipherSuites("TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256")
+                                          .withNamedGroups(List.of("x25519"))
+                                          .build();
+        assertThatThrownBy(() -> SSLFactory.validateSslContext("test", options, REQUIRED, false))
+        .isInstanceOf(IOException.class)
+        .hasStackTraceContaining("TLS handshake check of the server key material failed");
+    }
+
+    @Test
+    public void handshakeCheckSkippedForFactoriesBuildingTheirOwnContexts() throws IOException
+    {
+        // Unusable with its own key material, but the factory may build contexts differently
+        Map<String, Object> config = new HashMap<>();
+        config.put("keystore", TlsTestUtils.SERVER_KEYSTORE_PATH);
+        config.put("keystore_password", TlsTestUtils.SERVER_KEYSTORE_PASSWORD);
+        config.put("accepted_protocols", List.of("TLSv1.2"));
+        config.put("cipher_suites", List.of("TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256"));
+        new OwnContextsSslContextFactory(config).checkHandshake(false, true);
+    }
+
+    public static class OwnContextsSslContextFactory extends FileBasedSslContextFactory
+    {
+        public OwnContextsSslContextFactory(Map<String, Object> parameters)
+        {
+            super(parameters);
+        }
+
+        @Override
+        public SslContext createNettySslContext(EncryptionOptions.ClientEncryptionOptions.ClientAuth clientAuth, ISslContextFactory.SocketType socketType,
+                                                CipherSuiteFilter cipherFilter) throws SSLException
+        {
+            return super.createNettySslContext(clientAuth, socketType, cipherFilter);
         }
     }
 }

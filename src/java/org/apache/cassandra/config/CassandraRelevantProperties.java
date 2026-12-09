@@ -737,6 +737,11 @@ public enum CassandraRelevantProperties
     TEST_UTIL_ALLOW_TOOL_REINIT_FOR_TEST("org.apache.cassandra.tools.UtilALLOW_TOOL_REINIT_FOR_TEST"),
     /** Activate write survey mode. The node not becoming an active ring member, and you must use JMX StorageService->joinRing() to finalize the ring joining. */
     TEST_WRITE_SURVEY("cassandra.write_survey"),
+    /**
+     * Whether a failed TLS handshake check of the node's own key material fails startup and certificate reloads.
+     * By default the failure is only logged, so existing configurations keep starting.
+     */
+    TLS_HANDSHAKE_CHECK_ENFORCED("cassandra.tls.handshake_check_enforced", "false"),
     TOLERATE_SSTABLE_SIZE("cassandra.tolerate_sstable_size"),
     TRIGGERS_DIR("cassandra.triggers_dir"),
     TRUNCATE_BALLOT_METADATA("cassandra.truncate_ballot_metadata"),

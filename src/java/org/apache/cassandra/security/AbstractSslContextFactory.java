@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.security;
 
+import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +32,9 @@ import javax.net.ssl.TrustManagerFactory;
 
 import com.google.common.collect.ImmutableList;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import org.apache.cassandra.config.EncryptionOptions;
 
 import io.netty.handler.ssl.CipherSuiteFilter;
@@ -41,6 +45,8 @@ import io.netty.handler.ssl.OpenSslContextOption;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
 import io.netty.handler.ssl.SslProvider;
+import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
+import io.netty.util.ReferenceCountUtil;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.DISABLE_TCACTIVE_OPENSSL;
 import static org.apache.cassandra.config.EncryptionOptions.ClientEncryptionOptions.ClientAuth.NOT_REQUIRED;
@@ -58,6 +64,8 @@ import static org.apache.cassandra.config.EncryptionOptions.ClientEncryptionOpti
  */
 abstract public class AbstractSslContextFactory implements ISslContextFactory
 {
+    private static final Logger logger = LoggerFactory.getLogger(AbstractSslContextFactory.class);
+
     /*
     This list is substituted in configurations that have explicitly specified the original "TLS" default,
     by extracting it from the default "TLS" SSL Context instance
@@ -216,16 +224,23 @@ abstract public class AbstractSslContextFactory implements ISslContextFactory
             builder = SslContextBuilder.forClient().keyManager(kmf);
         }
 
-        SslProvider sslProvider = getSslProvider();
+        if (clientAuth != NOT_REQUIRED)
+            builder.trustManager(buildTrustManagerFactory());
+
+        return build(builder, getSslProvider(), cipherFilter);
+    }
+
+    /**
+     * Applies the provider, protocols, cipher suites and named groups to the builder.
+     */
+    private SslContext build(SslContextBuilder builder, SslProvider sslProvider, CipherSuiteFilter cipherFilter) throws SSLException
+    {
         builder.sslProvider(sslProvider).protocols(getAcceptedProtocols());
 
         // only set the cipher suites if the operator has explicity configured values for it; else, use the default
         // for each ssl implemention (jdk or openssl)
         if (cipher_suites != null && !cipher_suites.isEmpty())
             builder.ciphers(cipher_suites, cipherFilter);
-
-        if (clientAuth != NOT_REQUIRED)
-            builder.trustManager(buildTrustManagerFactory());
 
         List<String> namedGroups = getNamedGroups();
         if (namedGroups == null || namedGroups.isEmpty())
@@ -240,6 +255,75 @@ abstract public class AbstractSslContextFactory implements ISslContextFactory
         // OpenSSL fails to build the context if a group is unsupported
         builder.option(OpenSslContextOption.GROUPS, namedGroups.toArray(new String[0]));
         return builder.build();
+    }
+
+    /**
+     * Runs in-memory handshakes against peers that trust any certificate, to check that the TLS provider can
+     * actually authenticate with this factory's key material, with the configured protocols, cipher suites and
+     * groups. The server key is always checked. With {@code outbound}, the outbound key is also checked as a client
+     * certificate presented to the server key, the only roles each key has.
+     * <p>
+     * Skipped for subclasses that build their own contexts, which this check cannot reproduce.
+     */
+    @Override
+    public void checkHandshake(boolean jsse, boolean outbound) throws SSLException
+    {
+        if (overridesContextCreation())
+        {
+            logger.info("Skipping the TLS handshake check: {} builds its own SSL contexts", getClass().getName());
+            return;
+        }
+
+        SslProvider sslProvider = jsse ? SslProvider.JDK : getSslProvider();
+        KeyManagerFactory inbound = buildKeyManagerFactory();
+        check("server key material", sslProvider,
+              SslContextBuilder.forServer(inbound),
+              SslContextBuilder.forClient().trustManager(InsecureTrustManagerFactory.INSTANCE));
+
+        if (!jsse && outbound && hasOutboundKeystore())
+        {
+            check("outbound key material as a client certificate", sslProvider,
+                  SslContextBuilder.forServer(inbound).clientAuth(ClientAuth.REQUIRE)
+                                   .trustManager(InsecureTrustManagerFactory.INSTANCE),
+                  SslContextBuilder.forClient().keyManager(buildOutboundKeyManagerFactory())
+                                   .trustManager(InsecureTrustManagerFactory.INSTANCE));
+        }
+    }
+
+    private void check(String description, SslProvider sslProvider, SslContextBuilder server, SslContextBuilder client) throws SSLException
+    {
+        CipherSuiteFilter filter = SSLFactory.LoggingCipherSuiteFilter.QUIET_FILTER;
+        SslContext clientContext = build(client, sslProvider, filter);
+        SslContext serverContext;
+        try
+        {
+            serverContext = build(server, sslProvider, filter);
+        }
+        catch (SSLException | RuntimeException e)
+        {
+            ReferenceCountUtil.release(clientContext);
+            throw e;
+        }
+        SslHandshakeCheck.check(description, clientContext, serverContext);
+    }
+
+    @Override
+    public boolean handshakeCheckRequired()
+    {
+        return named_groups != null && !named_groups.isEmpty();
+    }
+
+    private boolean overridesContextCreation()
+    {
+        for (Class<?> c = getClass(); c != AbstractSslContextFactory.class; c = c.getSuperclass())
+        {
+            for (Method method : c.getDeclaredMethods())
+            {
+                if (method.getName().equals("createNettySslContext") || method.getName().equals("createJSSESslContext"))
+                    return true;
+            }
+        }
+        return false;
     }
 
     /**

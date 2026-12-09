@@ -123,6 +123,12 @@ Upgrading
       loopback address, or set 'remote: true' in jmx_server_options.
     - JMX TLS key and trust stores are now hot reloaded. Replacing them in place changes the certificate used by
       new JMX connections within the hot reload period, instead of at the next restart.
+    - At startup and before reloading certificates, Cassandra now checks with an in-memory TLS handshake that its
+      own key material can be used with the configured protocols, cipher suites, groups and TLS provider, and logs
+      an error for a configuration where no connection could succeed, e.g. an RSA key with only ECDSA cipher
+      suites. Set -Dcassandra.tls.handshake_check_enforced=true to fail startup, and keep the current certificates
+      on reload, instead. A failed check always fails when the encryption options use 'named_groups'. The check is
+      skipped for an ssl_context_factory that builds its own SSL contexts.
 
 Deprecation
 -----------

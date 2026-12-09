@@ -190,6 +190,28 @@ public interface ISslContextFactory
     }
 
     /**
+     * Checks with TLS handshakes that the key material can be used by the TLS provider, which loading it does not
+     * prove. Called when validating the configuration and before reloading it.
+     *
+     * @param jsse     {@code true} to check the JSSE path (e.g. JMX) rather than the Netty one
+     * @param outbound {@code true} to also check the outbound key material as a client certificate (internode)
+     * @throws SSLException if a handshake fails
+     */
+    default void checkHandshake(boolean jsse, boolean outbound) throws SSLException
+    {
+    }
+
+    /**
+     * Whether a failed {@link #checkHandshake} must fail even when {@code cassandra.tls.handshake_check_enforced} is
+     * off. Only logging a failure keeps existing configurations starting; configurations using options or key material
+     * that earlier versions did not accept have no such history, so they fail fast.
+     */
+    default boolean handshakeCheckRequired()
+    {
+        return false;
+    }
+
+    /**
      * Indicates if the process holds the inbound/listening (Server) end of the socket or the outbound side (Client).
      */
     enum SocketType
