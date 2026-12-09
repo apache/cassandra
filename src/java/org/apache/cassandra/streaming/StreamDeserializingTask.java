@@ -81,9 +81,10 @@ public class StreamDeserializingTask implements Runnable
         catch (Throwable t)
         {
             JVMStabilityInspector.inspectThrowable(t);
-            // A stream that was read but rejected because its session already failed or was aborted is dropped here,
-            // so abort it and remove what it wrote (CASSANDRA-21923; the 6.0 equivalent is CASSANDRA-20728)
-            if ((session == null || session.isFailedOrAborted()) && message instanceof IncomingStreamMessage)
+            // A stream that was read but that the session did not take is dropped here, so abort it and remove what it
+            // wrote. The session may have already failed or been aborted, or still be running if receiving the stream
+            // failed before it reached the receiver (CASSANDRA-21923; the 6.0 equivalent is CASSANDRA-20728)
+            if (message instanceof IncomingStreamMessage)
                 t = ((IncomingStreamMessage) message).stream.abort(t);
             if (session != null)
             {

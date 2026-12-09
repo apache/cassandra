@@ -188,6 +188,12 @@ public class CassandraStreamReceiver implements StreamReceiver
      * A receive that was still writing when this receiver was aborted can create files after the aborted transaction
      * listed and deleted what existed (CASSANDRA-21923). Delete whatever is left of every sstable that was still being
      * written. Does nothing unless the transaction was aborted, so nothing deleted here can be live.
+     * <p>
+     * This includes the sstables of other streams that are still writing, because a stream whose read failed no longer
+     * knows its own sstable. Those streams can create files again after this runs; they are removed because every
+     * stream of this receiver calls this when it ends without being received: from {@link CassandraIncomingFile#read}
+     * when the read fails, from {@link CassandraIncomingFile#abort} when the session does not take the stream, and from
+     * {@link #discardStream} when the receive task has already finished.
      */
     public synchronized Throwable cleanupAfterAbort(Throwable accumulate)
     {

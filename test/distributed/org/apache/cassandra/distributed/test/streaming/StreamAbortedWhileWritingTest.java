@@ -54,6 +54,7 @@ import org.apache.cassandra.io.sstable.format.bti.BtiTableWriter;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.streaming.IncomingStream;
 import org.apache.cassandra.streaming.StreamSession;
+import org.apache.cassandra.streaming.messages.IncomingStreamMessage;
 import org.apache.cassandra.streaming.messages.StreamMessageHeader;
 import org.apache.cassandra.utils.concurrent.CountDownLatch;
 
@@ -95,14 +96,54 @@ public class StreamAbortedWhileWritingTest extends TestBaseImpl
         abortWhileWriting(false, 2);
     }
 
+    // Two streams still writing to the same receiver when the session aborts: each one's cleanup also deletes the files
+    // of the other, which may be created again until that other stream's own cleanup runs
+    @Test
+    public void entireSSTableConcurrentStreams() throws Exception
+    {
+        runScenario(true, 2, 2, 0, 2, false);
+    }
+
+    @Test
+    public void partialSSTableConcurrentStreams() throws Exception
+    {
+        runScenario(false, 2, 2, 0, 2, false);
+    }
+
+    // Receiving a stream fails before it reaches the receiver while the session is still running, as when sending
+    // ReceivedMessage fails on a closed channel: the stream must still be aborted, not only its files deleted later
+    @Test
+    public void entireSSTableReceiveFails() throws Exception
+    {
+        runScenario(true, 1, 1, 0, 0, true);
+    }
+
+    @Test
+    public void partialSSTableReceiveFails() throws Exception
+    {
+        runScenario(false, 1, 1, 0, 0, true);
+    }
+
     /**
      * @param pausedStream which incoming stream on node2 to pause, 1-based; node1 flushes this many sstables and sends
      *                     them one after another over a single channel
      */
     private void abortWhileWriting(boolean entireSSTable, int pausedStream) throws Exception
     {
-        // one outgoing transfer thread, so every sstable goes over the same file channel
-        try (WithProperties properties = new WithProperties().set(STREAMING_SESSION_PARALLELTRANSFERS, 1);
+        runScenario(entireSSTable, pausedStream, 1, pausedStream, 1, false);
+    }
+
+    /**
+     * @param sstables      how many sstables node1 flushes, and so how many streams node2 receives
+     * @param channels      node1's outgoing transfer threads, each with its own file channel
+     * @param pausedStream  which incoming stream on node2 to pause, 1-based, or 0 for any
+     * @param pauses        how many receives to pause at the same time before node2 aborts its session; 0 for none
+     * @param failReceive   whether node2's session fails to receive the first stream it read, without an abort
+     */
+    private void runScenario(boolean entireSSTable, int sstables, int channels, int pausedStream, int pauses,
+                             boolean failReceive) throws Exception
+    {
+        try (WithProperties properties = new WithProperties().set(STREAMING_SESSION_PARALLELTRANSFERS, channels);
              Cluster cluster = Cluster.build(2)
                                       .withInstanceInitializer(BBHelper::install)
                                       .withConfig(c -> c.with(Feature.values())
@@ -116,24 +157,26 @@ public class StreamAbortedWhileWritingTest extends TestBaseImpl
             cluster.forEach(i -> i.nodetoolResult("disableautocompaction").asserts().success());
             IInvokableInstance node1 = cluster.get(1);
             IInvokableInstance node2 = cluster.get(2);
-            int rowsPerSSTable = 1000 / pausedStream;
-            for (int i = 0; i < pausedStream * rowsPerSSTable; i++)
+            int rowsPerSSTable = 1000 / sstables;
+            for (int i = 0; i < sstables * rowsPerSSTable; i++)
             {
                 node1.executeInternal(withKeyspace("INSERT INTO %s.tbl (pk, x) VALUES (?, ?)"), i, i);
                 if ((i + 1) % rowsPerSSTable == 0)
                     node1.flush(KEYSPACE);
             }
-            node2.runOnInstance(() -> BBHelper.pausedStream = pausedStream);
+            int endedStreams = failReceive ? 1 : pauses;
+            node2.runOnInstance(() -> BBHelper.configure(pausedStream, pauses, failReceive, endedStreams));
 
-            // node2 aborts its own session part way through a receive, so stream errors are expected
+            // node2 aborts or fails its own session part way through a receive, so stream errors are expected
             cluster.setUncaughtExceptionsFilter(StreamAbortedWhileWritingTest::isExpectedStreamError);
             node2.nodetoolResult("repair", "-full", KEYSPACE, "tbl"); // fails by design; not asserted
-            Assert.assertTrue("the receive was never paused, so the race was not exercised",
-                              node2.callOnInstance(() -> BBHelper.paused.get()));
+            int paused = node2.callOnInstance(() -> Math.min(BBHelper.paused.get(), BBHelper.pauses));
+            Assert.assertEquals("receives paused before the abort; fewer means the race was not exercised",
+                                pauses, paused);
 
-            // wait until the late stream has ended, however it ended; without the fix there is no cleanup to wait for,
-            // and the assertion below reports what was left behind
-            node2.runOnInstance(() -> BBHelper.lateStreamCleanedUp.awaitUninterruptibly(1, TimeUnit.MINUTES));
+            // wait until every late or failed stream has ended, however it ended: each one ends in cleanupAfterAbort
+            boolean ended = node2.callOnInstance(() -> BBHelper.streamsEnded.awaitUninterruptibly(1, TimeUnit.MINUTES));
+            Assert.assertTrue("a stream that the session did not take was never aborted", ended);
 
             assertNoLeftoverGenerations(node2);
 
@@ -146,6 +189,11 @@ public class StreamAbortedWhileWritingTest extends TestBaseImpl
     // matched by name: the throwable comes from the instance class loader, so instanceof would not match
     private static boolean isExpectedStreamError(Throwable t)
     {
+        for (Throwable cause = t; cause != null; cause = cause.getCause())
+        {
+            if (String.valueOf(cause.getMessage()).contains(BBHelper.RECEIVE_FAILURE))
+                return true;
+        }
         return String.valueOf(t.getMessage()).contains("is finished with state")
                || t.getClass().getSimpleName().equals("TransactionAlreadyCompletedException");
     }
@@ -172,12 +220,25 @@ public class StreamAbortedWhileWritingTest extends TestBaseImpl
 
     public static class BBHelper
     {
+        static final String RECEIVE_FAILURE = "Injected failure to receive a stream (CASSANDRA-21923)";
+
         static volatile StreamSession firstSession;
-        static volatile int pausedStream = 1;
+        static volatile int pausedStream;
+        static volatile int pauses;
+        static volatile boolean failReceive;
         static final AtomicInteger streams = new AtomicInteger();
-        static final AtomicBoolean paused = new AtomicBoolean();
+        static final AtomicInteger paused = new AtomicInteger();
+        static final AtomicBoolean receiveFailed = new AtomicBoolean();
         static final CountDownLatch receiverAborted = CountDownLatch.newCountDownLatch(1);
-        static final CountDownLatch lateStreamCleanedUp = CountDownLatch.newCountDownLatch(1);
+        static volatile CountDownLatch streamsEnded;
+
+        public static void configure(int pausedStream, int pauses, boolean failReceive, int endedStreams)
+        {
+            BBHelper.pausedStream = pausedStream;
+            BBHelper.pauses = pauses;
+            BBHelper.failReceive = failReceive;
+            streamsEnded = CountDownLatch.newCountDownLatch(endedStreams);
+        }
 
         public static void install(ClassLoader classLoader, Integer num)
         {
@@ -193,6 +254,11 @@ public class StreamAbortedWhileWritingTest extends TestBaseImpl
                            .method(named("abort").and(takesArguments(0)))
                            .intercept(MethodDelegation.to(BBHelper.class))
                            .method(named("cleanupAfterAbort").and(takesArguments(1)))
+                           .intercept(MethodDelegation.to(BBHelper.class))
+                           .make()
+                           .load(classLoader, ClassLoadingStrategy.Default.INJECTION);
+            new ByteBuddy().rebase(StreamSession.class)
+                           .method(named("receive").and(takesArguments(1)))
                            .intercept(MethodDelegation.to(BBHelper.class))
                            .make()
                            .load(classLoader, ClassLoadingStrategy.Default.INJECTION);
@@ -234,15 +300,24 @@ public class StreamAbortedWhileWritingTest extends TestBaseImpl
             receiverAborted.decrement();
         }
 
-        // CassandraStreamReceiver.cleanupAfterAbort: the last step of the late stream, whether it was rejected or its
-        // read failed
+        // CassandraStreamReceiver.cleanupAfterAbort: the last step of a stream the session did not take, whether it was
+        // rejected, failed to be received, or its read failed
         @SuppressWarnings("unused")
         public static Throwable cleanupAfterAbort(Throwable accumulate,
                                                   @SuperCall Callable<Throwable> zuper) throws Exception
         {
             Throwable result = zuper.call();
-            lateStreamCleanedUp.decrement();
+            streamsEnded.decrement();
             return result;
+        }
+
+        // StreamSession.receive: fails before the stream reaches the receiver, as a failed ReceivedMessage send would
+        @SuppressWarnings("unused")
+        public static void receive(IncomingStreamMessage message, @SuperCall Callable<Void> zuper) throws Exception
+        {
+            if (failReceive && receiveFailed.compareAndSet(false, true))
+                throw new RuntimeException(RECEIVE_FAILURE);
+            zuper.call();
         }
 
         // partial path: {Big,Bti}TableWriter.Builder.openDataWriter, after trackNew and before Data.db exists
@@ -266,14 +341,18 @@ public class StreamAbortedWhileWritingTest extends TestBaseImpl
             return zuper.call();
         }
 
-        // pauses the first writer of the chosen incoming stream, once
+        // pauses the writers of the chosen incoming streams until the receiver has been aborted; the last of them to
+        // arrive aborts the session, so all of them continue writing after the abort, at the same time
         private static void pauseReceive()
         {
-            if (streams.get() != pausedStream
-                || !isCaller(CassandraIncomingFile.class.getName(), "read")
-                || !paused.compareAndSet(false, true))
+            if ((pausedStream != 0 && streams.get() != pausedStream)
+                || !isCaller(CassandraIncomingFile.class.getName(), "read"))
                 return;
-            firstSession.abort();
+            int pause = paused.incrementAndGet();
+            if (pause > pauses)
+                return;
+            if (pause == pauses)
+                firstSession.abort();
             receiverAborted.awaitUninterruptibly(1, TimeUnit.MINUTES);
         }
 
