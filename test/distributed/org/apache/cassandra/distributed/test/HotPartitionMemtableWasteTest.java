@@ -87,9 +87,15 @@ public class HotPartitionMemtableWasteTest extends TestBaseImpl
                                                    IntStream.range(0, rowsPerBatch).mapToObj(r -> nextRow.getAndIncrement()).toArray());
             });
             ExecutorService clients = Executors.newFixedThreadPool(concurrentClients);
-            for (Future<Object> f : clients.invokeAll(Collections.nCopies(concurrentClients, client)))
-                f.get();
-            clients.shutdown();
+            try
+            {
+                for (Future<Object> f : clients.invokeAll(Collections.nCopies(concurrentClients, client)))
+                    f.get();
+            }
+            finally
+            {
+                clients.shutdown();
+            }
 
             long writes = concurrentClients * batchesPerClient;
             long merges = cluster.get(1).callOnInstance(() -> CountHotMerges.merges.get());
