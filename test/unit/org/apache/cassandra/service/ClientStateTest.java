@@ -341,6 +341,7 @@ public class ClientStateTest
     public void proxiedStateCopiesConnectionStateAndSwapsUser()
     {
         InetSocketAddress address = new InetSocketAddress("127.0.0.1", 9042);
+        InetSocketAddress clientAddress = new InetSocketAddress("10.0.0.1", 0);
         CountingUser caller = new CountingUser("proxy_svc", false);
         AuthenticatedUser target = new AuthenticatedUser("alice");
 
@@ -349,13 +350,14 @@ public class ClientStateTest
         state.setKeyspace(SchemaConstants.SYSTEM_KEYSPACE_NAME);
         state.setDriverName("test-driver");
 
-        ClientState proxied = state.withProxiedUser(target);
+        ClientState proxied = state.withProxiedUser(target, clientAddress);
 
         assertSame(target, proxied.getUser());
         assertSame(caller, proxied.getProxiedBy());
         assertTrue(proxied.isProxied());
         assertEquals(address, proxied.getRemoteAddress());
-        assertEquals(SchemaConstants.SYSTEM_KEYSPACE_NAME, proxied.getRawKeyspace());
+        assertNull(proxied.getRawKeyspace());
+        assertEquals(SchemaConstants.SYSTEM_KEYSPACE_NAME, state.getRawKeyspace());
         assertEquals("test-driver", proxied.getDriverName().get());
 
         // the connection's own state is untouched
@@ -375,7 +377,7 @@ public class ClientStateTest
             state.login(caller);
             assertTrue(state.isSuper());
 
-            ClientState proxied = state.withProxiedUser(target);
+            ClientState proxied = state.withProxiedUser(target, new InetSocketAddress("10.0.0.1", 0));
 
             assertFalse(proxied.isSuper());
             assertEquals(1, target.superuserChecks);
@@ -390,7 +392,7 @@ public class ClientStateTest
         ClientState state = ClientState.forInternalCalls();
         state.login(caller);
 
-        ClientState proxied = state.withProxiedUser(target);
+        ClientState proxied = state.withProxiedUser(target, new InetSocketAddress("10.0.0.1", 0));
         ClientState cloned = proxied.cloneWithKeyspaceIfSet(SchemaConstants.SYSTEM_KEYSPACE_NAME);
 
         assertNotSame(proxied, cloned);
@@ -403,15 +405,16 @@ public class ClientStateTest
     {
         ClientState state = ClientState.forInternalCalls();
         state.login(new CountingUser("proxy_svc", false));
+        InetSocketAddress clientAddress = new InetSocketAddress("10.0.0.1", 0);
 
-        state.withProxiedUser(new AuthenticatedUser("alice"))
-             .withProxiedUser(new AuthenticatedUser("bob"));
+        state.withProxiedUser(new AuthenticatedUser("alice"), clientAddress)
+             .withProxiedUser(new AuthenticatedUser("bob"), clientAddress);
     }
 
     @Test(expected = IllegalStateException.class)
     public void cannotProxyFromAStateWithNoUser()
     {
-        ClientState.forInternalCalls().withProxiedUser(new AuthenticatedUser("alice"));
+        ClientState.forInternalCalls().withProxiedUser(new AuthenticatedUser("alice"), new InetSocketAddress("10.0.0.1", 0));
     }
 
     private static void withAuthenticationRequired(Runnable test)

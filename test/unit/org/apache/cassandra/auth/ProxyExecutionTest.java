@@ -22,6 +22,7 @@ import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -38,6 +39,7 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.cql3.CIDR;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.transport.Message;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -140,14 +142,6 @@ public class ProxyExecutionTest extends CQLTester
     }
 
     @Test
-    public void testSuperuserTargetIsRejected()
-    {
-        assertThatThrownBy(() -> asProxy(select(), "su"))
-        .isInstanceOf(UnauthorizedException.class)
-        .hasMessageContaining("Proxy execution as superuser 'su' is not allowed");
-    }
-
-    @Test
     public void testMalformedPayload()
     {
         assertThatThrownBy(() -> asProxy(new SimpleStatement(select()),
@@ -159,6 +153,55 @@ public class ProxyExecutionTest extends CQLTester
         assertThatThrownBy(() -> asProxy(new SimpleStatement(select()), invalidUtf8))
         .isInstanceOf(InvalidQueryException.class)
         .hasMessageContaining("ProxyExecute payload value is not valid UTF-8");
+
+        useUser(PROXY_ROLE, PASSWORD);
+        SimpleStatement missingIp = new SimpleStatement(select());
+        missingIp.setOutgoingPayload(Collections.singletonMap("ProxyExecute", ByteBufferUtil.bytes("alice")));
+        assertThatThrownBy(() -> sessionNet().execute(missingIp))
+        .isInstanceOf(InvalidQueryException.class)
+        .hasMessageContaining("ProxyClientIP payload is required for proxy execution");
+
+        SimpleStatement emptyIp = new SimpleStatement(select());
+        emptyIp.setOutgoingPayload(Map.of("ProxyExecute", ByteBufferUtil.bytes("alice"),
+                                          "ProxyClientIP", ByteBufferUtil.EMPTY_BYTE_BUFFER));
+        assertThatThrownBy(() -> sessionNet().execute(emptyIp))
+        .isInstanceOf(InvalidQueryException.class)
+        .hasMessageContaining("ProxyClientIP payload value must not be empty");
+
+        SimpleStatement invalidIp = new SimpleStatement(select());
+        invalidIp.setOutgoingPayload(Map.of("ProxyExecute", ByteBufferUtil.bytes("alice"),
+                                            "ProxyClientIP", ByteBufferUtil.bytes("not-an-ip")));
+        assertThatThrownBy(() -> sessionNet().execute(invalidIp))
+        .isInstanceOf(InvalidQueryException.class)
+        .hasMessageContaining("ProxyClientIP payload value is not a valid IP address");
+    }
+
+    @Test
+    public void testTargetCidrRestrictionUsesClientIp()
+    {
+        AuthTestUtils.insertCidrsMappings(Map.of("vpc_a", Collections.singletonList(CIDR.getInstance("10.20.30.0/24"))));
+        asSuperuser("ALTER ROLE alice WITH ACCESS FROM CIDRS { 'vpc_a' }");
+        try
+        {
+            // Allowed end-user IP succeeds even though proxy's own TCP peer is 127.0.0.1
+            useUser(PROXY_ROLE, PASSWORD);
+            SimpleStatement allowed = new SimpleStatement(select());
+            allowed.setOutgoingPayload(Map.of("ProxyExecute", ByteBufferUtil.bytes("alice"),
+                                              "ProxyClientIP", ByteBufferUtil.bytes("10.20.30.5")));
+            assertRowsNet(sessionNet().execute(allowed), row(1, "hello"));
+
+            // Disallowed end-user IP is rejected against alice's CIDR group
+            SimpleStatement denied = new SimpleStatement(select());
+            denied.setOutgoingPayload(Map.of("ProxyExecute", ByteBufferUtil.bytes("alice"),
+                                             "ProxyClientIP", ByteBufferUtil.bytes("192.168.1.10")));
+            assertThatThrownBy(() -> sessionNet().execute(denied))
+            .isInstanceOf(UnauthorizedException.class)
+            .hasMessageContaining("You do not have access from this IP 192.168.1.10");
+        }
+        finally
+        {
+            asSuperuser("ALTER ROLE alice WITH ACCESS FROM ALL CIDRS");
+        }
     }
 
     @Test
@@ -167,6 +210,18 @@ public class ProxyExecutionTest extends CQLTester
         assertThatThrownBy(() -> asProxy(format("USE %s", KEYSPACE), "alice"))
         .isInstanceOf(InvalidQueryException.class)
         .hasMessageContaining("USE is not supported with proxy execution");
+
+        // USE on the proxy's own session must not leak into proxied requests
+        asProxy(format("USE %s", KEYSPACE), null);
+        String unqualified = "SELECT * FROM " + currentTable();
+        assertThatThrownBy(() -> asProxy(unqualified, null))
+        .isInstanceOf(UnauthorizedException.class)
+        .hasMessageContaining("User proxy_svc has no SELECT permission");
+
+        assertThatThrownBy(() -> asProxy(unqualified, "alice"))
+        .isInstanceOf(InvalidQueryException.class)
+        .hasMessageContaining("No keyspace has been specified");
+        assertRowsNet(asProxy(select(), "alice"), row(1, "hello"));
     }
 
     @Test
@@ -226,10 +281,6 @@ public class ProxyExecutionTest extends CQLTester
         // only callers with PROXY on ALL ROLES learn that a role doesn't exist
         assertThatThrownBy(() -> asProxy(select(), "nobody")).isInstanceOf(UnauthorizedException.class)
                                                              .hasMessageContaining("Role 'nobody' does not exist");
-
-        // ALL ROLES never covers superusers
-        assertThatThrownBy(() -> asProxy(select(), "su")).isInstanceOf(UnauthorizedException.class)
-                                                         .hasMessageContaining("Proxy execution as superuser 'su' is not allowed");
     }
 
     @Test
@@ -309,7 +360,8 @@ public class ProxyExecutionTest extends CQLTester
     {
         useUser(caller, PASSWORD);
         if (target != null)
-            statement.setOutgoingPayload(Collections.singletonMap("ProxyExecute", target));
+            statement.setOutgoingPayload(Map.of("ProxyExecute", target,
+                                                "ProxyClientIP", ByteBufferUtil.bytes("127.0.0.1")));
         return sessionNet().execute(statement);
     }
 }

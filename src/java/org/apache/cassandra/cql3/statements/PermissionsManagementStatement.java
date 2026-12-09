@@ -39,11 +39,6 @@ public abstract class PermissionsManagementStatement extends AuthorizationStatem
     protected final RoleResource grantee;
     protected final boolean isAll;
 
-    protected PermissionsManagementStatement(Set<Permission> permissions, IResource resource, RoleName grantee)
-    {
-        this(permissions, resource, grantee, false);
-    }
-
     protected PermissionsManagementStatement(Set<Permission> permissions, IResource resource, RoleName grantee, boolean isAll)
     {
         this.permissions = permissions;

@@ -20,8 +20,8 @@ package org.apache.cassandra.audit;
 
 import java.io.IOException;
 import java.nio.file.Files;
-import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Queue;
 import java.util.stream.Collectors;
 
@@ -195,7 +195,8 @@ public class ProxyAuditLogTest extends CQLTester
     {
         useUser(PROXY_ROLE, PASSWORD);
         if (target != null)
-            statement.setOutgoingPayload(Collections.singletonMap("ProxyExecute", ByteBufferUtil.bytes(target)));
+            statement.setOutgoingPayload(Map.of("ProxyExecute", ByteBufferUtil.bytes(target),
+                                                "ProxyClientIP", ByteBufferUtil.bytes("127.0.0.1")));
         sessionNet().execute(statement);
     }
 

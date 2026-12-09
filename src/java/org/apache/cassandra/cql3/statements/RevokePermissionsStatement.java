@@ -39,11 +39,6 @@ import org.apache.cassandra.transport.messages.ResultMessage;
 
 public class RevokePermissionsStatement extends PermissionsManagementStatement
 {
-    public RevokePermissionsStatement(Set<Permission> permissions, IResource resource, RoleName grantee)
-    {
-        this(permissions, resource, grantee, false);
-    }
-
     public RevokePermissionsStatement(Set<Permission> permissions, IResource resource, RoleName grantee, boolean isAll)
     {
         super(permissions, resource, grantee, isAll);

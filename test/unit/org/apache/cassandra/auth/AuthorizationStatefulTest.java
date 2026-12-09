@@ -29,7 +29,10 @@ import java.util.Queue;
 import java.util.Set;
 import java.util.function.Function;
 
+import javax.annotation.Nullable;
+
 import com.datastax.driver.core.ResultSet;
+import com.datastax.driver.core.SimpleStatement;
 import com.datastax.driver.core.exceptions.InvalidQueryException;
 import com.datastax.driver.core.exceptions.UnauthorizedException;
 import com.google.common.collect.Sets;
@@ -50,6 +53,7 @@ import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.distributed.test.log.ClusterMetadataTestHelper;
 import org.apache.cassandra.schema.ReplicationParams;
 import org.apache.cassandra.service.CassandraDaemon;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.LoggingCommand;
 
 import static accord.utils.Property.commands;
@@ -71,9 +75,11 @@ public class AuthorizationStatefulTest extends CQLTester
     private static final String PASSWORD = "alice_password";
     private static final String CLEAR_VAL = "sensitive";
     private static final String MASKED_VAL = "redacted";
+    private static final String WRITTEN_VAL = "written";
     private static final String ROLE_A = "role_a";
     private static final String ROLE_B = "role_b";
     private static final List<String> ALL_ROLES = List.of(USER, ROLE_A, ROLE_B);
+    private static final List<String> LOGIN_ROLES = List.of(USER, ROLE_A);
     private static final List<IResource> ALL_RESOURCES = List.of(
         DataResource.root(), DataResource.keyspace(KS), DataResource.allTables(KS),
         DataResource.table(KS, TBL), DataResource.table(KS, ISOLATED_TBL),
@@ -102,7 +108,7 @@ public class AuthorizationStatefulTest extends CQLTester
         executeNet("CREATE KEYSPACE IF NOT EXISTS " + KS + " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}");
         executeNet("CREATE TABLE IF NOT EXISTS " + KS + '.' + TBL + " (id int PRIMARY KEY, val text MASKED WITH mask_replace('" + MASKED_VAL + "'))");
         executeNet("INSERT INTO " + KS + '.' + TBL + " (id, val) VALUES (1, '" + CLEAR_VAL + "')");
-        executeNet("CREATE ROLE IF NOT EXISTS " + ROLE_A + " WITH LOGIN = false");
+        executeNet("CREATE ROLE IF NOT EXISTS " + ROLE_A + " WITH LOGIN = true AND PASSWORD = '" + PASSWORD + '\'');
         executeNet("CREATE ROLE IF NOT EXISTS " + ROLE_B + " WITH LOGIN = false");
         executeNet("CREATE TABLE IF NOT EXISTS " + KS + '.' + ISOLATED_TBL + " (id int PRIMARY KEY, val text)");
         executeNet("CREATE ROLE IF NOT EXISTS " + USER + " WITH LOGIN = true AND PASSWORD = '" + PASSWORD + '\'');
@@ -124,6 +130,7 @@ public class AuthorizationStatefulTest extends CQLTester
                          .add(this::verifyRoleInheritance)
                          .add(this::verifyEffectivePerms)
                          .add(this::verifyDataMaskingQuery)
+                         .add(this::verifyProxyExecution)
                          .destroyState(State::close)
                          .commandsTransformer(LoggingCommand.factory())
                          .onSuccess(onSuccess(logger))
@@ -131,6 +138,7 @@ public class AuthorizationStatefulTest extends CQLTester
     }
 
     private static final Gen<Gen<String>> ROLES_MIXED = Gens.mixedDistribution(ALL_ROLES);
+    private static final Gen<Gen<String>> LOGIN_ROLES_MIXED = Gens.mixedDistribution(LOGIN_ROLES);
     private static final Gen<Gen<IResource>> ALL_RESOURCES_MIXED = Gens.mixedDistribution(ALL_RESOURCES);
     private static final Gen<Gen<IResource>> DATA_RESOURCES_MIXED = Gens.mixedDistribution(
         DataResource.root(), DataResource.keyspace(KS), DataResource.allTables(KS), DataResource.table(KS, TBL)
@@ -141,7 +149,7 @@ public class AuthorizationStatefulTest extends CQLTester
     );
 
     private static final Gen<Gen<IResource>> ROLE_RESOURCE_MIXED = Gens.mixedDistribution(
-        RoleResource.root(), RoleResource.role(ROLE_A), RoleResource.role(ROLE_B)
+        RoleResource.root(), RoleResource.role(ROLE_A), RoleResource.role(ROLE_B), RoleResource.role(USER)
     );
     private static final Gen<Gen<Permission>> ROLE_PERMS_MIXED = Gens.mixedDistribution(
         Permission.ALTER, Permission.DROP, Permission.AUTHORIZE, Permission.DESCRIBE, Permission.PROXY
@@ -155,6 +163,7 @@ public class AuthorizationStatefulTest extends CQLTester
     {
         final AuthModel model = new AuthModel();
         final Gen<String> rolesGen;
+        final Gen<String> loginRolesGen;
         final Gen<IResource> dataResourcesGen;
         final Gen<Permission> dataPermsGen;
         final Gen<IResource> roleResourcesGen;
@@ -165,6 +174,7 @@ public class AuthorizationStatefulTest extends CQLTester
         {
             resetGrants();
             this.rolesGen = ROLES_MIXED.next(rs);
+            this.loginRolesGen = LOGIN_ROLES_MIXED.next(rs);
             this.dataResourcesGen = DATA_RESOURCES_MIXED.next(rs);
             this.dataPermsGen = DATA_PERMS_MIXED.next(rs);
             this.roleResourcesGen = ROLE_RESOURCE_MIXED.next(rs);
@@ -360,7 +370,16 @@ public class AuthorizationStatefulTest extends CQLTester
     private Property.Command<State, Void, ?> verifyDataMaskingQuery(RandomSource rs, State state)
     {
         return new Property.SimpleCommand<>("Query Data Masking Behavior for " + USER, s  -> {
-            assertMaskingBehavior(s.model, new AuthenticatedUser(USER), DataResource.table(KS, TBL));
+            assertMaskingBehavior(s.model, USER, null, DataResource.table(KS, TBL));
+        });
+    }
+
+    private Property.Command<State, Void, ?> verifyProxyExecution(RandomSource rs, State state)
+    {
+        String caller = state.loginRolesGen.next(rs);
+        String target = state.rolesGen.next(rs);
+        return new Property.SimpleCommand<>(String.format("ProxyExecute %s -> %s", caller, target), s -> {
+            assertProxyExecution(s.model, caller, target, DataResource.table(KS, TBL));
         });
     }
 
@@ -377,7 +396,11 @@ public class AuthorizationStatefulTest extends CQLTester
             for (IResource res : ALL_RESOURCES)
                 assertPermissions(String.format("Permission mismatch for %s on %s!", roleName, res), model, auth, res);
         }
-        assertMaskingBehavior(model, new AuthenticatedUser(USER), DataResource.table(KS, TBL));
+        DataResource tbl = DataResource.table(KS, TBL);
+        assertMaskingBehavior(model, USER, null, tbl);
+        for (String caller : LOGIN_ROLES)
+            for (String target : ALL_ROLES)
+                assertProxyExecution(model, caller, target, tbl);
     }
 
     private void assertPermissions(String message, AuthModel model, AuthenticatedUser user, IResource res)
@@ -385,16 +408,81 @@ public class AuthorizationStatefulTest extends CQLTester
         assertEquals(message, model.expectedPermissions(user.getName(), res), getEffectivePermissions(user, res));
     }
 
-    private void assertMaskingBehavior(AuthModel model, AuthenticatedUser user, DataResource targetTbl)
+    private ResultSet executeQuery(String cql, @Nullable String proxyTarget)
     {
-        Set<Permission> perms = model.expectedPermissions(user.getName(), targetTbl);
+        SimpleStatement stmt = new SimpleStatement(cql);
+        if (proxyTarget != null)
+            stmt.setOutgoingPayload(Map.of("ProxyExecute", ByteBufferUtil.bytes(proxyTarget),
+                                           "ProxyClientIP", ByteBufferUtil.bytes("127.0.0.1")));
+        return sessionNet().execute(stmt);
+    }
+
+    private void assertProxyExecution(AuthModel model, String caller, String target, DataResource targetTbl)
+    {
+        boolean canProxy = caller.equals(target)
+                           || (LOGIN_ROLES.contains(target)
+                               && model.expectedPermissions(caller, RoleResource.role(target)).contains(Permission.PROXY));
+        if (!canProxy)
+        {
+            try
+            {
+                useUser(caller, PASSWORD);
+                executeQuery("SELECT val FROM " + KS + '.' + TBL + " WHERE id = 1", target);
+                fail(String.format("Expected UnauthorizedException because %s cannot proxy as %s", caller, target));
+            }
+            catch (UnauthorizedException expected)
+            {
+                // Expected rejection from proxy execution authorization
+            }
+            finally
+            {
+                useSuperUser();
+            }
+            return;
+        }
+        assertMaskingBehavior(model, caller, target, targetTbl);
+        assertProxyWrite(model, caller, target, targetTbl);
+    }
+
+    private void assertProxyWrite(AuthModel model, String caller, String proxyTarget, DataResource targetTbl)
+    {
+        String effectiveUser = proxyTarget != null ? proxyTarget : caller;
+        boolean canModify = model.expectedPermissions(effectiveUser, targetTbl).contains(Permission.MODIFY);
         try
         {
-            useUser(user.getName(), PASSWORD);
+            useUser(caller, PASSWORD);
+            executeQuery("INSERT INTO " + KS + '.' + TBL + " (id, val) VALUES (2, '" + WRITTEN_VAL + "')", proxyTarget);
+            if (!canModify)
+                fail(String.format("Expected UnauthorizedException because user %s lacks MODIFY on %s", effectiveUser, targetTbl));
+        }
+        catch (UnauthorizedException e)
+        {
+            if (canModify)
+                fail(String.format("Unexpected UnauthorizedException: user %s should have MODIFY on %s", effectiveUser, targetTbl));
+        }
+        finally
+        {
+            useSuperUser();
+        }
+        if (canModify)
+        {
+            assertEquals("Proxied write value mismatch!", WRITTEN_VAL,
+                         executeNet("SELECT val FROM " + KS + '.' + TBL + " WHERE id = 2").one().getString("val"));
+            executeNet("DELETE FROM " + KS + '.' + TBL + " WHERE id = 2");
+        }
+    }
 
-            ResultSet rs = executeNet("SELECT val FROM " + KS + '.' + TBL + " WHERE id = 1");
+    private void assertMaskingBehavior(AuthModel model, String caller, @Nullable String proxyTarget, DataResource targetTbl)
+    {
+        String effectiveUser = proxyTarget != null ? proxyTarget : caller;
+        Set<Permission> perms = model.expectedPermissions(effectiveUser, targetTbl);
+        try
+        {
+            useUser(caller, PASSWORD);
+
+            ResultSet rs = executeQuery("SELECT val FROM " + KS + '.' + TBL + " WHERE id = 1", proxyTarget);
             if (!perms.contains(Permission.SELECT))
-                fail(String.format("Expected UnauthorizedException because user %s lacks SELECT on %s", user.getName(), targetTbl));
+                fail(String.format("Expected UnauthorizedException because user %s lacks SELECT on %s", effectiveUser, targetTbl));
 
             String actualVal = rs.one().getString("val");
             String expectedVal = perms.contains(Permission.UNMASK) ? CLEAR_VAL : MASKED_VAL;
@@ -403,9 +491,9 @@ public class AuthorizationStatefulTest extends CQLTester
             boolean canFilterMasked = perms.contains(Permission.SELECT_MASKED) || perms.contains(Permission.UNMASK);
             try
             {
-                ResultSet filterRs = executeNet("SELECT val FROM " + KS + '.' + TBL + " WHERE val = '" + CLEAR_VAL + "' ALLOW FILTERING");
+                ResultSet filterRs = executeQuery("SELECT val FROM " + KS + '.' + TBL + " WHERE val = '" + CLEAR_VAL + "' ALLOW FILTERING", proxyTarget);
                 if (!canFilterMasked)
-                    fail(String.format("Expected UnauthorizedException: user %s lacks SELECT_MASKED or UNMASK to filter on masked column", user.getName()));
+                    fail(String.format("Expected UnauthorizedException: user %s lacks SELECT_MASKED or UNMASK to filter on masked column", effectiveUser));
 
                 String filteredVal = filterRs.one().getString("val");
                 assertEquals("Filtered masked value mismatch!", expectedVal, filteredVal);
@@ -419,7 +507,8 @@ public class AuthorizationStatefulTest extends CQLTester
         catch (UnauthorizedException e)
         {
             if (perms.contains(Permission.SELECT))
-                fail(String.format("Unexpected UnauthorizedException: user %s should have SELECT on %s", user.getName(), targetTbl));
+                fail(String.format("Unexpected UnauthorizedException: caller %s (as %s) should have SELECT on %s: %s",
+                                   caller, effectiveUser, targetTbl, e.getMessage()));
         }
         finally
         {

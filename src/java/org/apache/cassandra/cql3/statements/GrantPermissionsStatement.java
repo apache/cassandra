@@ -39,11 +39,6 @@ import org.apache.cassandra.transport.messages.ResultMessage;
 
 public class GrantPermissionsStatement extends PermissionsManagementStatement
 {
-    public GrantPermissionsStatement(Set<Permission> permissions, IResource resource, RoleName grantee)
-    {
-        this(permissions, resource, grantee, false);
-    }
-
     public GrantPermissionsStatement(Set<Permission> permissions, IResource resource, RoleName grantee, boolean isAll)
     {
         super(permissions, resource, grantee, isAll);
