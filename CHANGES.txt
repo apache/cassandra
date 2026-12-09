@@ -16,6 +16,7 @@
  * Allow nodetool garbagecollect to take a user defined list of SSTables (CASSANDRA-16767)
  * Add a guardrail for misprepared statements (CASSANDRA-21139)
 Merged from 6.0:
+ * Store the messaging version and ballot inside system.paxos proposal and most_recent_commit blobs (CASSANDRA-21893)
  * Do not abort the Ref strong-reference leak detector on unreadable fields (CASSANDRA-21880)
  * Evaluate constraints also on static columns (CASSANDRA-21915)
  * Fix equals and hashCode of column constraints and document removal of custom constraint providers with TCM (CASSANDRA-21879)
