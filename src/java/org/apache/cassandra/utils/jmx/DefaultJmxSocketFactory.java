@@ -62,7 +62,7 @@ public final class DefaultJmxSocketFactory extends AbstractJmxSocketFactory
     {
         configureSslServerSocketFactory(env, new JmxSslRMIServerSocketFactory(serverAddress, () -> sslContext, enabledCipherSuites, enabledProtocols,
                                                                               needClientAuth ? ClientAuth.REQUIRED : ClientAuth.NOT_REQUIRED,
-                                                                              null));
+                                                                              null, null));
     }
 
     @Override
@@ -74,7 +74,8 @@ public final class DefaultJmxSocketFactory extends AbstractJmxSocketFactory
                                                                               jmxEncryptionOptions.cipherSuitesArray(),
                                                                               jmxEncryptionOptions.acceptedProtocolsArray(),
                                                                               jmxEncryptionOptions.getClientAuth(),
-                                                                              jmxEncryptionOptions.getNamedGroups()));
+                                                                              jmxEncryptionOptions.getNamedGroups(),
+                                                                              jmxEncryptionOptions.getSignatureSchemes()));
     }
 
     private void configureSslServerSocketFactory(Map<String, Object> env, JmxSslRMIServerSocketFactory serverFactory)

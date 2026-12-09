@@ -21,6 +21,7 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.security.GeneralSecurityException;
+import java.security.Provider;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
@@ -32,6 +33,9 @@ import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.utils.LocalizeString;
 
@@ -48,6 +52,8 @@ import static org.apache.cassandra.utils.LocalizeString.toLowerCaseLocalized;
  */
 public final class TlsNamedGroups
 {
+    private static final Logger logger = LoggerFactory.getLogger(TlsNamedGroups.class);
+
     @Nullable
     private static final MethodHandle SET_NAMED_GROUPS = find("setNamedGroups", void.class, String[].class);
     @Nullable
@@ -86,6 +92,14 @@ public final class TlsNamedGroups
      */
     public static void validateForJdk(@Nullable List<String> namedGroups) throws SSLException
     {
+        validateForJdk(namedGroups, null);
+    }
+
+    /**
+     * As {@link #validateForJdk(List)}, checking the groups against the given JSSE provider rather than the JDK's.
+     */
+    public static void validateForJdk(@Nullable List<String> namedGroups, @Nullable Provider provider) throws SSLException
+    {
         if (namedGroups == null || namedGroups.isEmpty())
             return;
 
@@ -109,7 +123,14 @@ public final class TlsNamedGroups
         if (namedGroups.stream().map(LocalizeString::toLowerCaseLocalized).distinct().count() != namedGroups.size())
             throw new SSLException("Invalid named_groups " + namedGroups + ": duplicate group");
 
-        Set<String> supported = supportedByJdk();
+        Set<String> supported = supportedByJdk(provider);
+        if (supported == null)
+        {
+            // e.g. BouncyCastle, which applies the groups but reports none by default
+            logger.info("{} does not report its supported named groups, so named_groups {} are not checked",
+                        provider == null ? "The JDK TLS provider" : provider.getName(), namedGroups);
+            return;
+        }
         List<String> unsupported = namedGroups.stream()
                                               .filter(group -> !supported.contains(toLowerCaseLocalized(group)))
                                               .collect(Collectors.toList());
@@ -119,18 +140,19 @@ public final class TlsNamedGroups
     }
 
     /**
-     * @return lower-cased names of the groups the default JSSE provider enables
+     * @return lower-cased names of the groups the provider enables by default, or null if it does not report them
      */
-    private static Set<String> supportedByJdk() throws SSLException
+    @Nullable
+    private static Set<String> supportedByJdk(@Nullable Provider provider) throws SSLException
     {
         try
         {
             // A context without key material reports the same groups, without depending on javax.net.ssl.* properties
-            SSLContext context = SSLContext.getInstance("TLS");
+            SSLContext context = JsseProviders.sslContext(provider);
             context.init(null, null, null);
             SSLParameters defaults = context.createSSLEngine().getSSLParameters();
             String[] groups = (String[]) GET_NAMED_GROUPS.invoke(defaults);
-            return groups == null ? Set.of() : Arrays.stream(groups).map(LocalizeString::toLowerCaseLocalized).collect(Collectors.toSet());
+            return groups == null ? null : Arrays.stream(groups).map(LocalizeString::toLowerCaseLocalized).collect(Collectors.toSet());
         }
         catch (GeneralSecurityException e)
         {

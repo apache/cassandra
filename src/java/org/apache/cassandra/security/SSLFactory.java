@@ -475,6 +475,9 @@ public final class SSLFactory
                             List<String> namedGroups = options.getNamedGroups();
                             logger.info("{} named groups: {}", contextDescription,
                                         namedGroups == null || namedGroups.isEmpty() ? "provider default" : String.join(", ", namedGroups));
+                            List<String> signatureSchemes = options.getSignatureSchemes();
+                            logger.info("{} signature schemes: {}", contextDescription,
+                                        signatureSchemes == null || signatureSchemes.isEmpty() ? "provider default" : String.join(", ", signatureSchemes));
                         }
                     }
                     finally
@@ -524,8 +527,11 @@ public final class SSLFactory
             if (cipherSuites != null)
                 engine.setEnabledCipherSuites(cipherSuites);
             List<String> namedGroups = options.getNamedGroups();
-            TlsNamedGroups.validateForJdk(namedGroups);
+            TlsNamedGroups.validateForJdk(namedGroups, sslContext.getProvider());
             TlsNamedGroups.apply(engine, namedGroups);
+            List<String> signatureSchemes = options.getSignatureSchemes();
+            TlsSignatureSchemes.validateForJdk(signatureSchemes);
+            TlsSignatureSchemes.apply(engine, signatureSchemes);
             checkHandshake(contextDescription, options, true, false);
 
             if (logProtocolAndCiphers)
@@ -535,6 +541,8 @@ public final class SSLFactory
                 logger.info("{} enabled cipher suites: {}", contextDescription, String.join(", ", engine.getEnabledCipherSuites()));
                 logger.info("{} named groups: {}", contextDescription,
                             namedGroups == null || namedGroups.isEmpty() ? "provider default" : String.join(", ", namedGroups));
+                logger.info("{} signature schemes: {}", contextDescription,
+                            signatureSchemes == null || signatureSchemes.isEmpty() ? "provider default" : String.join(", ", signatureSchemes));
             }
         }
         catch (Exception e)

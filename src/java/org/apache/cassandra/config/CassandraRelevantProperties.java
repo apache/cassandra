@@ -380,6 +380,10 @@ public enum CassandraRelevantProperties
     JAVA_VERSION("java.version"),
     /** Java Virtual Machine implementation name */
     JAVA_VM_NAME("java.vm.name"),
+    /** TLS signature schemes for client handshakes, JVM-wide; used when SSLParameters#setSignatureSchemes (Java 19+) is unavailable. */
+    JDK_TLS_CLIENT_SIGNATURE_SCHEMES("jdk.tls.client.SignatureSchemes"),
+    /** TLS signature schemes for server handshakes, JVM-wide; used when SSLParameters#setSignatureSchemes (Java 19+) is unavailable. */
+    JDK_TLS_SERVER_SIGNATURE_SCHEMES("jdk.tls.server.SignatureSchemes"),
     JOIN_RING("cassandra.join_ring", "true"),
 
     /**

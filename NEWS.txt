@@ -98,6 +98,10 @@ New features
       jmx_encryption_options. Previously 'optional' behaved like 'false'.
     - JMX TLS certificates are now hot reloaded like internode and native transport ones: changed key or
       trust stores, and nodetool reloadssl, apply to new JMX connections without a restart.
+    - Encryption options accept 'jsse_provider', 'store_provider' and 'signature_schemes', which allow
+      authenticating with post-quantum ML-DSA certificates through BouncyCastle's JSSE provider. See the
+      comments in cassandra.yaml. A custom ssl_context_factory that used any of these names as a
+      parameterized key must now configure it as an encryption option instead.
 
 Upgrading
 ---------
@@ -127,8 +131,9 @@ Upgrading
       own key material can be used with the configured protocols, cipher suites, groups and TLS provider, and logs
       an error for a configuration where no connection could succeed, e.g. an RSA key with only ECDSA cipher
       suites. Set -Dcassandra.tls.handshake_check_enforced=true to fail startup, and keep the current certificates
-      on reload, instead. A failed check always fails when the encryption options use 'named_groups'. The check is
-      skipped for an ssl_context_factory that builds its own SSL contexts.
+      on reload, instead. A failed check always fails when the encryption options use 'named_groups',
+      'signature_schemes', 'jsse_provider' or 'store_provider'. The check is skipped for an ssl_context_factory
+      that builds its own SSL contexts.
 
 Deprecation
 -----------

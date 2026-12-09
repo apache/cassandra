@@ -103,7 +103,7 @@ public class JmxSslRMIServerSocketFactoryTest
             reads.incrementAndGet();
             return context;
         };
-        JmxSslRMIServerSocketFactory factory = new JmxSslRMIServerSocketFactory(InetAddress.getLoopbackAddress(), supplier, null, TLS13, ClientAuth.NOT_REQUIRED, null);
+        JmxSslRMIServerSocketFactory factory = new JmxSslRMIServerSocketFactory(InetAddress.getLoopbackAddress(), supplier, null, TLS13, ClientAuth.NOT_REQUIRED, null, null);
         int readsAtCreation = reads.get();
         try (ServerSocket server = factory.createServerSocket(0))
         {
@@ -119,7 +119,7 @@ public class JmxSslRMIServerSocketFactoryTest
         assumeTrue(TlsNamedGroups.isSupportedByJdk());
 
         JmxSslRMIServerSocketFactory factory = new JmxSslRMIServerSocketFactory(InetAddress.getLoopbackAddress(), constant(serverContext()), null, TLS13,
-                                                                                ClientAuth.REQUIRED, List.of("x25519"));
+                                                                                ClientAuth.REQUIRED, List.of("x25519"), null);
         try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
              Socket client = new Socket(InetAddress.getLoopbackAddress(), listener.getLocalPort());
              Socket plain = listener.accept())
@@ -137,7 +137,7 @@ public class JmxSslRMIServerSocketFactoryTest
         assumeFalse(TlsNamedGroups.isSupportedByJdk());
 
         assertThatThrownBy(() -> new JmxSslRMIServerSocketFactory(InetAddress.getLoopbackAddress(), constant(serverContext()), null, TLS13,
-                                                                  ClientAuth.REQUIRED, List.of("x25519")))
+                                                                  ClientAuth.REQUIRED, List.of("x25519"), null))
         .isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -147,7 +147,7 @@ public class JmxSslRMIServerSocketFactoryTest
         assumeTrue(TlsNamedGroups.isSupportedByJdk());
 
         assertThatThrownBy(() -> new JmxSslRMIServerSocketFactory(InetAddress.getLoopbackAddress(), constant(serverContext()), null, TLS13,
-                                                                  ClientAuth.REQUIRED, List.of("x25591")))
+                                                                  ClientAuth.REQUIRED, List.of("x25591"), null))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("x25591");
     }
@@ -166,8 +166,8 @@ public class JmxSslRMIServerSocketFactoryTest
     public void isSslRMIServerSocketFactoryWithIdentityEquality() throws Exception
     {
         SSLContext context = serverContext();
-        JmxSslRMIServerSocketFactory a = new JmxSslRMIServerSocketFactory(InetAddress.getLoopbackAddress(), constant(context), null, TLS13, ClientAuth.REQUIRED, null);
-        JmxSslRMIServerSocketFactory b = new JmxSslRMIServerSocketFactory(InetAddress.getLoopbackAddress(), constant(context), null, TLS13, ClientAuth.REQUIRED, null);
+        JmxSslRMIServerSocketFactory a = new JmxSslRMIServerSocketFactory(InetAddress.getLoopbackAddress(), constant(context), null, TLS13, ClientAuth.REQUIRED, null, null);
+        JmxSslRMIServerSocketFactory b = new JmxSslRMIServerSocketFactory(InetAddress.getLoopbackAddress(), constant(context), null, TLS13, ClientAuth.REQUIRED, null, null);
         assertThat(a).isInstanceOf(SslRMIServerSocketFactory.class);
         assertThat(a.getNeedClientAuth()).isTrue();
         assertThat(a).isEqualTo(a).isNotEqualTo(b);
@@ -193,7 +193,7 @@ public class JmxSslRMIServerSocketFactoryTest
 
     private static JmxSslRMIServerSocketFactory factory(ClientAuth clientAuth) throws Exception
     {
-        return new JmxSslRMIServerSocketFactory(InetAddress.getLoopbackAddress(), constant(serverContext()), null, TLS13, clientAuth, null);
+        return new JmxSslRMIServerSocketFactory(InetAddress.getLoopbackAddress(), constant(serverContext()), null, TLS13, clientAuth, null, null);
     }
 
     private static Supplier<SSLContext> constant(SSLContext context)

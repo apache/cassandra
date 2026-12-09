@@ -188,9 +188,8 @@ public abstract class FileBasedSslContextFactory extends AbstractSslContextFacto
     {
         try (InputStream tsf = Files.newInputStream(File.getPath(trustStoreContext.filePath)))
         {
-            final String algorithm = this.algorithm == null ? TrustManagerFactory.getDefaultAlgorithm() : this.algorithm;
-            TrustManagerFactory tmf = TrustManagerFactory.getInstance(algorithm);
-            KeyStore ts = KeyStore.getInstance(store_type);
+            TrustManagerFactory tmf = JsseProviders.trustManagerFactory(getJsseProvider(), algorithm);
+            KeyStore ts = newKeyStore(store_type);
 
             final char[] truststorePassword = StringUtils.isEmpty(trustStoreContext.password) ? null : trustStoreContext.password.toCharArray();
             ts.load(tsf, truststorePassword);
@@ -207,9 +206,8 @@ public abstract class FileBasedSslContextFactory extends AbstractSslContextFacto
     {
         try (InputStream ksf = Files.newInputStream(File.getPath(context.filePath)))
         {
-            final String algorithm = this.algorithm == null ? KeyManagerFactory.getDefaultAlgorithm() : this.algorithm;
-            KeyManagerFactory kmf = KeyManagerFactory.getInstance(algorithm);
-            KeyStore ks = KeyStore.getInstance(store_type);
+            KeyManagerFactory kmf = JsseProviders.keyManagerFactory(getJsseProvider(), algorithm);
+            KeyStore ks = newKeyStore(store_type);
             final char[] password = context.password.toCharArray();
             ks.load(ksf, password);
 

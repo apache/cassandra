@@ -83,6 +83,9 @@ public abstract class EncryptionOptions<T extends EncryptionOptions<T>>
         PROTOCOL("protocol"),
         ACCEPTED_PROTOCOLS("accepted_protocols"),
         NAMED_GROUPS("named_groups"),
+        JSSE_PROVIDER("jsse_provider"),
+        SIGNATURE_SCHEMES("signature_schemes"),
+        STORE_PROVIDER("store_provider"),
         ALGORITHM("algorithm"),
         STORE_TYPE("store_type"),
         REQUIRE_CLIENT_AUTH("require_client_auth"),
@@ -143,6 +146,12 @@ public abstract class EncryptionOptions<T extends EncryptionOptions<T>>
     protected List<String> accepted_protocols;
     // TLS key exchange groups, in preference order, e.g. X25519MLKEM768 for hybrid post-quantum key exchange
     protected List<String> named_groups;
+    // Class name of a JSSE provider to use instead of the JDK's or OpenSSL, e.g. BouncyCastle for ML-DSA certificates
+    protected String jsse_provider;
+    // TLS signature schemes the handshake may use, e.g. mldsa65 for ML-DSA certificates
+    protected List<String> signature_schemes;
+    // Name of the registered security provider that loads the key and trust stores, e.g. BC
+    protected String store_provider;
     public final String algorithm;
     public final String store_type;
     public final String require_client_auth;
@@ -237,6 +246,9 @@ public abstract class EncryptionOptions<T extends EncryptionOptions<T>>
         protocol = options.protocol;
         accepted_protocols = options.accepted_protocols;
         named_groups = options.named_groups;
+        jsse_provider = options.jsse_provider;
+        signature_schemes = options.signature_schemes;
+        store_provider = options.store_provider;
         algorithm = options.algorithm;
         store_type = options.store_type;
         require_client_auth = options.require_client_auth;
@@ -320,6 +332,9 @@ public abstract class EncryptionOptions<T extends EncryptionOptions<T>>
         putSslContextFactoryParameter(sslContextFactoryParameters, ConfigKey.PROTOCOL, this.protocol);
         putSslContextFactoryParameter(sslContextFactoryParameters, ConfigKey.ACCEPTED_PROTOCOLS, this.accepted_protocols);
         putSslContextFactoryParameter(sslContextFactoryParameters, ConfigKey.NAMED_GROUPS, this.named_groups);
+        putSslContextFactoryParameter(sslContextFactoryParameters, ConfigKey.JSSE_PROVIDER, this.jsse_provider);
+        putSslContextFactoryParameter(sslContextFactoryParameters, ConfigKey.SIGNATURE_SCHEMES, this.signature_schemes);
+        putSslContextFactoryParameter(sslContextFactoryParameters, ConfigKey.STORE_PROVIDER, this.store_provider);
         putSslContextFactoryParameter(sslContextFactoryParameters, ConfigKey.ALGORITHM, this.algorithm);
         putSslContextFactoryParameter(sslContextFactoryParameters, ConfigKey.STORE_TYPE, this.store_type);
         putSslContextFactoryParameter(sslContextFactoryParameters, ConfigKey.REQUIRE_CLIENT_AUTH, this.require_client_auth);
@@ -472,6 +487,55 @@ public abstract class EncryptionOptions<T extends EncryptionOptions<T>>
         return sslContextFactoryInstance == null ? null : sslContextFactoryInstance.getNamedGroups();
     }
 
+    /**
+     * Sets the JSSE provider class for this channel. Note that this should only be called by the configuration
+     * parser or tests. The function casing is required for snakeyaml to find this setter for the protected field.
+     *
+     * @param jsse_provider value to set
+     */
+    public void setJsseProvider(String jsse_provider)
+    {
+        this.jsse_provider = jsse_provider;
+    }
+
+    public String getJsseProvider()
+    {
+        return jsse_provider;
+    }
+
+    /**
+     * Sets the TLS signature schemes for this channel. Note that this should only be called by the configuration
+     * parser or tests. The function casing is required for snakeyaml to find this setter for the protected field.
+     *
+     * @param signature_schemes value to set
+     */
+    public void setSignatureSchemes(List<String> signature_schemes)
+    {
+        this.signature_schemes = signature_schemes == null ? null : ImmutableList.copyOf(signature_schemes);
+    }
+
+    public List<String> getSignatureSchemes()
+    {
+        return sslContextFactoryInstance == null ? null : sslContextFactoryInstance.getSignatureSchemes();
+    }
+
+    /**
+     * Sets the security provider that loads the key and trust stores. Note that this should only be called by the
+     * configuration parser or tests. The function casing is required for snakeyaml to find this setter for the
+     * protected field.
+     *
+     * @param store_provider value to set
+     */
+    public void setStoreProvider(String store_provider)
+    {
+        this.store_provider = store_provider;
+    }
+
+    public String getStoreProvider()
+    {
+        return store_provider;
+    }
+
     public ClientEncryptionOptions.ClientAuth getClientAuth()
     {
         return this.require_client_auth == null ? ClientEncryptionOptions.ClientAuth.NOT_REQUIRED : ClientEncryptionOptions.ClientAuth.from(this.require_client_auth);
@@ -535,6 +599,9 @@ public abstract class EncryptionOptions<T extends EncryptionOptions<T>>
                Objects.equals(protocol, opt.protocol) &&
                Objects.equals(accepted_protocols, opt.accepted_protocols) &&
                Objects.equals(named_groups, opt.named_groups) &&
+               Objects.equals(jsse_provider, opt.jsse_provider) &&
+               Objects.equals(signature_schemes, opt.signature_schemes) &&
+               Objects.equals(store_provider, opt.store_provider) &&
                Objects.equals(algorithm, opt.algorithm) &&
                Objects.equals(store_type, opt.store_type) &&
                Objects.equals(cipher_suites, opt.cipher_suites) &&
@@ -558,6 +625,9 @@ public abstract class EncryptionOptions<T extends EncryptionOptions<T>>
         result += 31 * (protocol == null ? 0 : protocol.hashCode());
         result += 31 * (accepted_protocols == null ? 0 : accepted_protocols.hashCode());
         result += 31 * (named_groups == null ? 0 : named_groups.hashCode());
+        result += 31 * (jsse_provider == null ? 0 : jsse_provider.hashCode());
+        result += 31 * (signature_schemes == null ? 0 : signature_schemes.hashCode());
+        result += 31 * (store_provider == null ? 0 : store_provider.hashCode());
         result += 31 * (algorithm == null ? 0 : algorithm.hashCode());
         result += 31 * (store_type == null ? 0 : store_type.hashCode());
         result += 31 * (enabled == null ? 0 : Boolean.hashCode(enabled));
@@ -582,6 +652,9 @@ public abstract class EncryptionOptions<T extends EncryptionOptions<T>>
         String protocol;
         List<String> accepted_protocols;
         List<String> named_groups;
+        String jsse_provider;
+        List<String> signature_schemes;
+        String store_provider;
         String algorithm;
         String store_type;
         String require_client_auth;
@@ -606,6 +679,9 @@ public abstract class EncryptionOptions<T extends EncryptionOptions<T>>
             protocol = options.protocol;
             accepted_protocols = options.accepted_protocols;
             named_groups = options.named_groups;
+            jsse_provider = options.jsse_provider;
+            signature_schemes = options.signature_schemes;
+            store_provider = options.store_provider;
             algorithm = options.algorithm;
             store_type = options.store_type;
             require_client_auth = options.require_client_auth;
@@ -692,9 +768,30 @@ public abstract class EncryptionOptions<T extends EncryptionOptions<T>>
         /**
          * Copies the options that are not part of the constructors and applies the configuration.
          */
+        public Builder<T> withJsseProvider(String jsse_provider)
+        {
+            this.jsse_provider = jsse_provider;
+            return this;
+        }
+
+        public Builder<T> withSignatureSchemes(List<String> signature_schemes)
+        {
+            this.signature_schemes = signature_schemes == null ? null : ImmutableList.copyOf(signature_schemes);
+            return this;
+        }
+
+        public Builder<T> withStoreProvider(String store_provider)
+        {
+            this.store_provider = store_provider;
+            return this;
+        }
+
         protected T finish(T options)
         {
             options.named_groups = named_groups;
+            options.jsse_provider = jsse_provider;
+            options.signature_schemes = signature_schemes;
+            options.store_provider = store_provider;
             return options.applyConfig();
         }
 

@@ -35,6 +35,7 @@ import com.google.common.annotations.VisibleForTesting;
 
 import org.apache.cassandra.config.EncryptionOptions.ClientEncryptionOptions.ClientAuth;
 import org.apache.cassandra.security.TlsNamedGroups;
+import org.apache.cassandra.security.TlsSignatureSchemes;
 
 /**
  * JMX server socket factory that, unlike {@link SslRMIServerSocketFactory}:
@@ -42,7 +43,7 @@ import org.apache.cassandra.security.TlsNamedGroups;
  *   <li>reads the {@link SSLContext} from a supplier on every accepted connection, so the context can be replaced
  *   at runtime;</li>
  *   <li>supports optional client authentication ({@link SSLSocket#setWantClientAuth});</li>
- *   <li>applies the configured TLS key exchange groups;</li>
+ *   <li>applies the configured TLS key exchange groups and signature schemes;</li>
  *   <li>binds to the given address, e.g. loopback for local-only JMX;</li>
  *   <li>does not reverse-resolve the peer address on accept.</li>
  * </ul>
@@ -60,6 +61,8 @@ public class JmxSslRMIServerSocketFactory extends SslRMIServerSocketFactory
     private final ClientAuth clientAuth;
     @Nullable
     private final List<String> namedGroups;
+    @Nullable
+    private final List<String> signatureSchemes;
 
     /**
      * @param bindAddress the address to listen on, or null for all interfaces
@@ -70,13 +73,15 @@ public class JmxSslRMIServerSocketFactory extends SslRMIServerSocketFactory
                                         @Nullable String[] enabledCipherSuites,
                                         @Nullable String[] enabledProtocols,
                                         ClientAuth clientAuth,
-                                        @Nullable List<String> namedGroups)
+                                        @Nullable List<String> namedGroups,
+                                        @Nullable List<String> signatureSchemes)
     {
         super(sslContext.get(), enabledCipherSuites, enabledProtocols, clientAuth == ClientAuth.REQUIRED);
         try
         {
             // Fail here rather than on every accept(), which RMI only logs and retries
-            TlsNamedGroups.validateForJdk(namedGroups);
+            TlsNamedGroups.validateForJdk(namedGroups, sslContext.get().getProvider());
+            TlsSignatureSchemes.validateForJdk(signatureSchemes);
         }
         catch (SSLException e)
         {
@@ -88,6 +93,7 @@ public class JmxSslRMIServerSocketFactory extends SslRMIServerSocketFactory
         this.enabledProtocols = enabledProtocols == null ? null : enabledProtocols.clone();
         this.clientAuth = clientAuth;
         this.namedGroups = namedGroups == null ? null : List.copyOf(namedGroups);
+        this.signatureSchemes = signatureSchemes == null ? null : List.copyOf(signatureSchemes);
     }
 
     @Override
@@ -145,6 +151,7 @@ public class JmxSslRMIServerSocketFactory extends SslRMIServerSocketFactory
                 sslSocket.setNeedClientAuth(false);
         }
         TlsNamedGroups.apply(sslSocket, namedGroups);
+        TlsSignatureSchemes.apply(sslSocket, signatureSchemes);
         return sslSocket;
     }
 

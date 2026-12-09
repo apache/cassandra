@@ -1858,6 +1858,18 @@ server_encryption_options:
   # With the JDK provider this option requires Java 20+; on older JDKs use the jdk.tls.namedGroups system
   # property instead.
   # named_groups: [X25519MLKEM768, x25519, secp256r1]
+  # Post-quantum ML-DSA certificates need a TLS provider that can sign handshakes with them; neither the bundled
+  # OpenSSL nor the JDK can yet. BouncyCastle's JSSE provider (bctls 1.82+, with bcprov, bcutil and bcpkix in lib/)
+  # can, with the ML-DSA signature schemes enabled. It requires BouncyCastle's org.bouncycastle.jce.provider.
+  # BouncyCastleProvider to be registered in java.security. store_provider loads the key and trust stores with it so
+  # their keys match its JSSE provider; use store_type PKCS12, as BouncyCastle has no JKS, and leave algorithm unset
+  # (or PKIX). signature_schemes requires Java 19+; on older JDKs set the jdk.tls.server.SignatureSchemes and
+  # jdk.tls.client.SignatureSchemes system properties instead, listing classical schemes too, as they apply to every
+  # TLS provider in the JVM.
+  # jsse_provider: org.bouncycastle.jsse.provider.BouncyCastleJsseProvider
+  # store_provider: BC
+  # store_type: PKCS12
+  # signature_schemes: [mldsa65, ecdsa_secp256r1_sha256, rsa_pss_rsae_sha256]
   # Optional setting to define the maximum allowed validity period of the client certificate used for the internode
   # inbound connections. For example, if the specified max_certificate_validity_period is 30 days and the client
   # uses a certificate that is issued for more than 30 days, the connection will be rejected.
@@ -1925,6 +1937,18 @@ client_encryption_options:
   # With the JDK provider this option requires Java 20+; on older JDKs use the jdk.tls.namedGroups system
   # property instead.
   # named_groups: [X25519MLKEM768, x25519, secp256r1]
+  # Post-quantum ML-DSA certificates need a TLS provider that can sign handshakes with them; neither the bundled
+  # OpenSSL nor the JDK can yet. BouncyCastle's JSSE provider (bctls 1.82+, with bcprov, bcutil and bcpkix in lib/)
+  # can, with the ML-DSA signature schemes enabled. It requires BouncyCastle's org.bouncycastle.jce.provider.
+  # BouncyCastleProvider to be registered in java.security. store_provider loads the key and trust stores with it so
+  # their keys match its JSSE provider; use store_type PKCS12, as BouncyCastle has no JKS, and leave algorithm unset
+  # (or PKIX). signature_schemes requires Java 19+; on older JDKs set the jdk.tls.server.SignatureSchemes and
+  # jdk.tls.client.SignatureSchemes system properties instead, listing classical schemes too, as they apply to every
+  # TLS provider in the JVM.
+  # jsse_provider: org.bouncycastle.jsse.provider.BouncyCastleJsseProvider
+  # store_provider: BC
+  # store_type: PKCS12
+  # signature_schemes: [mldsa65, ecdsa_secp256r1_sha256, rsa_pss_rsae_sha256]
   # Optional setting to define the maximum validity period of the client certificate allowed to establish
   # connections to the server. For example, if max_certificate_validity_period is configured for 10 days,
   # and a client attempts to authenticate with a certificate with a longer validity period (say 30 days),

@@ -19,10 +19,15 @@
 package org.apache.cassandra.security;
 
 import java.lang.reflect.Method;
+import java.security.KeyStore;
+import java.security.KeyStoreException;
+import java.security.NoSuchProviderException;
+import java.security.Provider;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import javax.annotation.Nullable;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
@@ -30,6 +35,7 @@ import javax.net.ssl.SSLException;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
 
+import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
 
 import org.slf4j.Logger;
@@ -79,6 +85,9 @@ abstract public class AbstractSslContextFactory implements ISslContextFactory
     protected final String protocol;
     protected final List<String> accepted_protocols;
     protected final List<String> named_groups;
+    protected final String jsse_provider;
+    protected final List<String> signature_schemes;
+    protected final String store_provider;
     protected final String algorithm;
     protected final String store_type;
     protected final EncryptionOptions.ClientEncryptionOptions.ClientAuth clientAuth;
@@ -102,6 +111,9 @@ abstract public class AbstractSslContextFactory implements ISslContextFactory
         protocol = null;
         accepted_protocols = null;
         named_groups = null;
+        jsse_provider = null;
+        signature_schemes = null;
+        store_provider = null;
         algorithm = null;
         store_type = "JKS";
         clientAuth = NOT_REQUIRED;
@@ -118,6 +130,9 @@ abstract public class AbstractSslContextFactory implements ISslContextFactory
         protocol = getString("protocol");
         accepted_protocols = getStringList("accepted_protocols");
         named_groups = getStringList("named_groups");
+        jsse_provider = Strings.emptyToNull(getString("jsse_provider"));
+        signature_schemes = getStringList("signature_schemes");
+        store_provider = Strings.emptyToNull(getString("store_provider"));
         algorithm = getString("algorithm");
         store_type = getString("store_type", "JKS");
         clientAuth = parameters.get("require_client_auth") == null ? NOT_REQUIRED : EncryptionOptions.ClientEncryptionOptions.ClientAuth.from(getString("require_client_auth"));
@@ -183,7 +198,7 @@ abstract public class AbstractSslContextFactory implements ISslContextFactory
 
         try
         {
-            SSLContext ctx = SSLContext.getInstance("TLS");
+            SSLContext ctx = JsseProviders.sslContext(getJsseProvider());
             ctx.init(kmf.getKeyManagers(), trustManagers, null);
             return ctx;
         }
@@ -231,11 +246,14 @@ abstract public class AbstractSslContextFactory implements ISslContextFactory
     }
 
     /**
-     * Applies the provider, protocols, cipher suites and named groups to the builder.
+     * Applies the provider, protocols, cipher suites, named groups and signature schemes to the builder.
      */
     private SslContext build(SslContextBuilder builder, SslProvider sslProvider, CipherSuiteFilter cipherFilter) throws SSLException
     {
         builder.sslProvider(sslProvider).protocols(getAcceptedProtocols());
+        Provider jsseProvider = sslProvider == SslProvider.JDK ? getJsseProvider() : null;
+        if (jsseProvider != null)
+            builder.sslContextProvider(jsseProvider);
 
         // only set the cipher suites if the operator has explicity configured values for it; else, use the default
         // for each ssl implemention (jdk or openssl)
@@ -243,14 +261,22 @@ abstract public class AbstractSslContextFactory implements ISslContextFactory
             builder.ciphers(cipher_suites, cipherFilter);
 
         List<String> namedGroups = getNamedGroups();
-        if (namedGroups == null || namedGroups.isEmpty())
+        List<String> signatureSchemes = getSignatureSchemes();
+        boolean hasNamedGroups = namedGroups != null && !namedGroups.isEmpty();
+        boolean hasSignatureSchemes = signatureSchemes != null && !signatureSchemes.isEmpty();
+        if (!hasNamedGroups && !hasSignatureSchemes)
             return builder.build();
 
         if (sslProvider == SslProvider.JDK)
         {
-            TlsNamedGroups.validateForJdk(namedGroups);
-            return new NamedGroupsSslContext(builder.build(), namedGroups);
+            TlsNamedGroups.validateForJdk(namedGroups, jsseProvider);
+            TlsSignatureSchemes.validateForJdk(signatureSchemes);
+            return new JsseParametersSslContext(builder.build(), namedGroups, signatureSchemes);
         }
+
+        if (hasSignatureSchemes)
+            throw new SSLException("signature_schemes requires the JDK TLS provider or a jsse_provider; " +
+                                   "it cannot be applied to OpenSSL");
 
         // OpenSSL fails to build the context if a group is unsupported
         builder.option(OpenSslContextOption.GROUPS, namedGroups.toArray(new String[0]));
@@ -259,9 +285,9 @@ abstract public class AbstractSslContextFactory implements ISslContextFactory
 
     /**
      * Runs in-memory handshakes against peers that trust any certificate, to check that the TLS provider can
-     * actually authenticate with this factory's key material, with the configured protocols, cipher suites and
-     * groups. The server key is always checked. With {@code outbound}, the outbound key is also checked as a client
-     * certificate presented to the server key, the only roles each key has.
+     * actually authenticate with this factory's key material: e.g. a provider may load an ML-DSA key but not
+     * be able to sign a handshake with it. The server key is always checked. With {@code outbound}, the outbound
+     * key is also checked as a client certificate presented to the server key, the only roles each key has.
      * <p>
      * Skipped for subclasses that build their own contexts, which this check cannot reproduce.
      */
@@ -310,7 +336,10 @@ abstract public class AbstractSslContextFactory implements ISslContextFactory
     @Override
     public boolean handshakeCheckRequired()
     {
-        return named_groups != null && !named_groups.isEmpty();
+        return (named_groups != null && !named_groups.isEmpty())
+               || (signature_schemes != null && !signature_schemes.isEmpty())
+               || jsse_provider != null
+               || store_provider != null;
     }
 
     private boolean overridesContextCreation()
@@ -327,17 +356,20 @@ abstract public class AbstractSslContextFactory implements ISslContextFactory
     }
 
     /**
-     * Applies the named groups to every engine created by a JDK-provider context, which Netty's builder cannot
-     * configure. JDK contexts are not reference counted, so wrapping does not affect releasing them.
+     * Applies the named groups and signature schemes to every engine created by a JDK-provider context, which
+     * Netty's builder cannot configure. JDK contexts are not reference counted, so wrapping does not affect
+     * releasing them.
      */
-    private static final class NamedGroupsSslContext extends DelegatingSslContext
+    private static final class JsseParametersSslContext extends DelegatingSslContext
     {
         private final List<String> namedGroups;
+        private final List<String> signatureSchemes;
 
-        NamedGroupsSslContext(SslContext ctx, List<String> namedGroups)
+        JsseParametersSslContext(SslContext ctx, List<String> namedGroups, List<String> signatureSchemes)
         {
             super(ctx);
             this.namedGroups = namedGroups;
+            this.signatureSchemes = signatureSchemes;
         }
 
         @Override
@@ -346,6 +378,7 @@ abstract public class AbstractSslContextFactory implements ISslContextFactory
             try
             {
                 TlsNamedGroups.apply(engine, namedGroups);
+                TlsSignatureSchemes.apply(engine, signatureSchemes);
             }
             catch (SSLException e)
             {
@@ -408,6 +441,12 @@ abstract public class AbstractSslContextFactory implements ISslContextFactory
         return named_groups;
     }
 
+    @Override
+    public List<String> getSignatureSchemes()
+    {
+        return signature_schemes;
+    }
+
     /**
      * Returns {@link SslProvider} to be used to build Netty's SslContext.
      *
@@ -415,7 +454,28 @@ abstract public class AbstractSslContextFactory implements ISslContextFactory
      */
     protected SslProvider getSslProvider()
     {
+        if (jsse_provider != null)
+            return SslProvider.JDK;
         return openSslIsAvailable ? SslProvider.OPENSSL : SslProvider.JDK;
+    }
+
+    /**
+     * Creates a key store of the given type, loaded by the configured {@code store_provider} if any. Naming a provider
+     * makes key objects come from it, e.g. BouncyCastle ML-DSA keys for BouncyCastle's JSSE provider on a JDK that
+     * would otherwise load its own ML-DSA key type.
+     */
+    protected KeyStore newKeyStore(String type) throws KeyStoreException, NoSuchProviderException
+    {
+        return store_provider == null ? KeyStore.getInstance(type) : KeyStore.getInstance(type, store_provider);
+    }
+
+    /**
+     * @return the configured {@code jsse_provider}, or null to use the JDK's default provider
+     */
+    @Nullable
+    protected Provider getJsseProvider() throws SSLException
+    {
+        return JsseProviders.get(jsse_provider);
     }
 
     abstract protected KeyManagerFactory buildKeyManagerFactory() throws SSLException;

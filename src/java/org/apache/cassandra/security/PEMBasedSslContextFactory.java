@@ -241,8 +241,7 @@ public final class PEMBasedSslContextFactory extends FileBasedSslContextFactory
                     pemBasedKeyStoreContext.key = readPEMFile(keyStoreContext.filePath); // read PEM from the file
                 }
 
-                KeyManagerFactory kmf = KeyManagerFactory.getInstance(
-                algorithm == null ? KeyManagerFactory.getDefaultAlgorithm() : algorithm);
+                KeyManagerFactory kmf = JsseProviders.keyManagerFactory(getJsseProvider(), algorithm);
                 KeyStore ks = buildKeyStore(pemBasedKeyStoreContext.key, pemBasedKeyStoreContext.password);
                 if (!keyStoreContext.checkedExpiry)
                 {
@@ -281,8 +280,7 @@ public final class PEMBasedSslContextFactory extends FileBasedSslContextFactory
                     pemEncodedTrustCertificates.key = readPEMFile(trustStoreContext.filePath); // read PEM from the file
                 }
 
-                TrustManagerFactory tmf = TrustManagerFactory.getInstance(
-                algorithm == null ? TrustManagerFactory.getDefaultAlgorithm() : algorithm);
+                TrustManagerFactory tmf = JsseProviders.trustManagerFactory(getJsseProvider(), algorithm);
                 KeyStore ts = buildTrustStore();
                 tmf.init(ts);
                 return tmf;

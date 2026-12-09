@@ -41,9 +41,11 @@ import javax.security.auth.x500.X500Principal;
 
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.BasicConstraints;
+import org.bouncycastle.asn1.x509.ExtendedKeyUsage;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.GeneralName;
 import org.bouncycastle.asn1.x509.GeneralNames;
+import org.bouncycastle.asn1.x509.KeyPurposeId;
 import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
@@ -66,9 +68,12 @@ public class CertificateBuilder
     private Date notAfter = Date.from(Instant.now().plus(1, ChronoUnit.DAYS));
     private String algorithm;
     private AlgorithmParameterSpec algorithmParameterSpec;
+    // JCA provider for key generation and signing, or null for the default providers
+    private String jcaProvider;
     private String signatureAlgorithm;
     private BigInteger serial;
     private final List<GeneralName> subjectAlternativeNames = new ArrayList<>();
+    private final List<KeyPurposeId> extendedKeyUsages = new ArrayList<>();
 
     public CertificateBuilder()
     {
@@ -121,6 +126,15 @@ public class CertificateBuilder
         return this;
     }
 
+    /**
+     * Restricts the certificate to the given purposes, e.g. {@link KeyPurposeId#id_kp_serverAuth}.
+     */
+    public CertificateBuilder extendedKeyUsage(KeyPurposeId... purposes)
+    {
+        extendedKeyUsages.addAll(List.of(purposes));
+        return this;
+    }
+
     public CertificateBuilder clearSubjectAlternativeNames()
     {
         subjectAlternativeNames.clear();
@@ -158,6 +172,21 @@ public class CertificateBuilder
         this.algorithm = "RSA";
         this.algorithmParameterSpec = new RSAKeyGenParameterSpec(2048, RSAKeyGenParameterSpec.F4);
         this.signatureAlgorithm = "SHA256WITHRSA";
+        this.jcaProvider = null;
+        return this;
+    }
+
+    /**
+     * Post-quantum ML-DSA keys and signatures, generated with BouncyCastle, which must be a registered provider.
+     *
+     * @param variant ML-DSA-44, ML-DSA-65 or ML-DSA-87
+     */
+    public CertificateBuilder mlDsaAlgorithm(String variant)
+    {
+        this.algorithm = variant;
+        this.algorithmParameterSpec = null;
+        this.signatureAlgorithm = variant;
+        this.jcaProvider = "BC";
         return this;
     }
 
@@ -168,7 +197,7 @@ public class CertificateBuilder
         JcaX509v3CertificateBuilder builder = createCertBuilder(subject, subject, keyPair);
         addExtensions(builder);
 
-        ContentSigner signer = new JcaContentSignerBuilder(signatureAlgorithm).build(keyPair.getPrivate());
+        ContentSigner signer = signerBuilder(signatureAlgorithm).build(keyPair.getPrivate());
         X509CertificateHolder holder = builder.build(signer);
         X509Certificate root = new JcaX509CertificateConverter().getCertificate(holder);
         return new CertificateBundle(signatureAlgorithm, new X509Certificate[]{ root }, root, keyPair, alias);
@@ -195,7 +224,7 @@ public class CertificateBuilder
         {
             throw new IllegalArgumentException("Cannot sign certificate with issuer that does not have a private key.");
         }
-        ContentSigner signer = new JcaContentSignerBuilder(issuerSignAlgorithm).build(issuerPrivateKey);
+        ContentSigner signer = signerBuilder(issuerSignAlgorithm).build(issuerPrivateKey);
         X509CertificateHolder holder = builder.build(signer);
         X509Certificate cert = new JcaX509CertificateConverter().getCertificate(holder);
         X509Certificate[] issuerPath = issuer.certificatePath();
@@ -212,9 +241,18 @@ public class CertificateBuilder
 
     private KeyPair generateKeyPair() throws GeneralSecurityException
     {
-        KeyPairGenerator keyGen = KeyPairGenerator.getInstance(algorithm);
-        keyGen.initialize(algorithmParameterSpec, secureRandom());
+        KeyPairGenerator keyGen = jcaProvider == null ? KeyPairGenerator.getInstance(algorithm)
+                                                      : KeyPairGenerator.getInstance(algorithm, jcaProvider);
+        // Without a spec, the algorithm name fixes the parameters, e.g. ML-DSA-65
+        if (algorithmParameterSpec != null)
+            keyGen.initialize(algorithmParameterSpec, secureRandom());
         return keyGen.generateKeyPair();
+    }
+
+    private JcaContentSignerBuilder signerBuilder(String signatureAlgorithm)
+    {
+        JcaContentSignerBuilder builder = new JcaContentSignerBuilder(signatureAlgorithm);
+        return jcaProvider == null ? builder : builder.setProvider(jcaProvider);
     }
 
     private JcaX509v3CertificateBuilder createCertBuilder(X500Name issuer, X500Name subject, KeyPair keyPair)
@@ -232,6 +270,12 @@ public class CertificateBuilder
         }
 
         boolean criticality = false;
+        if (!extendedKeyUsages.isEmpty())
+        {
+            builder.addExtension(Extension.extendedKeyUsage, criticality,
+                                 new ExtendedKeyUsage(extendedKeyUsages.toArray(new KeyPurposeId[0])));
+        }
+
         if (!subjectAlternativeNames.isEmpty())
         {
             builder.addExtension(Extension.subjectAlternativeName, criticality,

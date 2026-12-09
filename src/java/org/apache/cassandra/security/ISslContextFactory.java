@@ -212,6 +212,16 @@ public interface ISslContextFactory
     }
 
     /**
+     * Returns the TLS signature schemes (e.g. {@code mldsa65}, {@code ecdsa_secp256r1_sha256}) the handshake may use.
+     *
+     * @return the configured signature schemes, or null to use the TLS provider's defaults
+     */
+    default List<String> getSignatureSchemes()
+    {
+        return null;
+    }
+
+    /**
      * Indicates if the process holds the inbound/listening (Server) end of the socket or the outbound side (Client).
      */
     enum SocketType
