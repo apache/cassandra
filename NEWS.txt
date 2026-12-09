@@ -90,6 +90,10 @@ New features
       deployments that authenticate over mutual TLS. PasswordDefaultRoleInitializer
       remains the default and produces the historical behaviour. See CASSANDRA-21546
       for more information.
+    - Encryption options accept 'named_groups' to choose the TLS key exchange groups, e.g.
+      the hybrid post-quantum group X25519MLKEM768. Startup fails if a configured group is
+      not supported by the TLS provider. A custom ssl_context_factory that used 'named_groups'
+      as a parameterized key must now configure it as an encryption option instead.
 
 Upgrading
 ---------

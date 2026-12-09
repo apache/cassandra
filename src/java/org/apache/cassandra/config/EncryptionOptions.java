@@ -82,6 +82,7 @@ public abstract class EncryptionOptions<T extends EncryptionOptions<T>>
         CIPHER_SUITES("cipher_suites"),
         PROTOCOL("protocol"),
         ACCEPTED_PROTOCOLS("accepted_protocols"),
+        NAMED_GROUPS("named_groups"),
         ALGORITHM("algorithm"),
         STORE_TYPE("store_type"),
         REQUIRE_CLIENT_AUTH("require_client_auth"),
@@ -140,6 +141,8 @@ public abstract class EncryptionOptions<T extends EncryptionOptions<T>>
     public final List<String> cipher_suites;
     protected String protocol;
     protected List<String> accepted_protocols;
+    // TLS key exchange groups, in preference order, e.g. X25519MLKEM768 for hybrid post-quantum key exchange
+    protected List<String> named_groups;
     public final String algorithm;
     public final String store_type;
     public final String require_client_auth;
@@ -233,6 +236,7 @@ public abstract class EncryptionOptions<T extends EncryptionOptions<T>>
         cipher_suites = options.cipher_suites;
         protocol = options.protocol;
         accepted_protocols = options.accepted_protocols;
+        named_groups = options.named_groups;
         algorithm = options.algorithm;
         store_type = options.store_type;
         require_client_auth = options.require_client_auth;
@@ -315,6 +319,7 @@ public abstract class EncryptionOptions<T extends EncryptionOptions<T>>
         putSslContextFactoryParameter(sslContextFactoryParameters, ConfigKey.CIPHER_SUITES, this.cipher_suites);
         putSslContextFactoryParameter(sslContextFactoryParameters, ConfigKey.PROTOCOL, this.protocol);
         putSslContextFactoryParameter(sslContextFactoryParameters, ConfigKey.ACCEPTED_PROTOCOLS, this.accepted_protocols);
+        putSslContextFactoryParameter(sslContextFactoryParameters, ConfigKey.NAMED_GROUPS, this.named_groups);
         putSslContextFactoryParameter(sslContextFactoryParameters, ConfigKey.ALGORITHM, this.algorithm);
         putSslContextFactoryParameter(sslContextFactoryParameters, ConfigKey.STORE_TYPE, this.store_type);
         putSslContextFactoryParameter(sslContextFactoryParameters, ConfigKey.REQUIRE_CLIENT_AUTH, this.require_client_auth);
@@ -450,6 +455,23 @@ public abstract class EncryptionOptions<T extends EncryptionOptions<T>>
         return sslContextFactoryInstance == null ? null : sslContextFactoryInstance.getAcceptedProtocols();
     }
 
+    /**
+     * Sets the TLS key exchange groups for this channel. Note that this should only be called by
+     * the configuration parser or tests. The function casing is required for snakeyaml to find this setter
+     * for the protected field.
+     *
+     * @param named_groups value to set
+     */
+    public void setNamedGroups(List<String> named_groups)
+    {
+        this.named_groups = named_groups == null ? null : ImmutableList.copyOf(named_groups);
+    }
+
+    public List<String> getNamedGroups()
+    {
+        return sslContextFactoryInstance == null ? null : sslContextFactoryInstance.getNamedGroups();
+    }
+
     public ClientEncryptionOptions.ClientAuth getClientAuth()
     {
         return this.require_client_auth == null ? ClientEncryptionOptions.ClientAuth.NOT_REQUIRED : ClientEncryptionOptions.ClientAuth.from(this.require_client_auth);
@@ -512,6 +534,7 @@ public abstract class EncryptionOptions<T extends EncryptionOptions<T>>
                Objects.equals(truststore_password_file, opt.truststore_password_file) &&
                Objects.equals(protocol, opt.protocol) &&
                Objects.equals(accepted_protocols, opt.accepted_protocols) &&
+               Objects.equals(named_groups, opt.named_groups) &&
                Objects.equals(algorithm, opt.algorithm) &&
                Objects.equals(store_type, opt.store_type) &&
                Objects.equals(cipher_suites, opt.cipher_suites) &&
@@ -534,6 +557,7 @@ public abstract class EncryptionOptions<T extends EncryptionOptions<T>>
         result += 31 * (truststore_password_file == null ? 0 : truststore_password_file.hashCode());
         result += 31 * (protocol == null ? 0 : protocol.hashCode());
         result += 31 * (accepted_protocols == null ? 0 : accepted_protocols.hashCode());
+        result += 31 * (named_groups == null ? 0 : named_groups.hashCode());
         result += 31 * (algorithm == null ? 0 : algorithm.hashCode());
         result += 31 * (store_type == null ? 0 : store_type.hashCode());
         result += 31 * (enabled == null ? 0 : Boolean.hashCode(enabled));
@@ -557,6 +581,7 @@ public abstract class EncryptionOptions<T extends EncryptionOptions<T>>
         List<String> cipher_suites;
         String protocol;
         List<String> accepted_protocols;
+        List<String> named_groups;
         String algorithm;
         String store_type;
         String require_client_auth;
@@ -580,6 +605,7 @@ public abstract class EncryptionOptions<T extends EncryptionOptions<T>>
             cipher_suites = options.cipher_suites;
             protocol = options.protocol;
             accepted_protocols = options.accepted_protocols;
+            named_groups = options.named_groups;
             algorithm = options.algorithm;
             store_type = options.store_type;
             require_client_auth = options.require_client_auth;
@@ -655,6 +681,21 @@ public abstract class EncryptionOptions<T extends EncryptionOptions<T>>
             this.accepted_protocols = accepted_protocols == null ? null :
                                       ImmutableList.copyOf(accepted_protocols);
             return this;
+        }
+
+        public Builder<T> withNamedGroups(List<String> named_groups)
+        {
+            this.named_groups = named_groups == null ? null : ImmutableList.copyOf(named_groups);
+            return this;
+        }
+
+        /**
+         * Copies the options that are not part of the constructors and applies the configuration.
+         */
+        protected T finish(T options)
+        {
+            options.named_groups = named_groups;
+            return options.applyConfig();
         }
 
         public Builder<T> withAlgorithm(String algorithm)
@@ -785,10 +826,10 @@ public abstract class EncryptionOptions<T extends EncryptionOptions<T>>
             @Override
             public ClientEncryptionOptions build()
             {
-                return new ClientEncryptionOptions(ssl_context_factory, keystore, keystore_password, keystore_password_file, truststore,
-                                                   truststore_password, truststore_password_file, cipher_suites, protocol, accepted_protocols, algorithm,
-                                                   store_type, require_client_auth, require_endpoint_verification, enabled,
-                                                   optional, max_certificate_validity_period, certificate_validity_warn_threshold).applyConfig();
+                return finish(new ClientEncryptionOptions(ssl_context_factory, keystore, keystore_password, keystore_password_file, truststore,
+                                                          truststore_password, truststore_password_file, cipher_suites, protocol, accepted_protocols, algorithm,
+                                                          store_type, require_client_auth, require_endpoint_verification, enabled,
+                                                          optional, max_certificate_validity_period, certificate_validity_warn_threshold));
             }
         }
     }
@@ -908,14 +949,14 @@ public abstract class EncryptionOptions<T extends EncryptionOptions<T>>
             @Override
             public ServerEncryptionOptions build()
             {
-                return new ServerEncryptionOptions(ssl_context_factory, keystore, keystore_password, keystore_password_file,
-                                                   outbound_keystore, outbound_keystore_password, outbound_keystore_password_file,
-                                                   truststore, truststore_password, truststore_password_file,
-                                                   cipher_suites, protocol, accepted_protocols,
-                                                   algorithm, store_type, require_client_auth,
-                                                   require_endpoint_verification, optional, internode_encryption,
-                                                   legacy_ssl_storage_port_enabled, max_certificate_validity_period,
-                                                   certificate_validity_warn_threshold).applyConfig();
+                return finish(new ServerEncryptionOptions(ssl_context_factory, keystore, keystore_password, keystore_password_file,
+                                                          outbound_keystore, outbound_keystore_password, outbound_keystore_password_file,
+                                                          truststore, truststore_password, truststore_password_file,
+                                                          cipher_suites, protocol, accepted_protocols,
+                                                          algorithm, store_type, require_client_auth,
+                                                          require_endpoint_verification, optional, internode_encryption,
+                                                          legacy_ssl_storage_port_enabled, max_certificate_validity_period,
+                                                          certificate_validity_warn_threshold));
             }
         }
 

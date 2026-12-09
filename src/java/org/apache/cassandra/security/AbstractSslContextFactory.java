@@ -24,6 +24,7 @@ import java.util.Map;
 
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLException;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
@@ -34,7 +35,9 @@ import org.apache.cassandra.config.EncryptionOptions;
 
 import io.netty.handler.ssl.CipherSuiteFilter;
 import io.netty.handler.ssl.ClientAuth;
+import io.netty.handler.ssl.DelegatingSslContext;
 import io.netty.handler.ssl.OpenSsl;
+import io.netty.handler.ssl.OpenSslContextOption;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
 import io.netty.handler.ssl.SslProvider;
@@ -67,6 +70,7 @@ abstract public class AbstractSslContextFactory implements ISslContextFactory
     protected final List<String> cipher_suites;
     protected final String protocol;
     protected final List<String> accepted_protocols;
+    protected final List<String> named_groups;
     protected final String algorithm;
     protected final String store_type;
     protected final EncryptionOptions.ClientEncryptionOptions.ClientAuth clientAuth;
@@ -89,6 +93,7 @@ abstract public class AbstractSslContextFactory implements ISslContextFactory
         cipher_suites = null;
         protocol = null;
         accepted_protocols = null;
+        named_groups = null;
         algorithm = null;
         store_type = "JKS";
         clientAuth = NOT_REQUIRED;
@@ -104,6 +109,7 @@ abstract public class AbstractSslContextFactory implements ISslContextFactory
         cipher_suites = getStringList("cipher_suites");
         protocol = getString("protocol");
         accepted_protocols = getStringList("accepted_protocols");
+        named_groups = getStringList("named_groups");
         algorithm = getString("algorithm");
         store_type = getString("store_type", "JKS");
         clientAuth = parameters.get("require_client_auth") == null ? NOT_REQUIRED : EncryptionOptions.ClientEncryptionOptions.ClientAuth.from(getString("require_client_auth"));
@@ -210,7 +216,8 @@ abstract public class AbstractSslContextFactory implements ISslContextFactory
             builder = SslContextBuilder.forClient().keyManager(kmf);
         }
 
-        builder.sslProvider(getSslProvider()).protocols(getAcceptedProtocols());
+        SslProvider sslProvider = getSslProvider();
+        builder.sslProvider(sslProvider).protocols(getAcceptedProtocols());
 
         // only set the cipher suites if the operator has explicity configured values for it; else, use the default
         // for each ssl implemention (jdk or openssl)
@@ -220,7 +227,48 @@ abstract public class AbstractSslContextFactory implements ISslContextFactory
         if (clientAuth != NOT_REQUIRED)
             builder.trustManager(buildTrustManagerFactory());
 
+        List<String> namedGroups = getNamedGroups();
+        if (namedGroups == null || namedGroups.isEmpty())
+            return builder.build();
+
+        if (sslProvider == SslProvider.JDK)
+        {
+            TlsNamedGroups.validateForJdk(namedGroups);
+            return new NamedGroupsSslContext(builder.build(), namedGroups);
+        }
+
+        // OpenSSL fails to build the context if a group is unsupported
+        builder.option(OpenSslContextOption.GROUPS, namedGroups.toArray(new String[0]));
         return builder.build();
+    }
+
+    /**
+     * Applies the named groups to every engine created by a JDK-provider context, which Netty's builder cannot
+     * configure. JDK contexts are not reference counted, so wrapping does not affect releasing them.
+     */
+    private static final class NamedGroupsSslContext extends DelegatingSslContext
+    {
+        private final List<String> namedGroups;
+
+        NamedGroupsSslContext(SslContext ctx, List<String> namedGroups)
+        {
+            super(ctx);
+            this.namedGroups = namedGroups;
+        }
+
+        @Override
+        protected void initEngine(SSLEngine engine)
+        {
+            try
+            {
+                TlsNamedGroups.apply(engine, namedGroups);
+            }
+            catch (SSLException e)
+            {
+                // Not expected: the groups were validated when this context was built
+                throw new IllegalStateException(e);
+            }
+        }
     }
 
     /**
@@ -268,6 +316,12 @@ abstract public class AbstractSslContextFactory implements ISslContextFactory
     public List<String> getCipherSuites()
     {
         return cipher_suites;
+    }
+
+    @Override
+    public List<String> getNamedGroups()
+    {
+        return named_groups;
     }
 
     /**

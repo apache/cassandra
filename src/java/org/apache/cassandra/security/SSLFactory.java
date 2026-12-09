@@ -395,6 +395,9 @@ public final class SSLFactory
                                          supportedCiphers == null ? "system default" : String.join(", ", supportedCiphers));
                             logger.info("{} enabled cipher suites: {}", contextDescription,
                                         enabledCiphers == null ? "system default" : String.join(", ", enabledCiphers));
+                            List<String> namedGroups = options.getNamedGroups();
+                            logger.info("{} named groups: {}", contextDescription,
+                                        namedGroups == null || namedGroups.isEmpty() ? "provider default" : String.join(", ", namedGroups));
                         }
                     }
                     finally

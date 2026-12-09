@@ -180,6 +180,16 @@ public interface ISslContextFactory
     List<String> getCipherSuites();
 
     /**
+     * Returns the TLS key exchange groups (e.g. {@code X25519MLKEM768}, {@code x25519}) in preference order.
+     *
+     * @return the configured named groups, or null to use the TLS provider's defaults
+     */
+    default List<String> getNamedGroups()
+    {
+        return null;
+    }
+
+    /**
      * Indicates if the process holds the inbound/listening (Server) end of the socket or the outbound side (Client).
      */
     enum SocketType
