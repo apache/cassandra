@@ -1628,12 +1628,8 @@ public class DatabaseDescriptor
             // only validate explicitly enabled options: JMX has no optional TLS mode.
             if (conf.jmx_server_options.jmx_encryption_options.getEnabled())
                 SSLFactory.validateJsseSslContext("JMX transport", conf.jmx_server_options.jmx_encryption_options, true);
+            // JMX registers its context for hot reloading when its server starts, see AbstractJmxSocketFactory
             SSLFactory.initHotReloading(conf.server_encryption_options, conf.client_encryption_options, false);
-            /*
-            For JMX SSL, the hot reloading of the SSLContext is out of scope for CASSANDRA-18508.
-            Since JMXServerUtil that initializes the JMX Server is used statically, it may require significant
-            effort to change that behavior unlike SSLFactory used for Native transport/Internode messaging.
-             */
         }
         catch (IOException e)
         {

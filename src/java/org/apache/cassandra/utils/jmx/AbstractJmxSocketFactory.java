@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.utils.jmx;
 
+import java.io.IOException;
 import java.net.InetAddress;
 import java.util.HashMap;
 import java.util.Map;
@@ -31,6 +32,7 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.EncryptionOptions;
 import org.apache.cassandra.config.JMXServerOptions;
+import org.apache.cassandra.security.SSLFactory;
 
 /**
  * Abstracts out the most common workflow in setting up the SSL client and server socket factorires for JMX.
@@ -84,9 +86,9 @@ abstract public class AbstractJmxSocketFactory
                 JMXServerOptions.setJmxSystemProperties(jmxEncryptionOptions.getAcceptedProtocols(), jmxEncryptionOptions.getCipherSuites());
 
             logger.info("Enabling JMX SSL using jmx_encryption_options");
-            SSLContext sslContext = jmxEncryptionOptions.sslContextFactoryInstance.createJSSESslContext(jmxEncryptionOptions.getClientAuth());
+            Supplier<SSLContext> sslContext = getSslContext(jmxEncryptionOptions);
             configureSslClientSocketFactory(env, serverAddress);
-            configureSslServerSocketFactory(env, serverAddress, jmxEncryptionOptions, () -> sslContext);
+            configureSslServerSocketFactory(env, serverAddress, jmxEncryptionOptions, sslContext);
         }
         else if (!serverOptions.remote)
         {
@@ -125,6 +127,25 @@ abstract public class AbstractJmxSocketFactory
     abstract public void configureSslServerSocketFactory(Map<String, Object> env, InetAddress serverAddress,
                                                          String[] enabledCipherSuites, String[] enabledProtocols,
                                                          boolean needClientAuth, SSLContext sslContext);
+
+    /**
+     * @return the SSL context for JMX connections, reloaded when the key or trust material changes
+     */
+    protected Supplier<SSLContext> getSslContext(EncryptionOptions jmxEncryptionOptions) throws SSLException
+    {
+        try
+        {
+            return SSLFactory.getHotReloadableJsseSslContext(jmxEncryptionOptions, "jmx_encryption_options");
+        }
+        catch (SSLException e)
+        {
+            throw e;
+        }
+        catch (IOException e)
+        {
+            throw new SSLException(e);
+        }
+    }
 
     /**
      * Configures SSL based server socket factory from the encryption options. The default implementation delegates to

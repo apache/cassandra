@@ -32,7 +32,9 @@ import java.security.cert.CertificateException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
+import javax.net.ssl.SSLContext;
 import javax.net.ssl.X509KeyManager;
 
 import org.apache.commons.io.FileUtils;
@@ -503,5 +505,62 @@ public class SSLFactoryTest
     public void validateJsseSslContext_SkipsDisabledOptions() throws IOException
     {
         SSLFactory.validateJsseSslContext("jmx", jmxOptions().withEnabled(false).withOptional(false).withKeyStorePassword("bad").build(), false);
+    }
+
+    @Test
+    public void testJsseSslContextReload_HappyPath() throws IOException
+    {
+        File keystoreCopy = new File(TlsTestUtils.SERVER_KEYSTORE_PATH + ".jsse.test");
+        FileUtils.copyFile(new File(TlsTestUtils.SERVER_KEYSTORE_PATH).toJavaIOFile(), keystoreCopy.toJavaIOFile());
+        try
+        {
+            SSLFactory.initHotReloading(encryptionOptions, encryptionOptions, true);
+            EncryptionOptions.ClientEncryptionOptions options = jmxOptions().withKeyStore(keystoreCopy.path()).build();
+            Supplier<SSLContext> context = SSLFactory.getHotReloadableJsseSslContext(options, "jmx");
+            SSLContext initial = context.get();
+
+            SSLFactory.checkCertFilesForHotReloading();
+            Assert.assertSame(initial, context.get());
+
+            keystoreCopy.trySetLastModified(System.currentTimeMillis() + 15000);
+            SSLFactory.checkCertFilesForHotReloading();
+            SSLContext reloaded = context.get();
+            Assert.assertNotSame(initial, reloaded);
+
+            SSLFactory.forceCheckCertFiles();
+            Assert.assertNotSame(reloaded, context.get());
+        }
+        finally
+        {
+            SSLFactory.clearHotReloadableJsseSslContexts();
+            keystoreCopy.tryDelete();
+            DatabaseDescriptor.loadConfig();
+        }
+    }
+
+    @Test
+    public void testJsseSslContextReload_BadPassword_KeepsExistingContext() throws Exception
+    {
+        File keystoreCopy = new File(TlsTestUtils.SERVER_KEYSTORE_PATH + ".jsse.test");
+        FileUtils.copyFile(new File(TlsTestUtils.SERVER_KEYSTORE_PATH).toJavaIOFile(), keystoreCopy.toJavaIOFile());
+        try
+        {
+            SSLFactory.initHotReloading(encryptionOptions, encryptionOptions, true);
+            EncryptionOptions.ClientEncryptionOptions options = jmxOptions().withKeyStore(keystoreCopy.path()).build();
+            Supplier<SSLContext> context = SSLFactory.getHotReloadableJsseSslContext(options, "jmx");
+            SSLContext initial = context.get();
+
+            changeKeystorePassword(keystoreCopy.path(), TlsTestUtils.SERVER_KEYSTORE_PASSWORD, "bad password");
+            keystoreCopy.trySetLastModified(System.currentTimeMillis() + 15000);
+            SSLFactory.checkCertFilesForHotReloading();
+
+            Assert.assertSame(initial, context.get());
+        }
+        finally
+        {
+            SSLFactory.clearHotReloadableJsseSslContexts();
+            keystoreCopy.tryDelete();
+            DatabaseDescriptor.loadConfig();
+        }
     }
 }

@@ -22,17 +22,22 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
+
+import com.google.common.annotations.VisibleForTesting;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -87,6 +92,9 @@ public final class SSLFactory
      * Cached references of SSL Contexts
      */
     private static final ConcurrentHashMap<CacheKey, SslContext> cachedSslContexts = new ConcurrentHashMap<>();
+
+    /** JSSE contexts (e.g. JMX) that are hot reloaded with the Netty contexts above */
+    private static final List<HotReloadableJsseSslContext> jsseSslContexts = new CopyOnWriteArrayList<>();
 
     /**
      * Default initial delay for hot reloading
@@ -198,6 +206,8 @@ public final class SSLFactory
 
     private static void checkCachedContextsForReload(boolean forceReload)
     {
+        // shouldReload() consumes the change, so remember which options changed for the JSSE contexts below
+        Set<EncryptionOptions> changedOptions = Collections.newSetFromMap(new IdentityHashMap<>());
         List<CacheKey> keysToCheck = new ArrayList<>(Collections.list(cachedSslContexts.keys()));
         while (!keysToCheck.isEmpty())
         {
@@ -207,6 +217,7 @@ public final class SSLFactory
             logger.debug("Checking whether certificates have been updated for {}", key.contextDescription);
             if (forceReload || opts.sslContextFactoryInstance.shouldReload())
             {
+                changedOptions.add(opts);
                 try
                 {
                     validateSslContext(key.contextDescription, opts,
@@ -220,6 +231,68 @@ public final class SSLFactory
                     logger.error("Failed to hot reload the SSL Certificates! Please check the certificate files for {}.",
                                  key.contextDescription, tr);
                 }
+            }
+        }
+
+        for (HotReloadableJsseSslContext context : jsseSslContexts)
+        {
+            logger.debug("Checking whether certificates have been updated for {}", context.contextDescription);
+            if (forceReload || changedOptions.contains(context.options) || context.options.sslContextFactoryInstance.shouldReload())
+                context.reload();
+        }
+    }
+
+    /**
+     * Returns a JSSE {@link SSLContext} for the options that is reloaded along with the Netty contexts when the
+     * key or trust material changes, or on {@link #forceCheckCertFiles()}. Callers must read it for every new
+     * connection; existing connections keep the context they were created with.
+     */
+    public static Supplier<SSLContext> getHotReloadableJsseSslContext(EncryptionOptions options, String contextDescription) throws IOException
+    {
+        // Start tracking the files before reading them, so a change made meanwhile triggers a reload
+        options.sslContextFactoryInstance.initHotReloading();
+        HotReloadableJsseSslContext context = new HotReloadableJsseSslContext(options, contextDescription,
+                                                                              createSSLContext(options, options.getClientAuth()));
+        jsseSslContexts.add(context);
+        return context;
+    }
+
+    @VisibleForTesting
+    static void clearHotReloadableJsseSslContexts()
+    {
+        jsseSslContexts.clear();
+    }
+
+    private static final class HotReloadableJsseSslContext implements Supplier<SSLContext>
+    {
+        private final EncryptionOptions options;
+        private final String contextDescription;
+        private volatile SSLContext current;
+
+        private HotReloadableJsseSslContext(EncryptionOptions options, String contextDescription, SSLContext initial)
+        {
+            this.options = options;
+            this.contextDescription = contextDescription;
+            this.current = initial;
+        }
+
+        @Override
+        public SSLContext get()
+        {
+            return current;
+        }
+
+        private void reload()
+        {
+            try
+            {
+                current = createSSLContext(options, options.getClientAuth());
+                logger.info("SSL certificates have been updated for {}. Using them for new connections.", contextDescription);
+            }
+            catch (Throwable tr)
+            {
+                logger.error("Failed to hot reload the SSL Certificates! Please check the certificate files for {}.",
+                             contextDescription, tr);
             }
         }
     }

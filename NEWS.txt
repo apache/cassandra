@@ -96,6 +96,8 @@ New features
       as a parameterized key must now configure it as an encryption option instead.
     - JMX over TLS now honours 'named_groups' and 'require_client_auth: optional' in
       jmx_encryption_options. Previously 'optional' behaved like 'false'.
+    - JMX TLS certificates are now hot reloaded like internode and native transport ones: changed key or
+      trust stores, and nodetool reloadssl, apply to new JMX connections without a restart.
 
 Upgrading
 ---------
@@ -119,6 +121,8 @@ Upgrading
       remote, the JMX listener now binds to the loopback address only, as it does without TLS. It previously
       listened on all interfaces, so local tools reaching JMX through a non-loopback address must use the
       loopback address, or set 'remote: true' in jmx_server_options.
+    - JMX TLS key and trust stores are now hot reloaded. Replacing them in place changes the certificate used by
+      new JMX connections within the hot reload period, instead of at the next restart.
 
 Deprecation
 -----------
