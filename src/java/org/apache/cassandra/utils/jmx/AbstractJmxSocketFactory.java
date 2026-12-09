@@ -21,6 +21,7 @@ package org.apache.cassandra.utils.jmx;
 import java.net.InetAddress;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLException;
@@ -83,12 +84,9 @@ abstract public class AbstractJmxSocketFactory
                 JMXServerOptions.setJmxSystemProperties(jmxEncryptionOptions.getAcceptedProtocols(), jmxEncryptionOptions.getCipherSuites());
 
             logger.info("Enabling JMX SSL using jmx_encryption_options");
-            boolean requireClientAuth = jmxEncryptionOptions.getClientAuth() == EncryptionOptions.ClientEncryptionOptions.ClientAuth.REQUIRED;
-            String[] ciphers = jmxEncryptionOptions.cipherSuitesArray();
-            String[] protocols = jmxEncryptionOptions.acceptedProtocolsArray();
             SSLContext sslContext = jmxEncryptionOptions.sslContextFactoryInstance.createJSSESslContext(jmxEncryptionOptions.getClientAuth());
             configureSslClientSocketFactory(env, serverAddress);
-            configureSslServerSocketFactory(env, serverAddress, ciphers, protocols, requireClientAuth, sslContext);
+            configureSslServerSocketFactory(env, serverAddress, jmxEncryptionOptions, () -> sslContext);
         }
         else if (!serverOptions.remote)
         {
@@ -127,4 +125,22 @@ abstract public class AbstractJmxSocketFactory
     abstract public void configureSslServerSocketFactory(Map<String, Object> env, InetAddress serverAddress,
                                                          String[] enabledCipherSuites, String[] enabledProtocols,
                                                          boolean needClientAuth, SSLContext sslContext);
+
+    /**
+     * Configures SSL based server socket factory from the encryption options. The default implementation delegates to
+     * {@link #configureSslServerSocketFactory(Map, InetAddress, String[], String[], boolean, SSLContext)}, which
+     * only supports required or no client authentication and ignores {@code named_groups}.
+     *
+     * @param env                  output param containing the configured socket factories
+     * @param serverAddress        the JMX server is bound to
+     * @param jmxEncryptionOptions for the SSL communication
+     * @param sslContext           supplies the current SSL context for each new connection
+     */
+    public void configureSslServerSocketFactory(Map<String, Object> env, InetAddress serverAddress,
+                                                EncryptionOptions jmxEncryptionOptions, Supplier<SSLContext> sslContext)
+    {
+        boolean needClientAuth = jmxEncryptionOptions.getClientAuth() == EncryptionOptions.ClientEncryptionOptions.ClientAuth.REQUIRED;
+        configureSslServerSocketFactory(env, serverAddress, jmxEncryptionOptions.cipherSuitesArray(),
+                                        jmxEncryptionOptions.acceptedProtocolsArray(), needClientAuth, sslContext.get());
+    }
 }

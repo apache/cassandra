@@ -1964,6 +1964,9 @@ client_encryption_options:
   #   enabled: true
   #   cipher_suites: [TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256]
   #   accepted_protocols: [TLSv1.2,TLSv1.3,TLSv1.1]
+  #   TLS key exchange groups; JMX always uses the JDK TLS provider, so this requires Java 20+
+  #   named_groups: [x25519, secp256r1]
+  #   require_client_auth: true, false or optional (request but do not require a client certificate)
   #   keystore: conf/cassandra_ssl.keystore
   #   keystore_password: cassandra
   #   Optional configuration to specify password for keystore in a separate file

@@ -21,16 +21,18 @@ package org.apache.cassandra.utils.jmx;
 import java.net.InetAddress;
 import java.util.Arrays;
 import java.util.Map;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import javax.management.remote.rmi.RMIConnectorServer;
 import javax.net.ssl.SSLContext;
 import javax.rmi.ssl.SslRMIClientSocketFactory;
-import javax.rmi.ssl.SslRMIServerSocketFactory;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.config.EncryptionOptions;
+import org.apache.cassandra.config.EncryptionOptions.ClientEncryptionOptions.ClientAuth;
 import org.apache.cassandra.utils.RMIServerSocketFactoryImpl;
 
 /**
@@ -58,17 +60,36 @@ public final class DefaultJmxSocketFactory extends AbstractJmxSocketFactory
     public void configureSslServerSocketFactory(Map<String, Object> env, InetAddress serverAddress, String[] enabledCipherSuites,
                                                 String[] enabledProtocols, boolean needClientAuth, SSLContext sslContext)
     {
-        SslRMIServerSocketFactory serverFactory = new SslRMIServerSocketFactory(sslContext, enabledCipherSuites, enabledProtocols, needClientAuth);
+        configureSslServerSocketFactory(env, new JmxSslRMIServerSocketFactory(serverAddress, () -> sslContext, enabledCipherSuites, enabledProtocols,
+                                                                              needClientAuth ? ClientAuth.REQUIRED : ClientAuth.NOT_REQUIRED,
+                                                                              null));
+    }
+
+    @Override
+    public void configureSslServerSocketFactory(Map<String, Object> env, InetAddress serverAddress,
+                                                EncryptionOptions jmxEncryptionOptions, Supplier<SSLContext> sslContext)
+    {
+        configureSslServerSocketFactory(env, new JmxSslRMIServerSocketFactory(serverAddress,
+                                                                              sslContext,
+                                                                              jmxEncryptionOptions.cipherSuitesArray(),
+                                                                              jmxEncryptionOptions.acceptedProtocolsArray(),
+                                                                              jmxEncryptionOptions.getClientAuth(),
+                                                                              jmxEncryptionOptions.getNamedGroups()));
+    }
+
+    private void configureSslServerSocketFactory(Map<String, Object> env, JmxSslRMIServerSocketFactory serverFactory)
+    {
         env.put(RMIConnectorServer.RMI_SERVER_SOCKET_FACTORY_ATTRIBUTE, serverFactory);
         logJmxSslConfig(serverFactory);
     }
 
-    private void logJmxSslConfig(SslRMIServerSocketFactory serverFactory)
+    private void logJmxSslConfig(JmxSslRMIServerSocketFactory serverFactory)
     {
         if (logger.isDebugEnabled())
-            logger.debug("JMX SSL configuration. { protocols: [{}], cipher_suites: [{}], require_client_auth: {} }",
+            logger.debug("JMX SSL configuration. { protocols: [{}], cipher_suites: [{}], require_client_auth: {}, named_groups: [{}] }",
                          serverFactory.getEnabledProtocols() == null ? "'JVM defaults'" : Arrays.stream(serverFactory.getEnabledProtocols()).collect(Collectors.joining("','", "'", "'")),
                          serverFactory.getEnabledCipherSuites() == null ? "'JVM defaults'" : Arrays.stream(serverFactory.getEnabledCipherSuites()).collect(Collectors.joining("','", "'", "'")),
-                         serverFactory.getNeedClientAuth());
+                         serverFactory.getClientAuth().value(),
+                         serverFactory.getNamedGroups() == null ? "'JVM defaults'" : serverFactory.getNamedGroups().stream().collect(Collectors.joining("','", "'", "'")));
     }
 }

@@ -94,6 +94,8 @@ New features
       the hybrid post-quantum group X25519MLKEM768. Startup fails if a configured group is
       not supported by the TLS provider. A custom ssl_context_factory that used 'named_groups'
       as a parameterized key must now configure it as an encryption option instead.
+    - JMX over TLS now honours 'named_groups' and 'require_client_auth: optional' in
+      jmx_encryption_options. Previously 'optional' behaved like 'false'.
 
 Upgrading
 ---------
@@ -111,6 +113,12 @@ Upgrading
       return the same value as the address column. This avoids the risk of client connections overwhelming
       DNS. (CASSANDRA-21539)
     - SAI Memtable-attached indexes are now split into `cassandra.memtable.shard.count` shards by default.
+    - With 'require_client_auth: optional' in jmx_encryption_options, JMX now requests a client certificate.
+      A JMX client that presents one, e.g. through -Djavax.net.ssl.keyStore, must have it trusted by the
+      jmx_encryption_options truststore or the connection is refused. With JMX TLS enabled and JMX not
+      remote, the JMX listener now binds to the loopback address only, as it does without TLS. It previously
+      listened on all interfaces, so local tools reaching JMX through a non-loopback address must use the
+      loopback address, or set 'remote: true' in jmx_server_options.
 
 Deprecation
 -----------
