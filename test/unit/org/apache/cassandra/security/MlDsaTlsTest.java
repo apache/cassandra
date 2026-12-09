@@ -19,6 +19,7 @@ package org.apache.cassandra.security;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
@@ -26,7 +27,9 @@ import java.security.Security;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 
 import javax.net.ssl.SSLContext;
@@ -45,6 +48,7 @@ import org.junit.runners.Parameterized;
 import org.apache.cassandra.auth.SpiffeCertificateValidator;
 import org.apache.cassandra.config.EncryptionOptions;
 import org.apache.cassandra.config.EncryptionOptions.ServerEncryptionOptions;
+import org.apache.cassandra.config.ParameterizedClass;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.utils.tls.CertificateBuilder;
 import org.apache.cassandra.utils.tls.CertificateBundle;
@@ -77,6 +81,9 @@ public class MlDsaTlsTest
     private Path serverKeystore;
     private Path clientKeystore;
     private Path truststore;
+    private Path serverPem;
+    private Path clientPem;
+    private Path trustPem;
 
     @Parameterized.Parameters(name = "{0}")
     public static Collection<Object[]> variants()
@@ -138,6 +145,29 @@ public class MlDsaTlsTest
         {
             trust.store(out, PASSWORD);
         }
+
+        serverPem = writePem(dir, "server", server);
+        clientPem = writePem(dir, "client", client);
+        trustPem = Files.createTempFile(dir, "trust", ".pem");
+        Files.writeString(trustPem, pem("CERTIFICATE", ca.certificate().getEncoded()));
+    }
+
+    /** Writes the unencrypted PKCS#8 private key followed by the certificate chain, as PEMBasedSslContextFactory reads them */
+    private static Path writePem(Path dir, String name, CertificateBundle bundle) throws Exception
+    {
+        StringBuilder content = new StringBuilder(pem("PRIVATE KEY", bundle.keyPair().getPrivate().getEncoded()));
+        for (X509Certificate certificate : bundle.certificatePath())
+            content.append(pem("CERTIFICATE", certificate.getEncoded()));
+        Path file = Files.createTempFile(dir, name, ".pem");
+        Files.writeString(file, content.toString());
+        return file;
+    }
+
+    private static String pem(String type, byte[] der)
+    {
+        return "-----BEGIN " + type + "-----\n" +
+               Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII)).encodeToString(der) +
+               "\n-----END " + type + "-----\n";
     }
 
     private String signatureScheme()
@@ -177,6 +207,58 @@ public class MlDsaTlsTest
         // Includes the in-memory handshake check of both key stores
         SSLFactory.validateSslContext("ML-DSA internode", options, REQUIRED, true);
 
+        SslContext server = SSLFactory.createNettySslContext(options, REQUIRED, ISslContextFactory.SocketType.SERVER);
+        SslContext client = SSLFactory.createNettySslContext(options, REQUIRED, ISslContextFactory.SocketType.CLIENT);
+        try
+        {
+            SSLEngine serverEngine = server.newEngine(ByteBufAllocator.DEFAULT);
+            SSLEngine clientEngine = client.newEngine(ByteBufAllocator.DEFAULT);
+            SslHandshakeCheck.handshake(clientEngine, serverEngine);
+            assertAuthenticatedWithMlDsa(serverEngine.getSession().getPeerCertificates(), CLIENT_IDENTITY);
+            assertAuthenticatedWithMlDsa(clientEngine.getSession().getPeerCertificates(), SERVER_IDENTITY);
+        }
+        finally
+        {
+            ReferenceCountUtil.release(server);
+            ReferenceCountUtil.release(client);
+        }
+    }
+
+    @Test
+    public void startupRejectsMlDsaPemKeyWithDefaultProviders()
+    {
+        // Earlier versions could not read ML-DSA PEM keys and failed startup; with no new option configured and the
+        // check not enforced, an unusable ML-DSA key must still fail startup rather than start a node without TLS
+        ServerEncryptionOptions options = new ServerEncryptionOptions.Builder()
+                                          .withInternodeEncryption(ServerEncryptionOptions.InternodeEncryption.all)
+                                          .withSslContextFactory(new ParameterizedClass(PEMBasedSslContextFactory.class.getName(), new HashMap<>()))
+                                          .withKeyStore(serverPem.toString())
+                                          .withTrustStore(trustPem.toString())
+                                          .withRequireClientAuth(REQUIRED)
+                                          .build();
+        assertThatThrownBy(() -> SSLFactory.validateSslContext("ML-DSA internode PEM", options, REQUIRED, false))
+        .isInstanceOf(IOException.class)
+        .hasStackTraceContaining("handshake check");
+    }
+
+    @Test
+    public void mutualTlsWithPemKeys() throws Exception
+    {
+        ServerEncryptionOptions.Builder builder = new ServerEncryptionOptions.Builder();
+        builder.withInternodeEncryption(ServerEncryptionOptions.InternodeEncryption.all)
+               .withOutboundKeystore(clientPem.toString())
+               .withSslContextFactory(new ParameterizedClass(PEMBasedSslContextFactory.class.getName(), new HashMap<>()))
+               .withKeyStore(serverPem.toString())
+               .withTrustStore(trustPem.toString())
+               .withStoreProvider(BouncyCastleProvider.PROVIDER_NAME)
+               .withRequireClientAuth(REQUIRED)
+               .withAcceptedProtocols(List.of("TLSv1.3"))
+               .withJsseProvider(BouncyCastleJsseProvider.class.getName());
+        if (TlsSignatureSchemes.isSupportedByJdk())
+            builder.withSignatureSchemes(List.of(signatureScheme()));
+        ServerEncryptionOptions options = builder.build();
+
+        SSLFactory.validateSslContext("ML-DSA internode PEM", options, REQUIRED, true);
         SslContext server = SSLFactory.createNettySslContext(options, REQUIRED, ISslContextFactory.SocketType.SERVER);
         SslContext client = SSLFactory.createNettySslContext(options, REQUIRED, ISslContextFactory.SocketType.CLIENT);
         try

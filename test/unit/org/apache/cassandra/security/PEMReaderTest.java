@@ -19,11 +19,17 @@
 package org.apache.cassandra.security;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
+import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
+import java.security.Security;
 import java.security.cert.Certificate;
+import java.util.Base64;
+import java.util.List;
 import java.util.Set;
 
+import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -449,6 +455,45 @@ public class PEMReaderTest
             original.remove("DSA");
             original.remove("EC");
             original.add("TAMPERED");
+        }
+    }
+
+    @Test
+    public void readPostQuantumAndEdDSAPrivateKeys() throws Exception
+    {
+        Security.addProvider(new BouncyCastleProvider());
+        try
+        {
+            for (String algorithm : List.of("ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "Ed25519"))
+            {
+                PrivateKey generated = KeyPairGenerator.getInstance(algorithm, BouncyCastleProvider.PROVIDER_NAME).generateKeyPair().getPrivate();
+                String pem = "-----BEGIN PRIVATE KEY-----\n" +
+                             Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII)).encodeToString(generated.getEncoded()) +
+                             "\n-----END PRIVATE KEY-----\n";
+                PrivateKey parsed = PEMReader.extractPrivateKey(pem, null, BouncyCastleProvider.PROVIDER_NAME);
+                Assert.assertEquals(algorithm, generated.getAlgorithm(), parsed.getAlgorithm());
+                Assert.assertArrayEquals(algorithm, generated.getEncoded(), parsed.getEncoded());
+            }
+        }
+        finally
+        {
+            Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME);
+        }
+    }
+
+    @Test
+    public void unparsableKeyReportsTriedAlgorithmsAndCauses()
+    {
+        String pem = "-----BEGIN PRIVATE KEY-----\n" + Base64.getEncoder().encodeToString(new byte[]{ 48, 3, 2, 1, 0 }) + "\n-----END PRIVATE KEY-----\n";
+        try
+        {
+            PEMReader.extractPrivateKey(pem);
+            Assert.fail("Expected GeneralSecurityException");
+        }
+        catch (Exception e)
+        {
+            Assert.assertTrue(e.getMessage(), e instanceof GeneralSecurityException && e.getMessage().contains("[RSA, DSA, EC"));
+            Assert.assertTrue("Each algorithm's failure is kept", e.getCause().getSuppressed().length >= 3);
         }
     }
 }

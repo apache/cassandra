@@ -102,6 +102,8 @@ New features
       authenticating with post-quantum ML-DSA certificates through BouncyCastle's JSSE provider. See the
       comments in cassandra.yaml. A custom ssl_context_factory that used any of these names as a
       parameterized key must now configure it as an encryption option instead.
+    - PEMBasedSslContextFactory reads EdDSA and ML-DSA private keys when the JDK, or the configured
+      'store_provider', implements them.
 
 Upgrading
 ---------

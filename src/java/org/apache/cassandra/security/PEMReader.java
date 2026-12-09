@@ -24,6 +24,7 @@ import java.security.AlgorithmParameters;
 import java.security.GeneralSecurityException;
 import java.security.Key;
 import java.security.KeyFactory;
+import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
@@ -36,6 +37,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import javax.annotation.Nullable;
 import javax.crypto.BadPaddingException;
 import javax.crypto.Cipher;
 import javax.crypto.EncryptedPrivateKeyInfo;
@@ -65,11 +67,14 @@ public final class PEMReader
      * The private key can be with any of these algorithms in order for this read to successfully parse it.
      * Currently, supported algorithms are,
      * <pre>
-     *     RSA, DSA or EC
+     *     RSA, DSA, EC, EdDSA or ML-DSA (post-quantum)
      * </pre>
-     * The first one to be evaluated is RSA, being the most common for private keys.
+     * The first one to be evaluated is RSA, being the most common for private keys. Algorithms the JDK (or the given
+     * provider) does not implement are skipped, so EdDSA and ML-DSA keys can only be read where they are available.
+     * Loading a key does not mean the TLS provider can use it: the TLS handshake check at startup verifies that, and
+     * for EdDSA and ML-DSA keys, which earlier versions rejected here, fails startup if the provider cannot.
      */
-    public static final Set<String> SUPPORTED_PRIVATE_KEY_ALGORITHMS = ImmutableSet.of("RSA", "DSA", "EC");
+    public static final Set<String> SUPPORTED_PRIVATE_KEY_ALGORITHMS = ImmutableSet.of("RSA", "DSA", "EC", "EdDSA", "ML-DSA");
     private static final Logger logger = LoggerFactory.getLogger(PEMReader.class);
     private static final Pattern CERT_PATTERN = Pattern.compile("-+BEGIN\\s+.*CERTIFICATE[^-]*-+(?:\\s|\\r|\\n)+([a-z0-9+/=\\r\\n]+)-+END\\s+.*CERTIFICATE[^-]*-+", CASE_INSENSITIVE);
     private static final Pattern KEY_PATTERN = Pattern.compile("-+BEGIN\\s+.*PRIVATE\\s+KEY[^-]*-+(?:\\s|\\r|\\n)+([a-z0-9+/=\\r\\n]+)-+END\\s+.*PRIVATE\\s+KEY[^-]*-+", CASE_INSENSITIVE);
@@ -98,6 +103,22 @@ public final class PEMReader
      */
     public static PrivateKey extractPrivateKey(String pemKey, String keyPassword) throws IOException,
                                                                                          GeneralSecurityException
+    {
+        return extractPrivateKey(pemKey, keyPassword, null);
+    }
+
+    /**
+     * Extracts private key from the PEM content for the private key, optionally Password Based Encrypted.
+     *
+     * @param pemKey      private key stored as PEM content
+     * @param keyPassword password to be used for the private key decryption, or null if not encrypted
+     * @param provider    name of the security provider whose key factories create the key, or null for the default
+     * @return {@link PrivateKey} upon successful reading of the private key
+     * @throws IOException              in case PEM reading fails
+     * @throws GeneralSecurityException in case any issue encountered while reading the private key
+     */
+    public static PrivateKey extractPrivateKey(String pemKey, @Nullable String keyPassword, @Nullable String provider)
+    throws IOException, GeneralSecurityException
     {
         PKCS8EncodedKeySpec keySpec;
         String base64EncodedKey = extractBase64EncodedKey(pemKey);
@@ -140,30 +161,46 @@ public final class PEMReader
             keySpec = new PKCS8EncodedKeySpec(derKeyBytes);
         }
 
-        PrivateKey privateKey = null;
-
         /*
          * Ideally we can inspect the OID (Object Identifier) from the private key with ASN.1 parser and identify the
          * actual algorithm of the private key. For doing that, we have to use some special library like BouncyCastle.
          * However in the absence of that, below brute-force approach can work- that is to try out all the supported
-         * private key algorithms given that there are only three major algorithms to verify against.
+         * private key algorithms; each key factory rejects keys of other algorithms.
          */
+        List<String> tried = new ArrayList<>();
+        GeneralSecurityException failure = new GeneralSecurityException("The given private key could not be parsed with " +
+                                                                         "any of the supported algorithms available");
         for (String privateKeyAlgorithm : SUPPORTED_PRIVATE_KEY_ALGORITHMS)
         {
+            KeyFactory keyFactory;
             try
             {
-                privateKey = KeyFactory.getInstance(privateKeyAlgorithm).generatePrivate(keySpec);
+                keyFactory = provider == null ? KeyFactory.getInstance(privateKeyAlgorithm)
+                                              : KeyFactory.getInstance(privateKeyAlgorithm, provider);
+            }
+            catch (NoSuchAlgorithmException e)
+            {
+                logger.debug("Skipping {} private keys, not available", privateKeyAlgorithm);
+                continue;
+            }
+
+            tried.add(privateKeyAlgorithm);
+            try
+            {
+                PrivateKey privateKey = keyFactory.generatePrivate(keySpec);
                 logger.info("Parsing for the private key finished with {} algorithm.", privateKeyAlgorithm);
                 return privateKey;
             }
             catch (Exception e)
             {
                 logger.debug("Failed to parse the private key with {} algorithm. Will try the other supported " +
-                             "algorithms.", privateKeyAlgorithm);
+                             "algorithms.", privateKeyAlgorithm, e);
+                failure.addSuppressed(e);
             }
         }
         throw new GeneralSecurityException("The given private key could not be parsed with any of the supported " +
-                                           "algorithms. Please see PEMReader#SUPPORTED_PRIVATE_KEY_ALGORITHMS.");
+                                           "algorithms available: " + tried + ". Please see " +
+                                           "PEMReader#SUPPORTED_PRIVATE_KEY_ALGORITHMS.", failure);
     }
 
     /**
@@ -175,11 +212,25 @@ public final class PEMReader
      */
     public static Certificate[] extractCertificates(String pemCerts) throws GeneralSecurityException
     {
+        return extractCertificates(pemCerts, null);
+    }
+
+    /**
+     * Extracts the certificates/cert-chain from the PEM content.
+     *
+     * @param pemCerts certificates/cert-chain stored as PEM content
+     * @param provider name of the security provider parsing the certificates, or null for the default; use the
+     *                 provider of the private key so the certificate's public key has a matching key type
+     * @return X509 certiificate list
+     * @throws GeneralSecurityException in case any issue encountered while reading the certificates
+     */
+    public static Certificate[] extractCertificates(String pemCerts, @Nullable String provider) throws GeneralSecurityException
+    {
         List<Certificate> certificateList = new ArrayList<>();
         List<String> base64EncodedCerts = extractBase64EncodedCerts(pemCerts);
         for (String base64EncodedCertificate : base64EncodedCerts)
         {
-            certificateList.add(generateCertificate(base64EncodedCertificate));
+            certificateList.add(generateCertificate(base64EncodedCertificate, provider));
         }
         Certificate[] certificates = certificateList.toArray(new Certificate[0]);
         return certificates;
@@ -192,10 +243,11 @@ public final class PEMReader
      * @return X509 certificate
      * @throws GeneralSecurityException in case any issue encountered while reading the certificate
      */
-    private static Certificate generateCertificate(String base64Certificate) throws GeneralSecurityException
+    private static Certificate generateCertificate(String base64Certificate, @Nullable String provider) throws GeneralSecurityException
     {
         byte[] decodedCertificateBytes = decodeBase64(base64Certificate);
-        CertificateFactory certificateFactory = CertificateFactory.getInstance("X.509");
+        CertificateFactory certificateFactory = provider == null ? CertificateFactory.getInstance("X.509")
+                                                                 : CertificateFactory.getInstance("X.509", provider);
         X509Certificate certificate =
         (X509Certificate) certificateFactory.generateCertificate(new ByteArrayInputStream(decodedCertificateBytes));
         logCertificateDetails(certificate);

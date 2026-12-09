@@ -27,10 +27,13 @@ import java.security.cert.Certificate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLException;
 import javax.net.ssl.TrustManagerFactory;
+
+import com.google.common.collect.ImmutableSet;
 
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
@@ -90,6 +93,10 @@ public final class PEMBasedSslContextFactory extends FileBasedSslContextFactory
 {
     public static final String DEFAULT_TARGET_STORETYPE = "PKCS12";
     private static final Logger logger = LoggerFactory.getLogger(PEMBasedSslContextFactory.class);
+    /** Private key algorithms read from PEM before EdDSA and ML-DSA were accepted */
+    private static final Set<String> LEGACY_PRIVATE_KEY_ALGORITHMS = ImmutableSet.of("RSA", "DSA", "EC");
+    /** Whether a private key of an algorithm earlier versions could not read was loaded */
+    private volatile boolean loadedNewKeyAlgorithm;
     private PEMBasedKeyStoreContext pemEncodedTrustCertificates;
     private PEMBasedKeyStoreContext pemEncodedKeyContext;
     private PEMBasedKeyStoreContext pemEncodedOutboundKeyContext;
@@ -136,6 +143,16 @@ public final class PEMBasedSslContextFactory extends FileBasedSslContextFactory
         pemEncodedTrustCertificates = new PEMBasedKeyStoreContext(pemEncodedCerts, null, StringUtils.isEmpty(pemEncodedCerts), trustStoreContext);
         enforceSinglePrivateKeySource();
         enforceSingleTurstedCertificatesSource();
+    }
+
+    /**
+     * Earlier versions failed startup on EdDSA and ML-DSA PEM keys, so a configuration with one has no history of
+     * starting and fails on a failed handshake check rather than starting a node whose TLS connections all fail.
+     */
+    @Override
+    public boolean handshakeCheckRequired()
+    {
+        return super.handshakeCheckRequired() || loadedNewKeyAlgorithm;
     }
 
     /**
@@ -306,17 +323,19 @@ public final class PEMBasedSslContextFactory extends FileBasedSslContextFactory
      * Builds KeyStore object given the {@link #DEFAULT_TARGET_STORETYPE} out of the PEM formatted private key material.
      * It uses {@code cassandra-ssl-keystore} as the alias for the created key-entry.
      */
-    private static KeyStore buildKeyStore(final String pemEncodedKey, final String keyPassword) throws GeneralSecurityException, IOException
+    private KeyStore buildKeyStore(final String pemEncodedKey, final String keyPassword) throws GeneralSecurityException, IOException
     {
         char[] keyPasswordArray = keyPassword != null ? keyPassword.toCharArray() : null;
-        PrivateKey privateKey = PEMReader.extractPrivateKey(pemEncodedKey, keyPassword);
-        Certificate[] certChainArray = PEMReader.extractCertificates(pemEncodedKey);
+        PrivateKey privateKey = PEMReader.extractPrivateKey(pemEncodedKey, keyPassword, store_provider);
+        if (!LEGACY_PRIVATE_KEY_ALGORITHMS.contains(privateKey.getAlgorithm()))
+            loadedNewKeyAlgorithm = true;
+        Certificate[] certChainArray = PEMReader.extractCertificates(pemEncodedKey, store_provider);
         if (certChainArray == null || certChainArray.length == 0)
         {
             throw new SSLException("Could not read any certificates for the certChain for the private key");
         }
 
-        KeyStore keyStore = KeyStore.getInstance(DEFAULT_TARGET_STORETYPE);
+        KeyStore keyStore = newKeyStore(DEFAULT_TARGET_STORETYPE);
         keyStore.load(null, null);
         keyStore.setKeyEntry("cassandra-ssl-keystore", privateKey, keyPasswordArray, certChainArray);
         return keyStore;
@@ -330,13 +349,13 @@ public final class PEMBasedSslContextFactory extends FileBasedSslContextFactory
      */
     private KeyStore buildTrustStore() throws GeneralSecurityException, IOException
     {
-        Certificate[] certChainArray = PEMReader.extractCertificates(pemEncodedTrustCertificates.key);
+        Certificate[] certChainArray = PEMReader.extractCertificates(pemEncodedTrustCertificates.key, store_provider);
         if (certChainArray == null || certChainArray.length == 0)
         {
             throw new SSLException("Could not read any certificates from the given PEM");
         }
 
-        KeyStore keyStore = KeyStore.getInstance(DEFAULT_TARGET_STORETYPE);
+        KeyStore keyStore = newKeyStore(DEFAULT_TARGET_STORETYPE);
         keyStore.load(null, null);
         for (int i = 0; i < certChainArray.length; i++)
         {
