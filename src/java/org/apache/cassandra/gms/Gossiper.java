@@ -2510,13 +2510,15 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
     }
 
     /**
-     * Blockingly wait for all live nodes to agree on the current schema version.
+     * Blockingly wait for all other live nodes to gossip the given schema version. The gossip state of this node is
+     * not checked: it may lag behind the local schema.
      *
      * @param maxWait maximum time to wait for schema agreement
      * @param unit TimeUnit of maxWait
+     * @param version supplies the version to wait for, or null while there is none; it is called on every check
      * @return true if agreement was reached, false if not
      */
-    public boolean waitForSchemaAgreement(long maxWait, TimeUnit unit, BooleanSupplier abortCondition)
+    public boolean waitForSchemaAgreement(long maxWait, TimeUnit unit, BooleanSupplier abortCondition, Supplier<UUID> version)
     {
         int waited = 0;
         int toWait = 50;
@@ -2525,7 +2527,7 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
 
         while (true)
         {
-            if (nodesAgreeOnSchema(members))
+            if (nodesAgreeOnSchema(members, version.get()))
                 return true;
 
             if (waited >= unit.toMillis(maxWait) || abortCondition.getAsBoolean())
@@ -2561,19 +2563,18 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
         return v != null && v.compareTo(referenceVersion) < 0;
     }
 
-    private boolean nodesAgreeOnSchema(Collection<InetAddressAndPort> nodes)
+    private boolean nodesAgreeOnSchema(Collection<InetAddressAndPort> nodes, @Nullable UUID expectedVersion)
     {
-        UUID expectedVersion = null;
+        if (null == expectedVersion)
+            return false;
 
         for (InetAddressAndPort node : nodes)
         {
+            if (node.equals(getBroadcastAddressAndPort()))
+                continue;
+
             EndpointState state = getEndpointStateForEndpoint(node);
-            UUID remoteVersion = state.getSchemaVersion();
-
-            if (null == expectedVersion)
-                expectedVersion = remoteVersion;
-
-            if (null == expectedVersion || !expectedVersion.equals(remoteVersion))
+            if (null == state || !expectedVersion.equals(state.getSchemaVersion()))
                 return false;
         }
 

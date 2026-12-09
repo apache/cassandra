@@ -21,9 +21,12 @@ package org.apache.cassandra.db.view;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+
+import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Function;
@@ -55,6 +58,7 @@ import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.io.sstable.ReducingKeyIterator;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.service.StorageProxy;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.FBUtilities;
@@ -129,10 +133,11 @@ public class ViewBuilderTask extends CompactionInfo.Holder implements Callable<L
 
         /*
          * It's possible for view building to start before MV creation got propagated to other nodes. For this reason
-         * we should wait for schema to converge before attempting to send any view mutations to other nodes, or else
-         * face UnknownTableException upon Mutation deserialization on the nodes that haven't processed the schema change.
+         * we should wait for the other nodes to gossip the local schema version with the view before attempting to send
+         * any view mutations to them, or else face UnknownTableException upon Mutation deserialization on the nodes that
+         * haven't processed the schema change, or mutations dropped by the nodes that haven't created the view table yet.
          */
-        boolean schemaConverged = Gossiper.instance.waitForSchemaAgreement(10, TimeUnit.SECONDS, () -> this.isStopped);
+        boolean schemaConverged = Gossiper.instance.waitForSchemaAgreement(10, TimeUnit.SECONDS, () -> this.isStopped, this::schemaVersionWithView);
         if (!schemaConverged)
             logger.warn("Failed to get schema to converge before building view {}.{}", baseCfs.getKeyspaceName(), view.name);
 
@@ -170,6 +175,17 @@ public class ViewBuilderTask extends CompactionInfo.Holder implements Callable<L
         finish();
 
         return keysBuilt;
+    }
+
+    /**
+     * The local schema version once it has the view, or null before: the build starts before the schema change that
+     * adds the view replaces the version.
+     */
+    @Nullable
+    private UUID schemaVersionWithView()
+    {
+        UUID version = Schema.instance.getVersion();
+        return version.equals(view.schemaVersionBeforeView) ? null : version;
     }
 
     private void finish()

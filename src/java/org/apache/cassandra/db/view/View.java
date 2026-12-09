@@ -24,12 +24,14 @@ import javax.annotation.Nullable;
 
 import com.google.common.collect.Iterables;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.*;
 import org.apache.cassandra.cql3.selection.RawSelector;
 import org.apache.cassandra.cql3.selection.Selectable;
 import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.*;
 import org.apache.cassandra.db.rows.*;
+import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
@@ -59,6 +61,13 @@ public class View
     public volatile List<ColumnMetadata> baseNonPKColumnsInViewPK;
     private ViewBuilder builder;
 
+    /**
+     * The local schema version when this node learnt of the view, or null if gossip was not running yet. The schema
+     * change that adds the view starts its build before it replaces this version with the one that has the view.
+     */
+    @Nullable
+    final UUID schemaVersionBeforeView;
+
     private SelectStatement select;
     private ReadQuery query;
 
@@ -66,6 +75,9 @@ public class View
     {
         this.baseCfs = baseCfs;
         this.name = definition.name();
+        this.schemaVersionBeforeView = DatabaseDescriptor.isDaemonInitialized() && Gossiper.instance.isEnabled()
+                                       ? Schema.instance.getVersion()
+                                       : null;
 
         updateDefinition(definition);
     }
