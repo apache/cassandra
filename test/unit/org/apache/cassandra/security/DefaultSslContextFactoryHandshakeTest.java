@@ -42,6 +42,7 @@ import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
 import io.netty.handler.ssl.SslHandler;
 import io.netty.handler.ssl.util.SelfSignedCertificate;
+import io.netty.util.ReferenceCountUtil;
 import org.apache.cassandra.config.DatabaseDescriptor;
 
 import static org.junit.Assert.assertEquals;
@@ -120,6 +121,8 @@ public class DefaultSslContextFactoryHandshakeTest
         {
             client.finishAndReleaseAll();
             server.finishAndReleaseAll();
+            ReferenceCountUtil.release(clientContext);
+            ReferenceCountUtil.release(serverContext);
         }
     }
 
