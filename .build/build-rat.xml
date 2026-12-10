@@ -86,6 +86,8 @@
                  <exclude NAME="CASSANDRA-14092.txt"/>
                  <exclude NAME="debian/TODO"/>
                  <exclude NAME="accord_demo.txt"/>
+                 <!-- third-party code, see LICENSE.txt -->
+                 <exclude NAME="modules/jamm/**"/>
                  <!-- legal files -->
                  <exclude NAME="NOTICE.txt"/>
                  <exclude NAME="LICENSE.txt"/>
