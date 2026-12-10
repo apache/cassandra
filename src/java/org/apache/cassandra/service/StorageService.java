@@ -96,7 +96,6 @@ import org.apache.cassandra.config.Config.PaxosStatePurging;
 import org.apache.cassandra.config.Converters;
 import org.apache.cassandra.config.DataStorageSpec;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.cql3.QueryHandler;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
@@ -224,7 +223,6 @@ import org.apache.cassandra.utils.ExecutorUtils;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.MBeanWrapper;
-import org.apache.cassandra.utils.MD5Digest;
 import org.apache.cassandra.utils.OutputHandler;
 import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.Throwables;
@@ -820,7 +818,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             BootstrapAndReplace.checkUnsafeReplace(shouldBootstrap());
         }
 
-        if (isReplacingSameAddress())
+        if (isReplacing() && isReplacingSameAddress())
         {
             BootstrapAndReplace.gossipStateToHibernate(ClusterMetadata.current(), ClusterMetadata.currentNullable().myNodeId());
             Gossiper.instance.start(SystemKeyspace.incrementAndGetGeneration(), false);
@@ -2825,14 +2823,6 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         return status.statusCode;
     }
 
-    public List<Pair<String, String>> getPreparedStatements()
-    {
-        List<Pair<String, String>> statements = new ArrayList<>();
-        for (Entry<MD5Digest, QueryHandler.Prepared> e : QueryProcessor.instance.getPreparedStatements().entrySet())
-            statements.add(Pair.create(e.getKey().toString(), e.getValue().rawCQLStatement));
-        return statements;
-    }
-
     @Override
     public void dropPreparedStatements(boolean memoryOnly)
     {
@@ -3892,9 +3882,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         assert !isShutdown;
         isShutdown = true;
 
-        Throwable preShutdownHookThrowable = Throwables.perform(null, preShutdownHooks.stream().map(h -> h::run));
-        if (preShutdownHookThrowable != null)
-            logger.error("Attempting to continue draining after pre-shutdown hooks returned exception", preShutdownHookThrowable);
+        runPreShutdownHooks();
 
         try
         {
@@ -3981,6 +3969,10 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             // we don't want to start any new compactions while we are draining
             disableAutoCompaction();
 
+            // AutoRepair has to stop before flushes and CommitLog.shutdownBlocking(),
+            // else in-flight repairs may block attempting to write to system tables
+            AutoRepair.instance.shutdownBlocking();
+
             // count CFs first, since forceFlush could block for the flushWriter to get a queue slot empty
             totalCFs = 0;
             for (Keyspace keyspace : Keyspace.nonLocalStrategy())
@@ -4039,8 +4031,6 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
             CommitLog.instance.shutdownBlocking();
 
-            AutoRepair.instance.shutdownBlocking();
-
             // wait for miscellaneous tasks like sstable and commitlog segment deletion
             ColumnFamilyStore.shutdownPostFlushExecutor();
 
@@ -4060,6 +4050,17 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
             try
             {
+                if (ClusterMetadataService.instance() != null)
+                {
+                    try
+                    {
+                        ClusterMetadataService.instance().shutdownLogTasksNow();
+                    }
+                    catch (TimeoutException e)
+                    {
+                        logger.warn("Timed out waiting for the cluster metadata log tasks to stop", e);
+                    }
+                }
                 // we are not shutting down ScheduledExecutors#scheduledFastTasks to be still able to progress time
                 // fast-tasks executor is shut down in StorageService's shutdown hook added to Runtime
                 ExecutorUtils.shutdownNowAndWait(1, MINUTES,
@@ -4110,6 +4111,13 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             return preShutdownHooks.add(hook);
 
         return false;
+    }
+
+    public void runPreShutdownHooks()
+    {
+        Throwable preShutdownHookThrowable = Throwables.perform(null, preShutdownHooks.stream().map(h -> h::run));
+        if (preShutdownHookThrowable != null)
+            logger.error("Attempting to continue draining after pre-shutdown hooks returned exception", preShutdownHookThrowable);
     }
 
     /**
@@ -5793,6 +5801,20 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     public void setNativeTransportTimeoutMillis(long deadlineMillis)
     {
         DatabaseDescriptor.setNativeTransportTimeout(deadlineMillis, MILLISECONDS);
+    }
+
+    @Override
+    public long getNativeTransportAuthTimeoutMillis()
+    {
+        return DatabaseDescriptor.nativeTransportAuthTimeout();
+    }
+
+    @Override
+    public void setNativeTransportAuthTimeoutMillis(long timeoutMillis)
+    {
+        long previous = DatabaseDescriptor.nativeTransportAuthTimeout();
+        DatabaseDescriptor.setNativeTransportAuthTimeout(timeoutMillis);
+        logger.info("Changed native_transport_auth_timeout from {}ms to {}ms", previous, timeoutMillis);
     }
 
     @Override

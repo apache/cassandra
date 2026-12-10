@@ -220,6 +220,7 @@ public class SEPExecutor implements LocalAwareExecutorPlus, SEPExecutorMBean
             finally
             {
                 taskHolder.setImmediateTask(previousTask);
+                onCompletion();
                 returnWorkPermit();
                 // we have to maintain our invariant of always scheduling after any work is performed
                 // in this case in particular we are not processing the rest of the queue anyway, and so

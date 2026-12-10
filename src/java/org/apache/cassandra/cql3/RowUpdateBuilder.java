@@ -53,6 +53,11 @@ public abstract class RowUpdateBuilder implements FunctionContext
         {
             super(metadata, clientState, options, timestamp, nowInSec, ttl, prefetchedRows);
         }
+
+        public RegularRowUpdateBuilder(TableMetadata metadata, ClientState clientState, QueryOptions options, long timestamp, long nowInSec, int ttl, Map<DecoratedKey, Partition> prefetchedRows, boolean tombstonesPrecedeWrites) throws InvalidRequestException
+        {
+            super(metadata, clientState, options, timestamp, nowInSec, ttl, prefetchedRows, tombstonesPrecedeWrites);
+        }
     }
 
     public static class NoTimeRowUpdateBuilder extends RowUpdateBuilder implements NoTimeFunctionContext
@@ -71,13 +76,15 @@ public abstract class RowUpdateBuilder implements FunctionContext
     public final long timestamp;
     public final int ttl;
 
-    private DeletionTime deletionTime;
+    private final DeletionTime deletionTime;
 
     // Holds data for operations that require a read-before-write. Will be null otherwise.
     private final Map<DecoratedKey, Partition> prefetchedRows;
 
     // The builder currently in use. Will alias either staticBuilder or regularBuilder, which are themselves built lazily.
     private Row.Builder builder;
+
+    private final boolean areValueSizeGuardrailsEnabled;
 
     protected RowUpdateBuilder(TableMetadata metadata,
                             ClientState clientState,
@@ -87,6 +94,22 @@ public abstract class RowUpdateBuilder implements FunctionContext
                             int ttl,
                             Map<DecoratedKey, Partition> prefetchedRows) throws InvalidRequestException
     {
+        this(metadata, clientState, options, timestamp, nowInSec, ttl, prefetchedRows, false);
+    }
+
+    /**
+     * @param tombstonesPrecedeWrites write all deletions at {@code timestamp - 1}, so that they never shadow writes from
+     *                                the same update (as {@link org.apache.cassandra.db.partitions.PartitionUpdate.Builder#updateTimesForAccord})
+     */
+    protected RowUpdateBuilder(TableMetadata metadata,
+                               ClientState clientState,
+                               QueryOptions options,
+                               long timestamp,
+                               long nowInSec,
+                               int ttl,
+                               Map<DecoratedKey, Partition> prefetchedRows,
+                               boolean tombstonesPrecedeWrites) throws InvalidRequestException
+    {
         this.metadata = metadata;
         this.options = options;
         this.clientState = clientState;
@@ -94,12 +117,18 @@ public abstract class RowUpdateBuilder implements FunctionContext
         this.timestamp = timestamp;
         this.ttl = ttl;
 
-        this.deletionTime = DeletionTime.build(timestamp, nowInSec);
+        long deletionTimestamp = tombstonesPrecedeWrites ? timestamp - 1 : timestamp;
+        this.deletionTime = DeletionTime.build(deletionTimestamp, nowInSec);
         this.prefetchedRows = prefetchedRows;
         // We use MIN_VALUE internally to mean the absence of of timestamp (in Selection, in sstable stats, ...), so exclude
         // it to avoid potential confusion.
         if (timestamp == Long.MIN_VALUE)
             throw new InvalidRequestException(String.format("Out of bound timestamp, must be in [%d, %d]", Long.MIN_VALUE + 1, Long.MAX_VALUE));
+
+        areValueSizeGuardrailsEnabled = Guardrails.columnValueSize.enabled(clientState)
+                                        || Guardrails.columnBlobValueSize.enabled(clientState)
+                                        || Guardrails.columnAsciiValueSize.enabled(clientState)
+                                        || Guardrails.columnTextAndVarcharValueSize.enabled(clientState);
     }
 
     @Override
@@ -171,10 +200,10 @@ public abstract class RowUpdateBuilder implements FunctionContext
         // that enabling or raising this threshold can prevent users from deleting set/map elements that were written
         // when the guardrail was disabled or with a lower value. Deleting the entire column, row or partition is always
         // allowed, since the tombstones created for those operations don't contain the CQL column values.
-        if (path != null && column.type.isMultiCell())
+        if (areValueSizeGuardrailsEnabled && path != null && column.type.isMultiCell())
             Guardrails.columnValueSize.guard(path.dataSize(), column.name.toString(), false, clientState);
 
-        builder.addCell(BufferCell.tombstone(column, timestamp, nowInSec, path));
+        builder.addCell(BufferCell.tombstone(column, deletionTime.markedForDeleteAt(), nowInSec, path));
     }
 
     public Cell<?> addCell(ColumnMetadata column, ByteBuffer value) throws InvalidRequestException
@@ -211,6 +240,9 @@ public abstract class RowUpdateBuilder implements FunctionContext
 
     private void validateCell(ColumnMetadata column, CellPath path, int valueSize)
     {
+        if (!areValueSizeGuardrailsEnabled)
+            return;
+
         // General column value size
         Guardrails.columnValueSize.guard(valueSize, column.name.toString(), false, clientState);
 
@@ -287,8 +319,8 @@ public abstract class RowUpdateBuilder implements FunctionContext
 
     public void setComplexDeletionTimeForOverwrite(ColumnMetadata column)
     {
-        DeletionTime deletionTime = deletionTime();
-        builder.addComplexDeletion(column, DeletionTime.build(deletionTime.markedForDeleteAt() - 1, deletionTime.localDeletionTime()));
+        // always timestamp - 1 (rather than relative to deletionTime()), as the overwritten collection's new elements are written at timestamp
+        builder.addComplexDeletion(column, DeletionTime.build(timestamp - 1, deletionTime().localDeletionTime()));
     }
 
     public Row buildRow()
@@ -300,8 +332,6 @@ public abstract class RowUpdateBuilder implements FunctionContext
 
     public DeletionTime deletionTime()
     {
-         if (deletionTime == null)
-             deletionTime = DeletionTime.build(timestamp, nowInSec);
          return deletionTime;
     }
 

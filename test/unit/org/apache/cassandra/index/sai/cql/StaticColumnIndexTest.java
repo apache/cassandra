@@ -18,13 +18,40 @@
 
 package org.apache.cassandra.index.sai.cql;
 
+import java.util.NoSuchElementException;
+import java.util.concurrent.atomic.AtomicBoolean;
+
 import org.junit.Test;
 
+import org.apache.cassandra.cql3.Operator;
+import org.apache.cassandra.db.Clustering;
+import org.apache.cassandra.db.DataRange;
+import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.PartitionRangeReadCommand;
+import org.apache.cassandra.db.RegularAndStaticColumns;
+import org.apache.cassandra.db.filter.ColumnFilter;
+import org.apache.cassandra.db.filter.DataLimits;
+import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.marshal.BytesType;
+import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.TimeType;
+import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.marshal.UUIDType;
+import org.apache.cassandra.db.partitions.PartitionIterator;
+import org.apache.cassandra.db.partitions.PartitionIterators;
+import org.apache.cassandra.db.rows.BTreeRow;
+import org.apache.cassandra.db.rows.BufferCell;
+import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.db.rows.RowIterator;
 import org.apache.cassandra.distributed.test.cql3.SingleNodeTableWalkTest;
+import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.sai.SAITester;
+import org.apache.cassandra.index.sai.plan.StorageAttachedIndexSearcher;
+import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.FBUtilities;
+
+import static org.junit.Assert.assertTrue;
 
 public class StaticColumnIndexTest extends SAITester
 {
@@ -116,7 +143,100 @@ public class StaticColumnIndexTest extends SAITester
                 "        {f0: 0x92c1497d7072b81c91}: [-7587541014989351350, -2813091340484612608]}, [{f0: true, f1: 41, f2: '쎺╇⒀왶'}, {f0: true, f1: -84, f2: '턺䋏篷'}], -1473884563651667176 + 128345915915881356) USING TIMESTAMP 9");
 
         beforeAndAfterFlush(() -> assertRows(execute("SELECT pk0, pk1, ck0, ck1 FROM %s WHERE s0 = (28387, {-1.18764904E-20}) AND pk1 = 00000000-0000-4000-ad00-000000000000 AND ck1 = 0xa06bb301 LIMIT 307 ALLOW FILTERING"),
-                                             row(TimeType.instance.fromString("03:36:30.876439626"), UUIDType.instance.fromString("00000000-0000-4000-ad00-000000000000"), 
+                                             row(TimeType.instance.fromString("03:36:30.876439626"), UUIDType.instance.fromString("00000000-0000-4000-ad00-000000000000"),
                                                  UUIDType.instance.fromString("00000000-0000-4000-9f00-000000000000"), BytesType.instance.fromString("a06bb301"))));
+    }
+
+    @Test
+    public void rejectedStaticOnlyRowIteratorIsClosed()
+    {
+        // Create a table with an analyzed static text column SAI index, build a read command
+        // with a static-only filter, and wrap a single non-matching static row iterator that tracks close().
+        createTable("CREATE TABLE %s (pk int, ck int, s text static, PRIMARY KEY (pk, ck))");
+        createIndex("CREATE INDEX ON %s(s) USING 'sai' WITH OPTIONS = {'case_sensitive': 'false'}");
+
+        TableMetadata metadata = currentTableMetadata();
+        ColumnMetadata staticCol = metadata.getColumn(UTF8Type.instance.decompose("s"));
+        RowFilter rowFilter = RowFilter.create(true);
+        rowFilter.add(staticCol, Operator.EQ, UTF8Type.instance.decompose("match"));
+
+        PartitionRangeReadCommand command = PartitionRangeReadCommand.create(metadata,
+                                                                             FBUtilities.nowInSeconds(),
+                                                                             ColumnFilter.all(metadata),
+                                                                             rowFilter,
+                                                                             DataLimits.NONE,
+                                                                             DataRange.allData(metadata.partitioner));
+
+        Index.Searcher searcher = command.indexSearcher();
+        assertTrue(searcher instanceof StorageAttachedIndexSearcher);
+
+        DecoratedKey key = metadata.partitioner.decorateKey(Int32Type.instance.decompose(1));
+        Row.Builder staticRowBuilder = BTreeRow.sortedBuilder();
+        staticRowBuilder.newRow(Clustering.STATIC_CLUSTERING);
+        staticRowBuilder.addCell(BufferCell.live(staticCol, FBUtilities.timestampMicros(), UTF8Type.instance.decompose("nomatch")));
+        Row nonMatchingStaticRow = staticRowBuilder.build();
+
+        AtomicBoolean delegateClosed = new AtomicBoolean(false);
+        RowIterator trackedDelegate = new RowIterator()
+        {
+            @Override
+            public TableMetadata metadata()
+            {
+                return metadata;
+            }
+
+            @Override
+            public boolean isReverseOrder()
+            {
+                return false;
+            }
+
+            @Override
+            public RegularAndStaticColumns columns()
+            {
+                return metadata.regularAndStaticColumns();
+            }
+
+            @Override
+            public DecoratedKey partitionKey()
+            {
+                return key;
+            }
+
+            @Override
+            public Row staticRow()
+            {
+                return nonMatchingStaticRow;
+            }
+
+            @Override
+            public void close()
+            {
+                delegateClosed.set(true);
+            }
+
+            @Override
+            public boolean hasNext()
+            {
+                return false;
+            }
+
+            @Override
+            public Row next()
+            {
+                throw new NoSuchElementException();
+            }
+        };
+
+        PartitionIterator input = PartitionIterators.singletonIterator(trackedDelegate);
+
+        try (PartitionIterator filtered = searcher.filterReplicaFilteringProtection(input))
+        {
+            // Consume the non-matching partition...
+            filtered.next();
+
+            // ...and then make sure it's closed here, before the try-with-resources block gets to it:
+            assertTrue(delegateClosed.get());
+        }
     }
 }

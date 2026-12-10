@@ -152,8 +152,33 @@ public abstract class AccordTestBase extends TestBaseImpl
     @AfterClass
     public static void teardown()
     {
-        if (SHARED_CLUSTER != null)
-            SHARED_CLUSTER.close();
+        if (SHARED_CLUSTER == null)
+            return;
+
+        // stop Accord progress logs first to avoid wasted work / log spam on shutdown
+        stopProgressLogs(SHARED_CLUSTER);
+        SHARED_CLUSTER.close();
+    }
+
+    protected static void stopProgressLogs(Cluster cluster)
+    {
+        for (IInvokableInstance instance : cluster)
+        {
+            if (instance.isShutdown())
+                continue;
+
+            try
+            {
+                instance.runOnInstance(() -> {
+                    if (AccordService.isStarted())
+                        AccordService.instance().node().commandStores().forAllUnsafe(cs -> cs.unsafeProgressLog().stop());
+                });
+            }
+            catch (Throwable t)
+            {
+                logger.warn("Could not stop the progress log before closing the cluster", t);
+            }
+        }
     }
 
     @Before
@@ -170,7 +195,12 @@ public abstract class AccordTestBase extends TestBaseImpl
     {
         SHARED_CLUSTER.filters().reset();
         for (IInvokableInstance instance : SHARED_CLUSTER)
-            instance.runOnInstance(() -> AccordService.instance().node().commandStores().forAllUnsafe(cs -> cs.unsafeProgressLog().start()));
+        {
+            instance.runOnInstance(() -> {
+                if (AccordService.isStarted())
+                    AccordService.instance().node().commandStores().forAllUnsafe(cs -> cs.unsafeProgressLog().start());
+            });
+        }
 
         truncateSystemTables();
 
@@ -570,7 +600,7 @@ public abstract class AccordTestBase extends TestBaseImpl
     {
         // ReferenceValue.Constant is used during migration, which means a case like "a += 1"
         // ReferenceValue.Substitution uses a LET reference, so rerunning would always just see the new state
-        long numConstants = update.getSubstitutions().stream()
+        long numConstants = update.getRefOps().stream()
                                   .filter(f -> f.getValue() instanceof ReferenceValue.Constant)
                                   .filter(f -> !f.getKind().name().contains("Setter"))
                                   .count();

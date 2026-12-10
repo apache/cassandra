@@ -18,8 +18,15 @@
 */
 package org.apache.cassandra.utils.concurrent;
 
+import java.lang.ref.PhantomReference;
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.net.URLClassLoader;
+import java.security.Provider;
 import java.time.Duration;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
@@ -38,10 +45,14 @@ import java.util.function.Function;
 import org.awaitility.Awaitility;
 import org.junit.Assert;
 import org.junit.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.dht.ByteOrderedPartitioner;
+import org.apache.cassandra.exceptions.UnaccessibleFieldException;
+import org.apache.cassandra.io.compress.ZstdCompressor;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.File;
@@ -55,6 +66,7 @@ import org.apache.cassandra.utils.concurrent.Ref.Visitor;
 import static org.apache.cassandra.config.CassandraRelevantProperties.JAVA_VERSION;
 import static org.apache.cassandra.utils.JavaUtils.parseJavaVersion;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SuppressWarnings({"unused", "unchecked", "rawtypes"})
 public class RefCountedTest
@@ -422,6 +434,52 @@ public class RefCountedTest
         Assert.assertTrue(visitor.haveLoops.isEmpty());
     }
 
+    @Test
+    public void testUnreadableFieldDoesNotAbortLeakDetection()
+    {
+        LambdaTestClass test = new LambdaTestClass();
+        // on JDK 17+ the andThen lambda is a hidden class in a package that is not opened, so its fields cannot be read
+        Function<Object, String> jdkLambda = Function.identity().andThen(Object::toString);
+        if (parseJavaVersion(JAVA_VERSION.getString()) >= 17)
+            assertThatThrownBy(() -> Ref.getFieldValue(jdkLambda, jdkLambda.getClass().getDeclaredFields()[0]))
+            .isInstanceOf(UnaccessibleFieldException.class);
+        LoopTidy tidier = new LoopTidy(new Object[]{ jdkLambda, test });
+        Ref<Object> ref = new Ref<>(test, tidier);
+        test.ref = ref; // the tidy strongly references its own Ref: tidier.holder -> test -> ref
+        try
+        {
+            Visitor visitor = new Visitor();
+            visitor.haveLoops = new HashSet<>();
+            visitor.run();
+            assertThat(visitor.haveLoops).as("the loop after the unreadable field must be detected").contains(ref.state.globalState);
+        }
+        finally
+        {
+            ref.close();
+        }
+    }
+
+    @Test
+    public void testGetFieldsSkipsClassesWhichAreNotTraversed()
+    {
+        assertThat(Ref.getFields(null)).isEmpty();
+        assertThat(Ref.getFields(PhantomReference.class)).isEmpty();
+        assertThat(Ref.getFields(Class.class)).isEmpty();
+        // java.lang.reflect.Member
+        assertThat(Ref.getFields(Field.class)).isEmpty();
+        assertThat(Ref.getFields(Method.class)).isEmpty();
+        assertThat(Ref.getFields(Constructor.class)).isEmpty();
+        // class loaders
+        assertThat(Ref.getFields(ClassLoader.class)).isEmpty();
+        assertThat(Ref.getFields(URLClassLoader.class)).isEmpty();
+        assertThat(Ref.getFields(ClassLoader.getSystemClassLoader().getClass())).isEmpty();
+        // security provider service
+        assertThat(Ref.getFields(Provider.Service.class)).isEmpty();
+
+        // but the fields of any other class are traversed
+        assertThat(Ref.getFields(LoopTidy.class)).extracting(Field::getName).containsExactly("holder");
+    }
+
     static class LambdaTestClassTidier implements RefCounted.Tidy
     {
         Runnable runOnClose;
@@ -464,6 +522,27 @@ public class RefCountedTest
         Runnable getRunOnCloseLambdaWithThis()
         {
             return () -> System.out.println(a);
+        }
+    }
+
+    static class LoopTidy implements RefCounted.Tidy
+    {
+        Object holder;
+
+        LoopTidy(Object holder)
+        {
+            this.holder = holder;
+        }
+
+        @Override
+        public void tidy()
+        {
+        }
+
+        @Override
+        public String name()
+        {
+            return "42";
         }
     }
 
@@ -559,6 +638,47 @@ public class RefCountedTest
         finally
         {
             Ref.ON_LEAK = prevOnLeak;
+        }
+    }
+
+    @Test
+    public void testVisitorDoesNotTraverseLoggerOrClassLoader()
+    {
+        Object compressor = ZstdCompressor.create(Collections.emptyMap());
+        ClassLoader classLoader = RefCountedTest.class.getClassLoader();
+        Logger logger = LoggerFactory.getLogger(RefCountedTest.class);
+        RefCounted.Tidy tidy = new RefCounted.Tidy()
+        {
+            final Object ref1 = compressor;
+            final ClassLoader ref2 = classLoader;
+            final Logger ref3 = logger;
+
+            @Override
+            public void tidy()
+            {
+            }
+
+            @Override
+            public String name()
+            {
+                return "logger-and-classloader-tidy";
+            }
+        };
+
+        assertThat(Ref.getFields(classLoader.getClass())).isEmpty();
+        assertThat(Ref.getFields(logger.getClass())).isEmpty();
+
+        Ref<Object> ref = new Ref<>(new Object(), tidy);
+        try
+        {
+            Visitor visitor = new Visitor();
+            visitor.visiting = ref.state.globalState;
+            visitor.traverse(tidy);
+            assertThat(visitor.visited.size()).isLessThan(50);
+        }
+        finally
+        {
+            ref.release();
         }
     }
 }

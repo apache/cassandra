@@ -44,6 +44,7 @@ import org.apache.cassandra.db.ClusteringComparator;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DataRange;
 import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.DeletionTime;
 import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.ReadExecutionController;
@@ -52,10 +53,12 @@ import org.apache.cassandra.db.Slices;
 import org.apache.cassandra.db.filter.ClusteringIndexFilter;
 import org.apache.cassandra.db.filter.ClusteringIndexNamesFilter;
 import org.apache.cassandra.db.filter.ClusteringIndexSliceFilter;
+import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.partitions.PartitionIterator;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.rows.AbstractUnfilteredRowIterator;
+import org.apache.cassandra.db.rows.RangeTombstoneMarker;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.RowIterator;
 import org.apache.cassandra.db.rows.Unfiltered;
@@ -461,10 +464,12 @@ public class StorageAttachedIndexSearcher implements Index.Searcher
          */
         private @Nonnull UnfilteredRowIterator iteratePartition(@Nonnull UnfilteredRowIterator startIter)
         {
+            // The declared columns() for the whole iterator must be a superset of the columns in every batch, so use 
+            // the fetched columns, or later rows can fail serialization.
             return new AbstractUnfilteredRowIterator(startIter.metadata(),
                                                      startIter.partitionKey(),
                                                      startIter.partitionLevelDeletion(),
-                                                     startIter.columns(),
+                                                     command.columnFilter().fetchedColumns(),
                                                      startIter.staticRow(),
                                                      startIter.isReverseOrder(),
                                                      startIter.stats())
@@ -530,8 +535,14 @@ public class StorageAttachedIndexSearcher implements Index.Searcher
     {
         Row staticRow = partition.staticRow();
         DecoratedKey partitionKey = partition.partitionKey();
+        TableMetadata metadata = partition.metadata();
         List<Unfiltered> matches = new ArrayList<>();
         boolean hasMatch = false;
+
+        // Track the deletion of any range tombstone we're currently inside, so we can fold it into matched rows. This
+        // provides enough information for RFP to correctly shadow stale rows from other replicas.
+        DeletionTime activeDeletion = DeletionTime.LIVE;
+        ColumnFilter allColumns = matchTombstones ? null : ColumnFilter.all(metadata);
 
         while (partition.hasNext())
         {
@@ -540,17 +551,34 @@ public class StorageAttachedIndexSearcher implements Index.Searcher
             if (unfiltered.isRow())
             {
                 context.rowsFiltered++;
+                Row row = (Row) unfiltered;
 
-                if (tree.isSatisfiedBy(partitionKey, (Row) unfiltered, staticRow))
+                if (tree.isSatisfiedBy(partitionKey, row, staticRow))
                 {
-                    matches.add(unfiltered);
+                    if (!matchTombstones && !activeDeletion.isLive())
+                        row = row.filter(allColumns, activeDeletion, true, metadata);
+
+                    matches.add(row);
                     hasMatch = true;
                 }
             }
-            else if (matchTombstones && unfiltered.isRangeTombstoneMarker())
+            else if (unfiltered.isRangeTombstoneMarker())
             {
-                // Note that range tombstones do not constitute matches, and will be discarded if no actual rows match.
-                matches.add(unfiltered);
+                if (matchTombstones)
+                {
+                    // Note that range tombstones do not constitute matches, and will be discarded if no actual rows match.
+                    matches.add(unfiltered);
+                }
+                else
+                {
+                    RangeTombstoneMarker marker = (RangeTombstoneMarker) unfiltered;
+                    boolean reversed = partition.isReverseOrder();
+
+                    if (marker.isClose(reversed))
+                        activeDeletion = DeletionTime.LIVE;
+                    if (marker.isOpen(reversed))
+                        activeDeletion = marker.openDeletionTime(reversed);
+                }
             }
         }
 
@@ -774,8 +802,14 @@ public class StorageAttachedIndexSearcher implements Index.Searcher
                 queryContext.partitionsRead++;
                 queryContext.checkpoint();
 
+                long startTimeNanos = Clock.Global.nanoTime();
+
                 // Scored queries do not involve RFP, and therefore can ignore range tombstones.
                 List<Unfiltered> clusters = filterPartition(partition, filterTree, queryContext, false);
+
+                // Note that we record the duration of the read after post-filtering, which actually
+                // materializes the rows from disk.
+                tableQueryMetrics.postFilteringReadLatency.update(Clock.Global.nanoTime() - startTimeNanos, TimeUnit.NANOSECONDS);
 
                 if (clusters == null)
                 {
@@ -829,6 +863,7 @@ public class StorageAttachedIndexSearcher implements Index.Searcher
         public void close()
         {
             FileUtils.closeQuietly(scoredPrimaryKeyIterator);
+            if (tableQueryMetrics != null) tableQueryMetrics.record(queryContext);
         }
     }
 
@@ -861,7 +896,14 @@ public class StorageAttachedIndexSearcher implements Index.Searcher
                 // If we only restrict static columns, and we pass the filter, simply pass through the delegate, as all
                 // non-static rows are matches. If we fail on the filter, no rows are matches, so return nothing.
                 if (!tree.restrictsNonStaticRow())
-                    return tree.isSatisfiedBy(delegate.partitionKey(), staticRow, staticRow) ? delegate : null;
+                {
+                    if (tree.isSatisfiedBy(delegate.partitionKey(), staticRow, staticRow))
+                        return delegate;
+
+                    // close the delegate first since we're not handing it off to the caller
+                    delegate.close();
+                    return null;
+                }
 
                 return new RowIterator()
                 {

@@ -144,6 +144,9 @@
     <!-- The number of active processors seen by JVM -->
     <property name="cassandra.test.processorCount" value="2"/>
 
+    <property name="accord.test.jvmargs"
+              value="-Daccord.paranoid=true -Daccord.paranoia.cpu=SUPERLINEAR -Daccord.paranoia.memory=LINEAR -Daccord.testing=true"/>
+
     <!-- skip flushing schema tables during tests -->
     <property name="cassandra.test.flush_local_schema_changes" value="false" />
 
@@ -549,6 +552,7 @@
 
     <target name="clean" description="Remove all locally created artifacts">
         <delete dir="${build.test.dir}" />
+        <delete dir="${autocomplete.dir}"/>
         <delete dir="${build.dir}/tmp" />
         <delete dir="${build.classes}" />
         <delete dir="${build.src.gen-java}" />
@@ -1051,7 +1055,7 @@
     </target>
 
     <target name="jar"
-            depends="_main-jar,build-test,stress-jar,fqltool-jar,simulator-jars,sstableloader-jar,write-poms"
+            depends="_main-jar,build-test,stress-jar,fqltool-jar,simulator-jars,sstableloader-jar,write-poms,gen-autocomplete"
             description="Assemble Cassandra JAR files">
     </target>
 
@@ -1059,7 +1063,10 @@
         The javadoc-jar target makes cassandra-javadoc.jar output required for publishing to Maven central repository.
     -->
     <target name="javadoc-jar" depends="javadoc" unless="no-javadoc" description="Assemble Cassandra JavaDoc JAR file">
-      <jar jarfile="${build.dir}/${final.name}-javadoc.jar" basedir="${javadoc.dir}"/>
+      <jar jarfile="${build.dir}/${final.name}-javadoc.jar" basedir="${javadoc.dir}">
+        <zipfileset file="LICENSE.txt" fullpath="META-INF/LICENSE.txt"/>
+        <zipfileset file="NOTICE.txt" fullpath="META-INF/NOTICE.txt"/>
+      </jar>
       <!-- javadoc task always rebuilds so might as well remove the generated docs to prevent
            being pulled into the distribution by accident -->
       <delete quiet="true" dir="${javadoc.dir}"/>
@@ -1076,6 +1083,8 @@
         <fileset dir="${build.src.gen-java}" defaultexcludes="yes">
           <include name="org/apache/**/*.java"/>
         </fileset>
+        <zipfileset file="LICENSE.txt" fullpath="META-INF/LICENSE.txt"/>
+        <zipfileset file="NOTICE.txt" fullpath="META-INF/NOTICE.txt"/>
       </jar>
     </target>
 
@@ -1126,6 +1135,7 @@
           <include name=".snyk" />
         </fileset>
       </copy>
+      <copy file="${autocomplete.dir}/nodetool" tofile="${dist.dir}/tools/autocomplete/nodetool"/>
       <copy todir="${dist.dir}/tools/bin">
         <fileset dir="${basedir}/tools/bin"/>
       </copy>
@@ -1434,7 +1444,11 @@
       <junit-timeout fork="on" forkmode="@{forkmode}" failureproperty="testfailed" maxmemory="@{maxmemory}" timeout="@{timeout}" showoutput="@{showoutput}">
         <formatter classname="org.apache.cassandra.CassandraXMLJUnitResultFormatter" extension=".xml" usefile="true"/>
         <formatter classname="org.apache.cassandra.CassandraBriefJUnitResultFormatter" usefile="false"/>
+        <!-- Same as cassandra-env.sh: glibc otherwise creates up to 8 arenas per host core, and the native memory they
+             retain (netty/direct buffer chunks) can push a test JVM past the CI container memory limit -->
+        <env key="MALLOC_ARENA_MAX" value="4"/>
         <jvmarg value="-Dstorage-config=${test.conf}"/>
+        <jvmarg value="-Dfile.encoding=UTF-8"/>
         <jvmarg value="-Djava.awt.headless=true"/>
         <!-- Cassandra 3.0+ needs <jvmarg line="... ${additionalagent}" /> here! (not value=) -->
         <jvmarg line="-javaagent:${build.dir.lib}/jars/jamm-${jamm.version}.jar ${additionalagent}" />
@@ -1464,6 +1478,7 @@
         <jvmarg value="-Dcassandra.keepBriefBrief=${cassandra.keepBriefBrief}" />
         <jvmarg value="-Dcassandra.strict.runtime.checks=true" />
         <jvmarg value="-Dcassandra.reads.thresholds.coordinator.defensive_checks_enabled=true" /> <!-- enable defensive checks -->
+        <jvmarg line="${accord.test.jvmargs}" />
         <jvmarg value="-Dcassandra.test.flush_local_schema_changes=${cassandra.test.flush_local_schema_changes}"/>
         <jvmarg value="-Dcassandra.test.messagingService.nonGracefulShutdown=${cassandra.test.messagingService.nonGracefulShutdown}"/>
         <jvmarg value="-Dcassandra.use_nix_recursive_delete=${cassandra.use_nix_recursive_delete}"/>
@@ -2101,7 +2116,9 @@
   <pathconvert property="_simulator.jvmargs_concat" refid="_simulator_jvmargs_items" pathsep=" "/>
 
   <target name="test-simulator-dtest" depends="maybe-build-test" description="Execute simulator dtests">
-    <testmacro inputdir="${test.simulator-test.src}" timeout="${test.simulation.timeout}" forkmode="perTest" showoutput="true" filter="**/test/${test.name}.java" maxmemory="8g">
+    <!-- match on the class name alone: not every simulator test lives in a package that ends in 'test'
+         (e.g. org.apache.cassandra.service.accord.execution), and a filter that assumed so silently ran nothing -->
+    <testmacro inputdir="${test.simulator-test.src}" timeout="${test.simulation.timeout}" forkmode="perTest" showoutput="true" filter="**/${test.name}.java" maxmemory="8g">
       <jvmarg line="${_simulator.jvmargs_concat}"/>
     </testmacro>
   </target>
@@ -2439,4 +2456,5 @@
   <import file="${build.helpers.dir}/build-sonar.xml"/>
   <import file="${build.helpers.dir}/build-accord.xml" />
   <import file="${basedir}/tools/sstableloader/build.xml"/>
+  <import file="${build.helpers.dir}/build-autocomplete.xml"/>
 </project>

@@ -22,6 +22,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.Operator;
@@ -80,6 +81,7 @@ public class FunctionColumnConstraint extends AbstractFunctionConstraint<Functio
     {
         super(relationType, term);
         this.function = function;
+        this.function.prepare(term);
         this.columnName = function.columnName;
     }
 
@@ -88,6 +90,16 @@ public class FunctionColumnConstraint extends AbstractFunctionConstraint<Functio
     {
         this.columnName = columnName;
         this.function.columnName = columnName;
+    }
+
+    @Override
+    public FunctionColumnConstraint copy()
+    {
+        // the function holds the column name and the state prepared from the term, so it is not shared either
+        ConstraintFunction functionCopy = ConstraintResolver.getConstraintFunction(function.name, function.rawArgs);
+        FunctionColumnConstraint copy = new FunctionColumnConstraint(functionCopy, relationType, term);
+        copy.setColumnName(columnName);
+        return copy;
     }
 
     public ConstraintFunction function()
@@ -210,7 +222,7 @@ public class FunctionColumnConstraint extends AbstractFunctionConstraint<Functio
             for (String arg : columnConstraint.function.args)
                 argsSizes += TypeSizes.sizeof(arg);
 
-            return TypeSizes.sizeof(columnConstraint.function.getClass().getName())
+            return TypeSizes.sizeof(columnConstraint.function.name)
                    + TypeSizes.sizeof(columnConstraint.function.args.size())
                    + argsSizes
                    + TypeSizes.sizeof(columnConstraint.term)
@@ -230,8 +242,14 @@ public class FunctionColumnConstraint extends AbstractFunctionConstraint<Functio
         FunctionColumnConstraint other = (FunctionColumnConstraint) o;
 
         return function.equals(other.function)
-               && columnName.equals(other.columnName)
+               && Objects.equals(columnName, other.columnName)
                && relationType == other.relationType
                && term.equals(other.term);
+    }
+
+    @Override
+    public int hashCode()
+    {
+        return Objects.hash(function, columnName, relationType, term);
     }
 }

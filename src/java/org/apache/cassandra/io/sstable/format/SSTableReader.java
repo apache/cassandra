@@ -41,7 +41,6 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import javax.annotation.Nullable;
 
 import com.clearspring.analytics.stream.cardinality.CardinalityMergeException;
-import com.clearspring.analytics.stream.cardinality.ICardinality;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Iterables;
@@ -87,6 +86,7 @@ import org.apache.cassandra.io.sstable.SSTableIdentityIterator;
 import org.apache.cassandra.io.sstable.SSTableReadsListener;
 import org.apache.cassandra.io.sstable.format.SSTableFormat.Components;
 import org.apache.cassandra.io.sstable.metadata.CompactionMetadata;
+import org.apache.cassandra.io.sstable.metadata.PartitionKeyUnion;
 import org.apache.cassandra.io.sstable.metadata.StatsMetadata;
 import org.apache.cassandra.io.util.ChannelProxy;
 import org.apache.cassandra.io.util.CheckedFunction;
@@ -310,10 +310,10 @@ public abstract class SSTableReader extends SSTable implements UnfilteredSource,
         long count = -1;
 
         if (Iterables.isEmpty(sstables))
-            return count;
+            return 0;
 
         boolean failed = false;
-        ICardinality cardinality = null;
+        PartitionKeyUnion partitionKeys = new PartitionKeyUnion();
         for (SSTableReader sstable : sstables)
         {
             if (sstable.openReason == OpenReason.EARLY)
@@ -331,10 +331,7 @@ public abstract class SSTableReader extends SSTable implements UnfilteredSource,
                     break;
                 }
 
-                if (cardinality == null)
-                    cardinality = metadata.cardinalityEstimator;
-                else
-                    cardinality = cardinality.merge(metadata.cardinalityEstimator);
+                partitionKeys.add(metadata.cardinalityEstimator);
             }
             catch (IOException e)
             {
@@ -349,8 +346,8 @@ public abstract class SSTableReader extends SSTable implements UnfilteredSource,
                 break;
             }
         }
-        if (cardinality != null && !failed)
-            count = cardinality.cardinality();
+        if (!partitionKeys.isEmpty() && !failed)
+            count = partitionKeys.cardinality();
 
         // if something went wrong above or cardinality is not available, calculate using index summary
         if (count < 0)
@@ -578,6 +575,14 @@ public abstract class SSTableReader extends SSTable implements UnfilteredSource,
         {
             return task.apply(descriptor);
         }
+    }
+
+    /**
+     * @return the thread-safe, per-descriptor coordination status between SAI index rebuilds and entire-SSTable streaming
+     */
+    public SSTableStreamRebuildState streamRebuildState()
+    {
+        return tidy.global.streamRebuildState;
     }
 
     public void setReplaced()
@@ -1445,19 +1450,25 @@ public abstract class SSTableReader extends SSTable implements UnfilteredSource,
         return openDataReaderInternal(diskAccessMode, null, true);
     }
 
+    public RandomAccessReader openDataReaderForScan(DiskAccessMode diskAccessMode, RateLimiter limiter)
+    {
+        assert limiter != null;
+        return openDataReaderInternal(diskAccessMode, limiter, true);
+    }
+
     private RandomAccessReader openDataReaderInternal(@Nullable DiskAccessMode diskAccessMode,
                                                       @Nullable RateLimiter limiter,
-                                                      boolean forScan)
+                                                      boolean isScan)
     {
         if (canReuseDfile(diskAccessMode))
-            return dfile.createReader(limiter, forScan, OnReaderClose.RETAIN_FILE_OPEN);
+            return dfile.createReader(limiter, isScan, OnReaderClose.RETAIN_FILE_OPEN);
 
         FileHandle handle = dfile.toBuilder()
                                  .withDiskAccessMode(diskAccessMode)
                                  .complete();
         try
         {
-            return handle.createReader(limiter, forScan, OnReaderClose.CLOSE_FILE);
+            return handle.createReader(limiter, isScan, OnReaderClose.CLOSE_FILE);
         }
         catch (Throwable t)
         {
@@ -1707,6 +1718,8 @@ public abstract class SSTableReader extends SSTable implements UnfilteredSource,
         private WeakReference<ScheduledFuture<?>> readMeterSyncFuture = NULL;
         // shared state managing if the logical sstable has been compacted; this is used in cleanup
         private volatile Runnable obsoletion;
+        // Coordination state for SAI index rebuilds and ZCS for this SSTable.
+        final SSTableStreamRebuildState streamRebuildState = new SSTableStreamRebuildState();
 
         GlobalTidy(final SSTableReader reader)
         {

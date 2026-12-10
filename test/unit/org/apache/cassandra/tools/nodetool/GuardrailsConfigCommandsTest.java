@@ -162,6 +162,27 @@ public class GuardrailsConfigCommandsTest extends CQLTester
     }
 
     @Test
+    public void testPageSizeInBytesThreshold()
+    {
+        String fail = getThreshold("page_size_in_bytes_fail_threshold");
+        String warn = getThreshold("page_size_in_bytes_warn_threshold");
+        try
+        {
+            setThresholds("page_size_in_bytes_threshold", "2MiB", "1MiB").asserts().success();
+            assertEquals("2MiB", getThreshold("page_size_in_bytes_fail_threshold"));
+            assertEquals("1MiB", getThreshold("page_size_in_bytes_warn_threshold"));
+
+            setThresholds("page_size_in_bytes_threshold", "null", "null").asserts().success();
+            assertEquals("null", getThreshold("page_size_in_bytes_fail_threshold"));
+            assertEquals("null", getThreshold("page_size_in_bytes_warn_threshold"));
+        }
+        finally
+        {
+            setThresholds("page_size_in_bytes_threshold", fail, warn).asserts().success();
+        }
+    }
+
+    @Test
     public void testParsedGuardrailNamesFromMBeanExistInCassandraYaml()
     {
         Set<String> configFieldNames = getConfigFieldNames();
@@ -172,9 +193,12 @@ public class GuardrailsConfigCommandsTest extends CQLTester
             for (Method method : entry.getValue())
             {
                 String guardrailName = GuardrailsConfigCommand.toSnakeCase(method.getName().substring(3));
-                if (entry.getValue().size() == 1)
+                // Thresholds are grouped under a collapsed "<name>_threshold" key that intentionally differs from
+                // the field name (e.g. "<name>_fail_threshold"), whether or not the guardrail has both warn and
+                // fail halves. Everything else keys directly by its field name.
+                boolean isThreshold = method.getName().endsWith("Threshold");
+                if (!isThreshold)
                     assertEquals(entry.getKey(), guardrailName);
-                // else it is threshold, so it does not match the key
 
                 // assert converted snake-case guardrail name is actually in Config / cassandra.yaml
                 assertTrue(configFieldNames.contains(guardrailName));
@@ -240,8 +264,10 @@ public class GuardrailsConfigCommandsTest extends CQLTester
     "materialized_views_per_table_threshold       [-1, -1]      \n" +
     "maximum_replication_factor_threshold         [-1, -1]      \n" +
     "maximum_timestamp_threshold                  [null, null]  \n" +
+    "minimum_cms_size_threshold                   -1            \n" +
     "minimum_replication_factor_threshold         [-1, -1]      \n" +
     "minimum_timestamp_threshold                  [null, null]  \n" +
+    "page_size_in_bytes_threshold                 [null, null]  \n" +
     "page_size_threshold                          [-1, -1]      \n" +
     "partition_keys_in_select_threshold           [-1, -1]      \n" +
     "partition_size_threshold                     [null, null]  \n" +
@@ -253,7 +279,8 @@ public class GuardrailsConfigCommandsTest extends CQLTester
     "sai_vector_term_size_threshold               [32KiB, 16KiB]\n" +
     "secondary_indexes_per_table_threshold        [-1, -1]      \n" +
     "tables_threshold                             [-1, -1]      \n" +
-    "vector_dimensions_threshold                  [-1, -1]      \n";
+    "vector_dimensions_threshold                  [-1, -1]      \n" +
+    "zstd_compression_level_threshold             [-1, -1]      \n";
 
     private static final String ALL_THRESHOLDS_GETTER_VERBOSE_OUTPUT =
     "collection_list_size_fail_threshold               null \n" +
@@ -290,10 +317,13 @@ public class GuardrailsConfigCommandsTest extends CQLTester
     "maximum_replication_factor_warn_threshold         -1   \n" +
     "maximum_timestamp_fail_threshold                  null \n" +
     "maximum_timestamp_warn_threshold                  null \n" +
+    "minimum_cms_size_fail_threshold                   -1   \n" +
     "minimum_replication_factor_fail_threshold         -1   \n" +
     "minimum_replication_factor_warn_threshold         -1   \n" +
     "minimum_timestamp_fail_threshold                  null \n" +
     "minimum_timestamp_warn_threshold                  null \n" +
+    "page_size_in_bytes_fail_threshold                 null \n" +
+    "page_size_in_bytes_warn_threshold                 null \n" +
     "page_size_fail_threshold                          -1   \n" +
     "page_size_warn_threshold                          -1   \n" +
     "partition_keys_in_select_fail_threshold           -1   \n" +
@@ -317,7 +347,9 @@ public class GuardrailsConfigCommandsTest extends CQLTester
     "tables_fail_threshold                             -1   \n" +
     "tables_warn_threshold                             -1   \n" +
     "vector_dimensions_fail_threshold                  -1   \n" +
-    "vector_dimensions_warn_threshold                  -1   \n";
+    "vector_dimensions_warn_threshold                  -1   \n" +
+    "zstd_compression_level_fail_threshold             -1   \n" +
+    "zstd_compression_level_warn_threshold             -1   \n";
 
     private static final String ALL_VALUES_GETTER_OUTPUT =
     "keyspace_properties_disallowed               []   \n" +

@@ -52,6 +52,7 @@ import org.apache.cassandra.cql3.ColumnSpecification;
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.ResultSet;
 import org.apache.cassandra.cql3.VariableSpecifications;
+import org.apache.cassandra.cql3.statements.ModificationStatement.DiskUsageCheck;
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.DecoratedKey;
@@ -72,9 +73,9 @@ import org.apache.cassandra.metrics.ClientRequestSizeMetrics;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.service.AccordTimestamps;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.ClientWarn;
-import org.apache.cassandra.service.PreserveTimestamp;
 import org.apache.cassandra.service.QueryState;
 import org.apache.cassandra.service.StorageProxy;
 import org.apache.cassandra.service.TimestampSource;
@@ -243,8 +244,9 @@ public class BatchStatement implements CQLStatement.CompositeCQLStatement
     @Override
     public void authorize(ClientState state) throws InvalidRequestException, UnauthorizedException
     {
+        ModificationStatement.TableAuthorizationState authorizationState = new ModificationStatement.TableAuthorizationState();
         for (ModificationStatement statement : statements)
-            statement.authorize(state);
+            statement.authorize(state, authorizationState);
     }
 
     // Validates a prepared batch statement without validating its nested statements.
@@ -511,8 +513,11 @@ public class BatchStatement implements CQLStatement.CompositeCQLStatement
                                                                options.getSerialConsistency()),
                                                     clientState);
 
-        for (int i = 0; i < statements.size(); i++ )
-            statements.get(i).validateDiskUsage(options.forStatement(i), clientState);
+        // resolved once for the whole batch, the guardrail checks are not cheap enough to repeat per statement
+        DiskUsageCheck diskUsageCheck = ModificationStatement.diskUsageCheck(clientState);
+        if (diskUsageCheck != DiskUsageCheck.NONE)
+            for (int i = 0; i < statements.size(); i++)
+                statements.get(i).validateDiskUsage(options.forStatement(i), clientState, diskUsageCheck);
 
         if (hasConditions)
             return executeWithConditions(options, queryState, requestTime);
@@ -521,28 +526,28 @@ public class BatchStatement implements CQLStatement.CompositeCQLStatement
             executeInternalWithoutCondition(queryState, options, requestTime);
         else
         {
-            PreserveTimestamp preserveTimestamp;
+            AccordTimestamps accordTimestamps;
             TimestampSource.Collector collector;
             if (attrs.isTimestampSet())
             {
-                preserveTimestamp = PreserveTimestamp.yes;
+                accordTimestamps = AccordTimestamps.DECLARED;
                 collector = null;
             }
             else
             {
-                preserveTimestamp = PreserveTimestamp.no;
+                accordTimestamps = AccordTimestamps.OVERWRITE;
                 collector = new TimestampSource.Collector();
             }
             List<? extends IMutation> mutations = getMutations(clientState, options, false, timestamp, nowInSeconds, requestTime, collector);
             if (!mutations.isEmpty() && collector != null)
-                preserveTimestamp = preserveTimestamp.merge(collector.get());
-            executeWithoutConditions(mutations, options.getConsistency(), requestTime, preserveTimestamp);
+                accordTimestamps = accordTimestamps.merge(collector.get());
+            executeWithoutConditions(mutations, options.getConsistency(), requestTime, accordTimestamps);
         }
 
         return new ResultMessage.Void();
     }
 
-    private void executeWithoutConditions(List<? extends IMutation> mutations, ConsistencyLevel cl, Dispatcher.RequestTime requestTime, PreserveTimestamp preserveTimestamp) throws RequestExecutionException, RequestValidationException
+    private void executeWithoutConditions(List<? extends IMutation> mutations, ConsistencyLevel cl, Dispatcher.RequestTime requestTime, AccordTimestamps accordTimestamps) throws RequestExecutionException, RequestValidationException
     {
         if (mutations.isEmpty())
             return;
@@ -556,7 +561,7 @@ public class BatchStatement implements CQLStatement.CompositeCQLStatement
         // tables to go through the batch log in order to preserve all or nothing application
         // see CASSANDRA-20588 for more details
         boolean mutateAtomic = (isLogged() && mutations.size() > 1) || (isSingleTokenStatementSpanningAccordAndNonAccordTables(ClusterMetadata.current(), mutations.get(0)));
-        StorageProxy.mutateWithTriggers(mutations, cl, mutateAtomic, requestTime, preserveTimestamp);
+        StorageProxy.mutateWithTriggers(mutations, cl, mutateAtomic, requestTime, accordTimestamps);
         ClientRequestSizeMetrics.recordRowAndColumnCountMetrics(mutations);
     }
 
