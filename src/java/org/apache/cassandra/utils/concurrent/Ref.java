@@ -26,6 +26,7 @@ import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
+import java.security.Provider;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -576,7 +577,7 @@ public final class Ref<T> implements RefCounted<T>
 
                 Object nextObject = getFieldValue(o, nextField);
                 if (nextObject != null)
-                    return Pair.create(getFieldValue(o, nextField), nextField);
+                    return Pair.create(nextObject, nextField);
             }
         }
 
@@ -704,6 +705,11 @@ public final class Ref<T> implements RefCounted<T>
                 {
                     NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, 5, TimeUnit.MINUTES, "Could not fully check for self-referential leaks", e);
                 }
+                catch (UnaccessibleFieldException e)
+                {
+                    NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 5, TimeUnit.MINUTES,
+                                     "Could not fully check for self-referential leaks, skipped a field which can't be read", e);
+                }
             }
         }
     }
@@ -711,7 +717,8 @@ public final class Ref<T> implements RefCounted<T>
     static final Map<Class<?>, List<Field>> fieldMap = new HashMap<>();
     static List<Field> getFields(Class<?> clazz)
     {
-        if (clazz == null || clazz == PhantomReference.class || clazz == Class.class || java.lang.reflect.Member.class.isAssignableFrom(clazz))
+        if (clazz == null || clazz == PhantomReference.class || clazz == Class.class || java.lang.reflect.Member.class.isAssignableFrom(clazz)
+            || ClassLoader.class.isAssignableFrom(clazz) || Logger.class.isAssignableFrom(clazz) || Provider.Service.class.isAssignableFrom(clazz))
             return emptyList();
         List<Field> fields = fieldMap.get(clazz);
         if (fields != null)

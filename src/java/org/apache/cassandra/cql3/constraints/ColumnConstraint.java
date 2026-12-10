@@ -47,6 +47,15 @@ public abstract class ColumnConstraint<T>
         this.columnName = columnName;
     }
 
+    /**
+     * Returns a copy of this constraint which shares no mutable state with it. The column name and the state
+     * computed by {@link #prepare(AbstractType)} are mutable, so a constraint must not be shared between two columns
+     * which differ in their name or type. The copy has the column name of this constraint and it is not prepared.
+     *
+     * @return copy of this constraint
+     */
+    public abstract ColumnConstraint<T> copy();
+
     // Enum containing all the possible constraint serializers to help with serialization/deserialization
     // of constraints.
     public enum ConstraintType
@@ -130,6 +139,18 @@ public abstract class ColumnConstraint<T>
      * {@code columnValue} is by default guaranteed to not represent CQL value of 'null'.
      */
     protected abstract void internalEvaluate(AbstractType<?> valueType, ByteBuffer columnValue);
+
+    /**
+     * Pre-computes state that depends on the type of the column. Called when the column is created, whether from CQL or
+     * read back from cluster metadata, which is not validated. A constraint that cannot be prepared is rejected later
+     * by {@link #validate(ColumnMetadata)}.
+     *
+     * @param columnType type of the column in which the constraint is defined.
+     */
+    public void prepare(AbstractType<?> columnType)
+    {
+        // Do nothing
+    }
 
     /**
      * Method to validate the condition. This method is called when creating constraint via CQL.

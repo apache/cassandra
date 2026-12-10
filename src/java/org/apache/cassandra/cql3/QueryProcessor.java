@@ -20,7 +20,6 @@ package org.apache.cassandra.cql3;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -270,11 +269,6 @@ public class QueryProcessor implements QueryHandler
     {
         preparedStatements.invalidate(id);
         SystemKeyspace.removePreparedStatement(id);
-    }
-
-    public HashMap<MD5Digest, Prepared> getPreparedStatements()
-    {
-        return new HashMap<>(preparedStatements.asMap());
     }
 
     public Prepared getPrepared(MD5Digest id)
@@ -623,7 +617,7 @@ public class QueryProcessor implements QueryHandler
             return null;
     }
 
-    public static UntypedResultSet executeInternalWithPaging(String query, int pageSize, Object... values)
+    public static UntypedResultSet executeInternalWithPaging(String query, PageSize pageSize, Object... values)
     {
         Prepared prepared = prepareInternal(query);
 
@@ -631,12 +625,12 @@ public class QueryProcessor implements QueryHandler
     }
 
     /**
-     * Executes with a non-prepared statement using paging.  Generally {@link #executeInternalWithPaging(String, int, Object...)}
+     * Executes with a non-prepared statement using paging.  Generally {@link #executeInternalWithPaging(String, PageSize, Object...)}
      * should be used instead of this, but this may be used in niche cases like
      * {@link SystemKeyspace#loadPreparedStatement(MD5Digest, SystemKeyspace.TriFunction)} where prepared statements are
      * being loaded into {@link #preparedStatements} so it doesn't make sense to prepare a statement in this context.
      */
-    public static UntypedResultSet executeOnceInternalWithPaging(String query, int pageSize, Object... values)
+    public static UntypedResultSet executeOnceInternalWithPaging(String query, PageSize pageSize, Object... values)
     {
         QueryState queryState = internalQueryState();
         CQLStatement statement = parseStatement(query, queryState.getClientState());
@@ -645,7 +639,7 @@ public class QueryProcessor implements QueryHandler
         return executeInternalWithPaging(statement, pageSize, values);
     }
 
-    private static UntypedResultSet executeInternalWithPaging(CQLStatement statement, int pageSize, Object... values)
+    private static UntypedResultSet executeInternalWithPaging(CQLStatement statement, PageSize pageSize, Object... values)
     {
         if (!(statement instanceof SelectStatement))
             throw new IllegalArgumentException("Only SELECTs can be paged");

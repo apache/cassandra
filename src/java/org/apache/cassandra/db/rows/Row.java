@@ -27,8 +27,6 @@ import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
-import javax.annotation.Nonnull;
-
 import com.google.common.base.Function;
 
 import org.apache.cassandra.cache.IMeasurableMemory;
@@ -130,7 +128,7 @@ public interface Row extends Unfiltered, Iterable<ColumnData>, IMeasurableMemory
 
     /**
      * Whether the row has some live information (i.e. it's not just deletion informations).
-     * 
+     *
      * @param nowInSec the current time to decide what is deleted and what isn't
      * @param enforceStrictLiveness whether the row should be purged if there is no PK liveness info,
      *                              normally retrieved from {@link TableMetadata#enforceStrictLiveness()}
@@ -324,7 +322,11 @@ public interface Row extends Unfiltered, Iterable<ColumnData>, IMeasurableMemory
      */
     public Row updateAllTimestamp(long newTimestamp);
 
-    public Row updateTimesAndPathsForAccord(@Nonnull Function<Cell, CellPath> cellToMaybeNewListPath, long newTimestamp, long newLocalDeletionTime);
+    /**
+     * Return a copy with all time data updated to the provided newTimestamp and nowInSec.
+     * Any local deletion/expiration time is re-derived from nowInSec (and the ttl()), so existing times are ignored.
+     */
+    public Row updateTimesForAccord(long newTimestamp, long nowInSec);
 
     /**
      * Returns a copy of this row with the new deletion as row deletion if it is more recent
@@ -339,6 +341,14 @@ public interface Row extends Unfiltered, Iterable<ColumnData>, IMeasurableMemory
     public Row withRowDeletion(DeletionTime deletion);
 
     public int dataSize();
+
+    /**
+     * Returns the size in bytes of data live at {@code nowInSec}.
+     *
+     * @param nowInSec the query timestamp in seconds
+     * @return the live data size in bytes
+     */
+    int liveDataSize(long nowInSec);
 
     public long unsharedHeapSizeExcludingData();
 
@@ -384,6 +394,8 @@ public interface Row extends Unfiltered, Iterable<ColumnData>, IMeasurableMemory
      * deletion is preserved and such cells are removed.
      * <p>
      * Currently, the only use of shadowable row deletions is Materialized Views, see CASSANDRA-10261.
+     *
+     * TODO (expected): shadowable is deprecated; we should avoid allocating a wrapper object for the normal case where !isShadowable
      */
     public static class Deletion
     {
