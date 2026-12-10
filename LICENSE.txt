@@ -225,6 +225,10 @@
    copyright Roger Kapsi and Sam Berlin, which is available under an
    Apache License version 2.
 
+   This product bundles code (modules/jamm) from jamm 0.4.0
+   (https://github.com/jbellis/jamm), which is available under an
+   Apache License version 2.
+
    This product bundles a file (VIntCoding.java) from Protocol Buffers
    copyright Google Inc., which is available under a BSD license.
 
