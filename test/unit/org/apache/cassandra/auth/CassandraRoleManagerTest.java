@@ -21,7 +21,11 @@ package org.apache.cassandra.auth;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.LongSupplier;
 
 import org.assertj.core.api.Assertions;
 import org.junit.Before;
@@ -37,6 +41,7 @@ import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.exceptions.OverloadedException;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.utils.concurrent.CountDownLatch;
 
 import static org.apache.cassandra.auth.AuthTestUtils.ALL_ROLES;
 import static org.apache.cassandra.auth.AuthTestUtils.ROLE_A;
@@ -50,6 +55,7 @@ import static org.apache.cassandra.auth.AuthTestUtils.ROLE_C_2;
 import static org.apache.cassandra.auth.AuthTestUtils.ROLE_C_3;
 import static org.apache.cassandra.auth.AuthTestUtils.getRolesReadCount;
 import static org.apache.cassandra.auth.AuthTestUtils.grantRolesTo;
+import static org.apache.cassandra.utils.concurrent.CountDownLatch.newCountDownLatch;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -262,9 +268,72 @@ public class CassandraRoleManagerTest
         Assertions.assertThat(numDisconnectAttempts.get()).isLessThan(30);
 
         crm.setInvalidClientDisconnectPeriodMillis(0);
+        // A run that already passed its generation check may still finish; let it complete before counting
+        Thread.sleep(500);
         int totalDisconnectAttempts = numDisconnectAttempts.get();
         Thread.sleep(3_000);
         Assertions.assertThat(numDisconnectAttempts.get()).isEqualTo(totalDisconnectAttempts);
+    }
+
+    @Test
+    public void disableWhileDisconnectTaskRunningStopsTask()
+    {
+        CountDownLatch firstRunStarted = newCountDownLatch(1);
+        CountDownLatch releaseFirstRun = newCountDownLatch(1);
+        CountDownLatch ranAfterDisable = newCountDownLatch(1);
+        AtomicInteger numDisconnectAttempts = new AtomicInteger();
+        AtomicBoolean testDone = new AtomicBoolean();
+
+        Map<String, String> params = Map.of(
+            CassandraRoleManager.PARAM_INVALID_ROLE_DISCONNECT_TASK_PERIOD, "100ms",
+            CassandraRoleManager.PARAM_INVALID_ROLE_DISCONNECT_TASK_MAX_JITTER, "1ms"
+        );
+
+        CassandraRoleManager crm = new CassandraRoleManager(params) {
+            @Override
+            protected void disconnectInvalidRoles()
+            {
+                if (numDisconnectAttempts.incrementAndGet() == 1)
+                {
+                    // Park the first run inside the task, before it reschedules itself
+                    firstRunStarted.decrement();
+                    releaseFirstRun.awaitUninterruptibly();
+                }
+                else
+                {
+                    ranAfterDisable.decrement();
+                }
+            }
+
+            @Override
+            protected void invalidRoleDisconnectTask(long generation, LongSupplier delayMillis, ScheduledExecutorService executor)
+            {
+                // Stop a leaked chain once the test is over
+                if (!testDone.get())
+                    super.invalidRoleDisconnectTask(generation, delayMillis, executor);
+            }
+        };
+
+        try
+        {
+            crm.scheduleDisconnectInvalidRoleTask();
+            Assertions.assertThat(firstRunStarted.awaitUninterruptibly(10, TimeUnit.SECONDS)).isTrue();
+
+            // Disable while the first run is in flight; its self-reschedule must not survive this
+            crm.setInvalidClientDisconnectPeriodMillis(0);
+            releaseFirstRun.decrement();
+
+            // Period is 100-101ms, so a leaked chain would run again well within this wait
+            Assertions.assertThat(ranAfterDisable.awaitUninterruptibly(1, TimeUnit.SECONDS))
+                      .as("disconnect task ran after being disabled")
+                      .isFalse();
+            Assertions.assertThat(numDisconnectAttempts.get()).isEqualTo(1);
+        }
+        finally
+        {
+            testDone.set(true);
+            releaseFirstRun.decrement();
+        }
     }
 
     @Test
