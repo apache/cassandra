@@ -59,7 +59,7 @@ public class ValidationManager
 
         // The repair coordinator must hold RF trees in memory at once, so a given validation compaction can only
         // use 1 / RF of the allowed space.
-        long availableBytes = (DatabaseDescriptor.getRepairSessionSpaceInMiB() * 1048576) /
+        long availableBytes = (DatabaseDescriptor.getRepairSessionSpaceInMiB() * 1048576L) /
                               cfs.keyspace.getReplicationStrategy().getReplicationFactor().allReplicas;
 
         for (Range<Token> range : ranges)
@@ -68,7 +68,7 @@ public class ValidationManager
             double rangeOwningRatio = allPartitions > 0 ? (double)numPartitions / allPartitions : 0;
             // determine max tree depth proportional to range size to avoid blowing up memory with multiple tress,
             // capping at a depth that does not exceed our memory budget (CASSANDRA-11390, CASSANDRA-14096)
-            int rangeAvailableBytes = Math.max(1, (int) (rangeOwningRatio * availableBytes));
+            long rangeAvailableBytes = Math.max(1, (long) (rangeOwningRatio * availableBytes));
             // Try to estimate max tree depth that fits the space budget assuming hashes of 256 bits = 32 bytes
             // note that estimatedMaxDepthForBytes cannot return a number lower than 1
             int estimatedMaxDepth = MerkleTree.estimatedMaxDepthForBytes(cfs.getPartitioner(), rangeAvailableBytes, 32);
