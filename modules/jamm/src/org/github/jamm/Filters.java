@@ -20,6 +20,8 @@ public final class Filters
      */
     private static final String OUTER_CLASS_REFERENCE = "this\\$[0-9]+";
 
+    private static final String THREAD_FIELD_HOLDER_CLASS_NAME = "java.lang.Thread$FieldHolder";
+
     private static final List<String> CLEANER_FIELDS_TO_IGNORE = Arrays.asList("queue", "prev", "next");
 
     private static final Class<?> CLEANER_CLASS = getCleanerClass();
@@ -71,8 +73,10 @@ public final class Filters
 
     /**
      * Filter excluding the {@code group} field from thread classes as that field holds the references to all the other threads from the group to which the thread belongs. 
+     * From Java 19 the field is in {@code Thread.FieldHolder}.
      */
-    public static final FieldFilter IGNORE_THREAD_FIELDS = (c, f) -> c.equals(Thread.class) && "group".equals(f.getName()) ;
+    public static final FieldFilter IGNORE_THREAD_FIELDS = (c, f) -> "group".equals(f.getName())
+                                                                && (f.getDeclaringClass().equals(Thread.class) || THREAD_FIELD_HOLDER_CLASS_NAME.equals(f.getDeclaringClass().getName()));
 
     /**
      * Filter excluding the outer class reference from non-static inner classes.
