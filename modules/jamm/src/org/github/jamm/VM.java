@@ -88,7 +88,23 @@ public final class VM
     public static boolean useCompressedClassPointers() {
 
         String useCompressedClassPointers = getVMOption("UseCompressedClassPointers");
-        return useCompressedClassPointers == null ? useCompressedOops() : Boolean.parseBoolean(useCompressedClassPointers);
+        if (useCompressedClassPointers != null)
+            return Boolean.parseBoolean(useCompressedClassPointers);
+
+        // Since Java 15 compressed class pointers no longer depend on compressed oops, and the option is deprecated
+        // in Java 25 to be removed later, when compressed class pointers are always used.
+        return majorJavaVersion() >= 15 || useCompressedOops();
+    }
+
+    /**
+     * Checks if the JVM uses compact object headers, where the class pointer is stored in the mark word (Java 24+).
+     *
+     * @return {@code true} if the JVM uses compact object headers {@code false} otherwise.
+     */
+    public static boolean useCompactObjectHeaders() {
+
+        String useCompactObjectHeaders = getVMOption("UseCompactObjectHeaders");
+        return useCompactObjectHeaders == null ? false : Boolean.parseBoolean(useCompactObjectHeaders);
     }
 
     /**
@@ -112,7 +128,7 @@ public final class VM
     /**
      * Returns the feature-release number of the running JVM (e.g. {@code 8}, {@code 15}, {@code 25}).
      */
-    private static int majorJavaVersion() {
+    static int majorJavaVersion() {
 
         String version = System.getProperty("java.specification.version");
         if (version.startsWith("1."))

@@ -76,13 +76,17 @@ public interface MemoryLayoutSpecification {
 
             // Prior to Java 15, the use of compressed class pointers assumed the use of compressed oops.
             // This was changed in Java 15 by JDK-8241825 (https://bugs.openjdk.org/browse/JDK-8241825).
-            objectHeaderSize = VM.useCompressedClassPointers() ? 12  // mark word (8 bytes) + class word (4 bytes)
+            objectHeaderSize = VM.useCompactObjectHeaders() ? 8 // mark word holding the class pointer (8 bytes)
+                             : VM.useCompressedClassPointers() ? 12  // mark word (8 bytes) + class word (4 bytes)
                                                                : 16; // mark word (8 bytes) + class word (8 bytes)
         }
 
         final int objectAlignment = VM.getObjectAlignmentInBytes();
         final int arrayLength = 4; // space in bytes used to store the array length after the mark and class word
-        final int arrayHeaderSize = MathUtils.roundTo(objectHeaderSize + arrayLength, heapWordSize);
+        // Since Java 23 (JDK-8139457) only arrays of 8-byte elements have their base aligned to 8 bytes. As the object
+        // alignment is at least 8 bytes, using the unaligned base gives the same array sizes for those arrays too.
+        final int arrayHeaderSize = VM.majorJavaVersion() >= 23 ? objectHeaderSize + arrayLength
+                                                                : MathUtils.roundTo(objectHeaderSize + arrayLength, heapWordSize);
         final int contendedPaddingWidth = VM.contendedPaddingWidth();
 
         return new MemoryLayoutSpecification() {
