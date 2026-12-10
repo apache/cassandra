@@ -5,6 +5,7 @@ import java.lang.ref.ReferenceQueue;
 import java.lang.ref.SoftReference;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Date;
 import java.util.function.Predicate;
 
@@ -18,6 +19,7 @@ import org.github.jamm.testedclasses.PublicClassWithPackageProtectedClassField;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertTrue;
 
 @RunWith(Parameterized.class)
 public class MemoryMeterTest {
@@ -121,6 +123,23 @@ public class MemoryMeterTest {
 
         assertNotEquals(classFieldSize, meter.measureDeep(new HasClassField()));
         assertNotEquals(enumFieldSize, meter.measureDeep(new HasEnumField()));
+    }
+
+    @Test
+    public void testIgnoreThreadGroup() {
+        MemoryMeter meter = MemoryMeter.builder().withGuessing(guess).build();
+
+        ThreadGroup group = new ThreadGroup(String.join("", Collections.nCopies(10_000, "g")));
+        long groupNameSize = meter.measureDeep(group.getName());
+
+        assertTrue(meter.measureDeep(new Thread(group, "t")) < groupNameSize);
+        assertTrue(meter.measureDeep(new GroupThread(group)) < groupNameSize);
+    }
+
+    private static class GroupThread extends Thread {
+        GroupThread(ThreadGroup group) {
+            super(group, "t");
+        }
     }
 
     @Test
