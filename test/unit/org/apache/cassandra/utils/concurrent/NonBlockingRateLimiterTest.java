@@ -151,4 +151,15 @@ public class NonBlockingRateLimiterTest
     {
         new NonBlockingRateLimiter(-1, 0, Ticker.systemTicker());
     }
+
+    @Test
+    public void testReset()
+    {
+        NonBlockingRateLimiter limiter = new NonBlockingRateLimiter(1, 0, TICKER);
+        assertTrue(limiter.tryReserve());
+        assertFalse(limiter.tryReserve());
+
+        limiter.reset();
+        assertTrue(limiter.tryReserve());
+    }
 }
