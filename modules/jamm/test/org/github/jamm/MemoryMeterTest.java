@@ -149,7 +149,8 @@ public class MemoryMeterTest {
         assertEquals(refShallowSize,  meterIgnoring.measureDeep(ref));
 
         // SoftReference + deep queue + referent
-        long deepSize = refShallowSize + meterMeasuring.measureDeep(new ReferenceQueue<Object>()) + meterMeasuring.measure(new Date());
+        long nullQueueSize = nullQueueSize(meterMeasuring);
+        long deepSize = refShallowSize + nullQueueSize + meterMeasuring.measure(new Date());
         assertEquals(deepSize,  meterMeasuring.measureDeep(ref));
 
         HasReferenceField hasReferenceField = new HasReferenceField(ref);
@@ -157,7 +158,7 @@ public class MemoryMeterTest {
         assertEquals(refShallowSize + hasReferenceFieldShallowSize, meterIgnoring.measureDeep(hasReferenceField));
 
         // HasReferenceField + SoftReference + deep queue + referent
-        deepSize = hasReferenceFieldShallowSize + refShallowSize + meterMeasuring.measureDeep(new ReferenceQueue<Object>()) + meterMeasuring.measure(new Date());
+        deepSize = hasReferenceFieldShallowSize + refShallowSize + nullQueueSize + meterMeasuring.measure(new Date());
         assertEquals(deepSize,  meterMeasuring.measureDeep(hasReferenceField));
 
         // Test ReferenceQueue measurement with one object
@@ -179,11 +180,23 @@ public class MemoryMeterTest {
 
         Assert.assertTrue(p.isEnqueued());
 
-        long queueShallowSize = meterIgnoring.measure(queue);
-        long lockSize = meterIgnoring.measure(new Object()); // The ReferenceQueue lock field has the same size as an empty object.
-        assertEquals(queueShallowSize + lockSize,  meterIgnoring.measureDeep(queue));
+        // The head of the queue is ignored, leaving the queue and its lock
+        assertEquals(meterIgnoring.measureDeep(new ReferenceQueue<Object>()),  meterIgnoring.measureDeep(queue));
 
         assertEquals(p, queue.poll());
+    }
+
+    /**
+     * Returns the size of the {@code ReferenceQueue.NULL} queue of references created without a queue. While
+     * {@code ReferenceQueue} has the {@code notEmpty} field (Java 19 to 23), that queue has no lock.
+     */
+    private static long nullQueueSize(MemoryMeter meter) {
+        try {
+            ReferenceQueue.class.getDeclaredField("notEmpty");
+            return meter.measure(new ReferenceQueue<Object>());
+        } catch (NoSuchFieldException e) {
+            return meter.measureDeep(new ReferenceQueue<Object>());
+        }
     }
 
     private static class MyPhantomReference extends PhantomReference<Object> {

@@ -378,7 +378,7 @@ public class GuessTest {
     // compile the provided defs by declaring them in source files and calling javac
     private static List<GeneratedClass> compile(List<Def> defs) throws IOException, ExecutionException, InterruptedException {
         final List<String> args = new ArrayList<String>();
-        args.addAll(Arrays.asList("javac", "-d", tempDir.getAbsolutePath()));
+        args.addAll(Arrays.asList(new File(System.getProperty("java.home"), "bin/javac").getPath(), "-d", tempDir.getAbsolutePath()));
         final List<Decl> decls = new ArrayList<Decl>();
         for (Def def : defs)
             decls.add(def.declare());
