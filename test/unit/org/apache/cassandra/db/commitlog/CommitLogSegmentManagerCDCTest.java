@@ -197,9 +197,12 @@ public class CommitLogSegmentManagerCDCTest extends CQLTester
             @Override
             public void discard(CommitLogSegment segment, boolean delete)
             {
-                discards.incrementAndGet();
-                if (archived.compareAndSet(false, true))
-                    archiveAndDiscard(segment);
+                if (segment == allocatingFrom())
+                {
+                    discards.incrementAndGet();
+                    if (archived.compareAndSet(false, true))
+                        archiveAndDiscard(segment);
+                }
                 super.discard(segment, delete);
             }
         };
