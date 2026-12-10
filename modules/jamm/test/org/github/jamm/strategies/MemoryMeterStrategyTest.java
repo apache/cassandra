@@ -72,8 +72,8 @@ public class MemoryMeterStrategyTest {
     @Test
     public void testObjectArraySizes() {
 
-        checkMeasureArray(new Object[0]);
-        checkMeasureArray(new Object[1]);
+        for (int length = 0; length <= 17; length++)
+            checkMeasureArray(new Object[length]);
         checkMeasureArray(new Object[256]);
     }
 
@@ -87,8 +87,8 @@ public class MemoryMeterStrategyTest {
     @Test
     public void testByteArraySizes() {
 
-        checkMeasureArray(new byte[0]);
-        checkMeasureArray(new byte[1]);
+        for (int length = 0; length <= 17; length++)
+            checkMeasureArray(new byte[length]);
         checkMeasureArray(new byte[256]);
     }
 
@@ -102,8 +102,8 @@ public class MemoryMeterStrategyTest {
     @Test
     public void testBooleanArraySizes() {
 
-        checkMeasureArray(new boolean[0]);
-        checkMeasureArray(new boolean[1]);
+        for (int length = 0; length <= 17; length++)
+            checkMeasureArray(new boolean[length]);
         checkMeasureArray(new boolean[256]);
     }
 
@@ -117,8 +117,8 @@ public class MemoryMeterStrategyTest {
     @Test
     public void testShortArraySizes() {
 
-        checkMeasureArray(new short[0]);
-        checkMeasureArray(new short[1]);
+        for (int length = 0; length <= 17; length++)
+            checkMeasureArray(new short[length]);
         checkMeasureArray(new short[256]);
     }
 
@@ -132,8 +132,8 @@ public class MemoryMeterStrategyTest {
     @Test
     public void testCharArraySizes() {
 
-        checkMeasureArray(new char[0]);
-        checkMeasureArray(new char[1]);
+        for (int length = 0; length <= 17; length++)
+            checkMeasureArray(new char[length]);
         checkMeasureArray(new char[256]);
     }
 
@@ -147,8 +147,8 @@ public class MemoryMeterStrategyTest {
     @Test
     public void testIntArraySizes() {
 
-        checkMeasureArray(new int[0]);
-        checkMeasureArray(new int[1]);
+        for (int length = 0; length <= 17; length++)
+            checkMeasureArray(new int[length]);
         checkMeasureArray(new int[256]);
     }
 
@@ -162,8 +162,8 @@ public class MemoryMeterStrategyTest {
     @Test
     public void testFloatArraySizes() {
 
-        checkMeasureArray(new float[0]);
-        checkMeasureArray(new float[1]);
+        for (int length = 0; length <= 17; length++)
+            checkMeasureArray(new float[length]);
         checkMeasureArray(new float[256]);
     }
 
@@ -177,8 +177,8 @@ public class MemoryMeterStrategyTest {
     @Test
     public void testLongArraySizes() {
 
-        checkMeasureArray(new long[0]);
-        checkMeasureArray(new long[1]);
+        for (int length = 0; length <= 17; length++)
+            checkMeasureArray(new long[length]);
         checkMeasureArray(new long[256]);
     }
 
@@ -192,8 +192,8 @@ public class MemoryMeterStrategyTest {
     @Test
     public void testDoubleArraySizes() {
 
-        checkMeasureArray(new double[0]);
-        checkMeasureArray(new double[1]);
+        for (int length = 0; length <= 17; length++)
+            checkMeasureArray(new double[length]);
         checkMeasureArray(new double[256]);
     }
 

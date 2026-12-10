@@ -1,3 +1,6 @@
+/*
+ * From jamm (https://github.com/jbellis/jamm), modified for Apache Cassandra.
+ */
 package org.github.jamm;
 
 import org.github.jamm.utils.MathUtils;
@@ -10,7 +13,7 @@ import org.github.jamm.utils.MathUtils;
  *  possible alignment paddings. After the object header, there may be zero or more references to instance fields.</p>
  *
  * <p>For arrays, the header contains a 4-byte array length in addition to the mark and class word. Array headers
- *  might also contain some padding as array base is aligned (<a href="https://shipilev.net/jvm/objects-inside-out/#_observation_array_base_is_aligned">
+ *  might also contain some padding as array base is aligned before Java 23 (<a href="https://shipilev.net/jvm/objects-inside-out/#_observation_array_base_is_aligned">
  *  https://bugs.openjdk.org/browse/JDK-8139457)</a>,.</p> 
  *  
  * <p>Objects are aligned: they always start at some multiple of the alignment.</p>
@@ -21,7 +24,8 @@ public interface MemoryLayoutSpecification {
     /**
      * Returns the size of the array header.
      * <p>The array header is composed of the object header + the array length.
-     * Its size in bytes is equal to {@code getObjectHeaderSize()} + 4</p>
+     * Its size in bytes is equal to {@code getObjectHeaderSize()} + 4,
+     * rounded up to the heap word size before Java 23.</p>
      * 
      * @return the size of the array header.
      */
@@ -76,13 +80,17 @@ public interface MemoryLayoutSpecification {
 
             // Prior to Java 15, the use of compressed class pointers assumed the use of compressed oops.
             // This was changed in Java 15 by JDK-8241825 (https://bugs.openjdk.org/browse/JDK-8241825).
-            objectHeaderSize = VM.useCompressedClassPointers() ? 12  // mark word (8 bytes) + class word (4 bytes)
+            objectHeaderSize = VM.useCompactObjectHeaders() ? 8 // mark word holding the class pointer (8 bytes)
+                             : VM.useCompressedClassPointers() ? 12  // mark word (8 bytes) + class word (4 bytes)
                                                                : 16; // mark word (8 bytes) + class word (8 bytes)
         }
 
         final int objectAlignment = VM.getObjectAlignmentInBytes();
         final int arrayLength = 4; // space in bytes used to store the array length after the mark and class word
-        final int arrayHeaderSize = MathUtils.roundTo(objectHeaderSize + arrayLength, heapWordSize);
+        // Since Java 23 (JDK-8139457) only arrays of 8-byte elements have their base aligned to 8 bytes. As the object
+        // alignment is at least 8 bytes, using the unaligned base gives the same array sizes for those arrays too.
+        final int arrayHeaderSize = VM.majorJavaVersion() >= 23 ? objectHeaderSize + arrayLength
+                                                                : MathUtils.roundTo(objectHeaderSize + arrayLength, heapWordSize);
         final int contendedPaddingWidth = VM.contendedPaddingWidth();
 
         return new MemoryLayoutSpecification() {

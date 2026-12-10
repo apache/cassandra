@@ -1,3 +1,6 @@
+/*
+ * From jamm (https://github.com/jbellis/jamm), modified for Apache Cassandra.
+ */
 package org.github.jamm.strategies;
 
 import java.lang.reflect.Array;
@@ -93,7 +96,7 @@ public abstract class MemoryLayoutBasedStrategy implements MemoryMeterStrategy {
 
     /**
      * Returns the array base offset.
-     * <p>Array base is aligned based on heap word. It is not visible by default as compressed references are used and the
+     * <p>Before Java 23 the array base is aligned based on heap word. It is not visible by default as compressed references are used and the
      * header size is 16 but becomes visible when they are disabled. 
      * @return the array base offset.
      */
