@@ -25,6 +25,8 @@ import org.junit.Test;
 
 import org.junit.Assert;
 
+import org.apache.cassandra.utils.BulkIterator;
+
 import static org.junit.Assert.*;
 import static org.junit.Assert.assertEquals;
 
@@ -75,6 +77,32 @@ public class BTreeTest
     }
 
     private static final Comparator<Integer> CMP = Integer::compare;
+
+    @Test
+    public void testUpdaterResetClearsReferences()
+    {
+        // @formatter:off
+        UpdateFunction<Integer, Integer> updateF = new UpdateFunction<Integer, Integer>()
+        {
+            public Integer insert(Integer insert) { return insert; }
+            public Integer merge(Integer replacing, Integer update) { return update; }
+            public void onAllocatedOnHeap(long heapSize) { }
+        };
+        // @formatter:on
+
+        // neither tree is a leaf and the updateF is not a Simple function. This will be updated through
+        // the pooled Updater
+        BTree.update(BTree.build(BulkIterator.of(seq(100).iterator()), 100, UpdateFunction.noOp()),
+                     BTree.build(BulkIterator.of(seq(100, 2).iterator()), 50, UpdateFunction.noOp()),
+                     CMP, updateF);
+
+        try (BTree.Updater<Integer, Integer, Integer> updater = BTree.Updater.get())
+        {
+            assertNull("pooled Updater retained its UpdateFunction", updater.updateF);
+            assertNull("pooled Updater retained its comparator", updater.comparator);
+            assertTrue("pooled Updater retained references after reset", updater.validateEmpty());
+        }
+    }
 
     @Test
     public void testBuilding_UpdateFunctionReplacement()
