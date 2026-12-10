@@ -1,3 +1,6 @@
+/*
+ * From jamm (https://github.com/jbellis/jamm), modified for Apache Cassandra.
+ */
 package org.github.jamm;
 
 import java.lang.instrument.Instrumentation;
@@ -85,10 +88,6 @@ public final class MemoryMeter {
          * Computes the shallow size of objects using VM information.
          */
         SPECIFICATION {
-
-            public boolean requireUnsafe() {
-                return true;
-            }
 
             public boolean canBeUsedAsFallbackFrom(Guess guess) {
                 return true;

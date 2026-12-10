@@ -1,3 +1,6 @@
+/*
+ * From jamm (https://github.com/jbellis/jamm), modified for Apache Cassandra.
+ */
 package org.github.jamm.strategies;
 
 import java.util.ArrayList;
@@ -8,12 +11,15 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.github.jamm.MemoryMeter.Guess;
+import org.github.jamm.MemoryMeterStrategy;
 
 import static org.github.jamm.MemoryMeter.Guess.INSTRUMENTATION;
 import static org.github.jamm.MemoryMeter.Guess.INSTRUMENTATION_AND_SPECIFICATION;
 import static org.github.jamm.MemoryMeter.Guess.SPECIFICATION;
 import static org.github.jamm.MemoryMeter.Guess.UNSAFE;
-import static org.junit.Assert.*;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 public class MemoryMeterStrategiesTest {
 
@@ -59,6 +65,12 @@ public class MemoryMeterStrategiesTest {
 
         guesses = Arrays.asList(INSTRUMENTATION_AND_SPECIFICATION, INSTRUMENTATION);
         assertInvalidOrder(strategies, guesses);
+    }
+
+    @Test
+    public void testSpecificationSelectsSpecificationStrategy() {
+        MemoryMeterStrategy strategy = MemoryMeterStrategies.getInstance().getStrategy(Arrays.asList(SPECIFICATION));
+        assertTrue(strategy.getClass().getName(), strategy instanceof SpecStrategy || strategy instanceof PreJava15SpecStrategy);
     }
 
     private void assertInvalidOrder(MemoryMeterStrategies strategies, List<Guess> guesses) {
