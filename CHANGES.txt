@@ -1,4 +1,5 @@
 4.0.22
+ * Fix repair Merkle trees collapsing to 2 leaves when repair_session_space is 2048 MiB or more (CASSANDRA-21952)
  * Release error frame payload once in PostV5 exception handler (CASSANDRA-21929)
  * Verify that the decompressed length matches the frame header in FrameDecoderLZ4 (CASSANDRA-21921)
  * Do not reset load time for hot reloaded certificates until they have been successfully loaded (CASSANDRA-21490)

@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -278,6 +279,56 @@ public class ValidatorTest
         assertEquals(1, numTrees);
 
         assertEquals(trees.rowCount(), 1 << 14);
+    }
+
+    /*
+     * repair_session_space_in_mb defaults to heap / 16, so heaps of 32 GiB or more give 2048 MB or more. Converting it
+     * to bytes in int arithmetic overflowed from 2048 MB (to exactly 0 at 4096 MB), which clamped the budget to 1 byte
+     * and built every tree with 2 leaves. The budget is ample at every value below, so each tree should only be
+     * limited by the number of partitions: 2^14 leaves for 2^14 partitions.
+     */
+    @Test
+    public void testLargeRepairSessionSpaceDoesNotCollapseTrees() throws Exception
+    {
+        Keyspace ks = Keyspace.open(keyspace);
+        ColumnFamilyStore cfs = ks.getColumnFamilyStore(columnFamily);
+        cfs.clearUnsafe();
+        cfs.disableAutoCompaction();
+        CompactionsTest.populate(keyspace, columnFamily, 0, 1 << 14, 0);
+        cfs.forceBlockingFlush();
+        SSTableReader sstable = cfs.getLiveSSTables().iterator().next();
+
+        // 2047 MB is the largest value that did not overflow, 2070 MB is what a 33128M heap gives and 4096 MB
+        // overflowed to exactly 0
+        int[] sessionSpacesMB = { 1024, 2047, 2048, 2070, 4096 };
+        Map<Integer, Integer> expected = new LinkedHashMap<>();
+        Map<Integer, Integer> leavesBySessionSpace = new LinkedHashMap<>();
+        for (int sessionSpaceMB : sessionSpacesMB)
+        {
+            DatabaseDescriptor.setRepairSessionSpaceInMegabytes(sessionSpaceMB);
+            MessagingService.instance().outboundSink.clear();
+
+            UUID repairSessionId = UUIDGen.getTimeUUID();
+            RepairJobDesc desc = new RepairJobDesc(repairSessionId, UUIDGen.getTimeUUID(), cfs.keyspace.getName(),
+                                                   cfs.getTableName(), Collections.singletonList(new Range<>(sstable.first.getToken(),
+                                                                                                             sstable.last.getToken())));
+            InetAddressAndPort host = InetAddressAndPort.getByName("127.0.0.2");
+            ActiveRepairService.instance.registerParentRepairSession(repairSessionId, host,
+                                                                     Collections.singletonList(cfs), desc.ranges, false, ActiveRepairService.UNREPAIRED_SSTABLE,
+                                                                     false, PreviewKind.NONE);
+
+            CompletableFuture<Message> outgoingMessageSink = registerOutgoingMessageSink();
+            Validator validator = new Validator(desc, host, 0, true, false, PreviewKind.NONE);
+            ValidationManager.instance.submitValidation(cfs, validator);
+
+            Message message = outgoingMessageSink.get(TEST_TIMEOUT, TimeUnit.SECONDS);
+            MerkleTrees trees = ((ValidationResponse) message.payload).trees;
+            assertEquals(1 << 14, trees.rowCount());
+            expected.put(sessionSpaceMB, 1 << 14);
+            leavesBySessionSpace.put(sessionSpaceMB, (int) trees.iterator().next().getValue().size());
+        }
+
+        assertEquals("Merkle tree leaves by repair_session_space_in_mb for 2^14 partitions", expected, leavesBySessionSpace);
     }
 
     /*
