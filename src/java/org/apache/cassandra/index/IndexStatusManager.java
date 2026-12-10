@@ -240,27 +240,36 @@ public class IndexStatusManager
             // Gossiper has not been started. If we attempt to propagate when not started an exception is
             // logged and this causes a number of dtests to fail.
             if (Gossiper.instance.isEnabled())
-            {
-                // Versions 5.0.0 through 5.0.2 use a much more bloated format that duplicates keyspace names
-                // and writes full status names instead of their numeric codes. If the minimum cluster version is
-                // unknown or one of those 3 versions, continue to propagate the old format.
-                CassandraVersion minVersion = ClusterMetadata.current().directory.clusterMinVersion.cassandraVersion;
-
-                String newSerializedStatusMap = shouldWriteLegacyStatusFormat(minVersion) ? JsonUtils.writeAsJsonString(statusMap) 
-                                                                                          : toSerializedFormat(statusMap);
-
-                statusPropagationExecutor.submit(() -> {
-                    // schedule gossiper update asynchronously to avoid potential deadlock when another thread is holding
-                    // gossiper taskLock.
-                    VersionedValue value = StorageService.instance.valueFactory.indexStatus(newSerializedStatusMap);
-                    Gossiper.instance.addLocalApplicationState(ApplicationState.INDEX_STATUS, value);
-                });
-            }
+                publishLocalIndexStatus(statusMap);
         }
         catch (Exception e)
         {
             logger.warn("Unable to propagate index status: {}", e.getMessage());
         }
+    }
+
+    public synchronized void republishLocalIndexStatus()
+    {
+        Map<String, Index.Status> statusMap = peerIndexStatus.get(FBUtilities.getBroadcastAddressAndPort());
+        if (statusMap != null)
+            publishLocalIndexStatus(statusMap);
+    }
+
+    private void publishLocalIndexStatus(Map<String, Index.Status> statusMap)
+    {
+        // Versions 5.0.0 through 5.0.2 use a much more bloated format that duplicates keyspace names
+        // and writes full status names instead of their numeric codes. If the minimum cluster version is
+        // unknown or one of those 3 versions, continue to propagate the old format.
+        CassandraVersion minVersion = ClusterMetadata.current().directory.clusterMinVersion.cassandraVersion;
+        String newSerializedStatusMap = shouldWriteLegacyStatusFormat(minVersion) ? JsonUtils.writeAsJsonString(statusMap)
+                                                                                  : toSerializedFormat(statusMap);
+
+        statusPropagationExecutor.submit(() -> {
+            // schedule gossiper update asynchronously to avoid potential deadlock when another thread is holding
+            // gossiper taskLock.
+            VersionedValue value = StorageService.instance.valueFactory.indexStatus(newSerializedStatusMap);
+            Gossiper.instance.addLocalApplicationState(ApplicationState.INDEX_STATUS, value);
+        });
     }
 
     private static boolean shouldWriteLegacyStatusFormat(CassandraVersion minVersion)
