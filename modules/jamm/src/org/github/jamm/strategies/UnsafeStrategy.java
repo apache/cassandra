@@ -33,7 +33,9 @@ public final class UnsafeStrategy extends MemoryLayoutBasedStrategy {
 
     private final static Unsafe UNSAFE = VM.getUnsafe();
 
-    private final static int ARRAY_BASE_OFFSET = UNSAFE.arrayBaseOffset(Object[].class);
+    // Since Java 23 the base of arrays of 8-byte elements can be 4 bytes higher (JDK-8139457), which does not change
+    // their size as the object alignment is at least 8 bytes.
+    private final static int ARRAY_BASE_OFFSET = UNSAFE.arrayBaseOffset(byte[].class);
 
     /**
      * Method Handle for the {@code Class.isRecord} method introduced in Java 14.
