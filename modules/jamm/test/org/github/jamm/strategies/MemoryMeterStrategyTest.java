@@ -1,5 +1,9 @@
 package org.github.jamm.strategies;
 
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Collection;
@@ -9,7 +13,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Predicate;
-import sun.misc.Contended;
 
 import org.junit.After;
 import org.junit.Before;
@@ -945,5 +948,15 @@ public class MemoryMeterStrategyTest {
     @SuppressWarnings("unused")
     static class I extends H {
         boolean i;
+    }
+
+    /**
+     * Stands in for {@code sun.misc.Contended}, which only Java 8 has. Neither the JVM nor jamm treats it as
+     * {@code @Contended}, as for {@code sun.misc.Contended} on later Java versions.
+     */
+    @Retention(RetentionPolicy.RUNTIME)
+    @Target({ElementType.FIELD, ElementType.TYPE})
+    public @interface Contended {
+        String value() default "";
     }
 }
