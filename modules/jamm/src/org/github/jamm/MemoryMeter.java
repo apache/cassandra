@@ -86,10 +86,6 @@ public final class MemoryMeter {
          */
         SPECIFICATION {
 
-            public boolean requireUnsafe() {
-                return true;
-            }
-
             public boolean canBeUsedAsFallbackFrom(Guess guess) {
                 return true;
             }
