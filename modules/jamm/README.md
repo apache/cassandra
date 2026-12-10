@@ -5,8 +5,22 @@ Cassandra uses it to measure the heap use of memtables, caches and other structu
 
 This directory holds the `src/` and `test/` trees of https://github.com/jbellis/jamm at commit
 aa95057962b18a436ff12ddd9f5d0e9a3da74ae2, whose sources are those of the 0.4.0 release. The package names are
-unchanged (`org.github.jamm`). jamm is available under the Apache License, Version 2.0; see `LICENSE.txt` at the root
-of the Cassandra repository.
+unchanged (`org.github.jamm`). jamm is available under the Apache License, Version 2.0; see `LICENSE.txt` and
+`NOTICE.txt` in this directory, which the cassandra-jamm artifact carries.
+
+# Building and testing
+
+The Cassandra build compiles jamm before Cassandra (`ant jar` or `ant build`), installs it in the local Maven
+repository as `org.apache.cassandra:cassandra-jamm` with Cassandra's version, and ships it as
+`lib/cassandra-jamm-<version>.jar`, the agent the Cassandra scripts and tests start the JVM with.
+
+`ant jamm-test` runs the JUnit tests in `test/`, each test class in its own JVM with the jamm jar as the agent.
+`-Dtest.name` picks the test classes and extra JVM arguments go in `jamm.test.jvmargs`, for example:
+
+    ant jamm-test -Dtest.name=MemoryMeterTest
+    ant jamm-test -Djamm.test.jvmargs="-XX:ObjectAlignmentInBytes=16 -XX:-UseCompressedClassPointers"
+
+The JMH benchmarks under `test/org/github/jamm/jmh` are compiled but not run by the build.
 
 # Use
 
