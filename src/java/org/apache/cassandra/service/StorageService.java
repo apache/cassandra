@@ -580,6 +580,9 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
             Gossiper.instance.forceNewerGeneration();
             Gossiper.instance.start((int) (currentTimeMillis() / 1000), true);
+
+            // Publish any index status changes made while gossip was disabled
+            IndexStatusManager.instance.republishLocalIndexStatus();
         }
     }
 
