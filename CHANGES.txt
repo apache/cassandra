@@ -1,4 +1,5 @@
 6.0-alpha3
+ * Bound the wait for TCM requests by their retry deadline to fix simulator tests failing on shutdown (CASSANDRA-21953)
  * Fix race in CassandraRoleManager invalid role disconnect task rescheduling (CASSANDRA-21476)
  * Journal compaction did not get a reference to segments, segfault due to use-after-free (CASSANDRA-21412)
  * Only deserialize the required MetadataType in SSTableReader when loading an SSTable component (CASSANDRA-21962)
