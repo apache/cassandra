@@ -1,3 +1,6 @@
+/*
+ * From jamm (https://github.com/jbellis/jamm), modified for Apache Cassandra.
+ */
 package org.github.jamm;
 
 import java.util.ArrayList;
@@ -5,7 +8,9 @@ import java.util.List;
 
 import org.junit.Test;
 
-import static org.junit.Assert.*;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 public class IdentityHashSetTest {
     @Test

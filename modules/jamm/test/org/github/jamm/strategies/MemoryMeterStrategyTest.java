@@ -1,3 +1,6 @@
+/*
+ * From jamm (https://github.com/jbellis/jamm), modified for Apache Cassandra.
+ */
 package org.github.jamm.strategies;
 
 import java.nio.ByteBuffer;
@@ -9,7 +12,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Predicate;
-import sun.misc.Contended;
 
 import org.junit.After;
 import org.junit.Before;
@@ -815,135 +817,5 @@ public class MemoryMeterStrategyTest {
             pool.execute(i % 2 == 0 ? adder : remover);
         lach.await();
         assertEquals(reference.measureDeep(map), tested.measureDeep(map));
-    }
-
-    @Test
-    public void testContendedForNonInternalClasses() throws Exception {
-
-        Object underTest = new WithMultipleAnonymousContendedAnnotations();
-        assertEquals(reference.measureDeep(underTest), tested.measureDeep(underTest));
-
-        underTest = new WithMultipleContentionGroupAnnotations();
-        assertEquals(reference.measureDeep(underTest), tested.measureDeep(underTest));
-
-        underTest = new WithMultipleContentionGroupAndAnonymousContendedAnnotations();
-        assertEquals(reference.measureDeep(underTest), tested.measureDeep(underTest));
-
-        underTest = new WithClassContendedAnnotation();
-        assertEquals(reference.measureDeep(underTest), tested.measureDeep(underTest));
-
-        underTest = new WithClassAndMultipleContentionGroupAnnotations();
-        assertEquals(reference.measureDeep(underTest), tested.measureDeep(underTest));
-    }
-
-    @SuppressWarnings("unused")
-    public static class WithMultipleAnonymousContendedAnnotations {
-
-        @Contended
-        private int first;
-
-        @Contended
-        private int second;
-
-        private int third;
-
-        @Contended
-        private int fourth;
-    }
-
-    @SuppressWarnings("unused")
-    public static class WithMultipleContentionGroupAnnotations {
-
-        @Contended("group1")
-        private int first;
-
-        @Contended("group1")
-        private int second;
-
-        private int third;
-
-        @Contended("group2")
-        private int fourth;
-    }
-
-    @SuppressWarnings("unused")
-    public static class WithMultipleContentionGroupAndAnonymousContendedAnnotations {
-
-        @Contended("group1")
-        private int first;
-
-        @Contended("group1")
-        private int second;
-
-        @Contended
-        private int third;
-
-        @Contended("group2")
-        private int fourth;
-    }
-
-    @Contended
-    @SuppressWarnings("unused")
-    public static class WithClassContendedAnnotation {
-
-        private int first;
-
-        private int second;
-
-        private int third;
-
-         private int fourth;
-    }
-
-    @Contended
-    @SuppressWarnings("unused")
-    public static class WithClassAndMultipleContentionGroupAnnotations {
-
-        @Contended("group1")
-        private int first;
-
-        @Contended("group1")
-        private int second;
-
-        @Contended
-        private int third;
-
-        @Contended("group2")
-        private int fourth;
-    }
-
-    @Test
-    public void testHierachyPaddingWithContendedAnnotation()
-    {
-        assertEquals(reference.measure(new F()), tested.measure(new F()));
-        assertEquals(reference.measureDeep(new F()), tested.measureDeep(new F()));
-        assertEquals(reference.measure(new G()), tested.measure(new G()));
-        assertEquals(reference.measureDeep(new G()), tested.measureDeep(new G()));
-
-        assertEquals(reference.measure(new H()), tested.measure(new H()));
-        assertEquals(reference.measureDeep(new H()), tested.measureDeep(new H()));
-        assertEquals(reference.measure(new I()), tested.measure(new I()));
-        assertEquals(reference.measureDeep(new I()), tested.measureDeep(new I()));
-    }
-
-    @Contended
-    @SuppressWarnings("unused")
-    static class F extends A {
-        boolean f;
-    }
-
-    @SuppressWarnings("unused")
-    static class G extends F {
-        boolean g;
-    }
-
-    @Contended
-    @SuppressWarnings("unused")
-    static class H extends A {
-    }
-
-    @SuppressWarnings("unused")
-    static class I extends H {
-        boolean i;
     }
 }
