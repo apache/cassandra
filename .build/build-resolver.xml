@@ -195,6 +195,10 @@
                 <files dir="${test.lib}/jars" layout="{artifactId}-{version}-{classifier}.{extension}" scopes="compile,test,!provide,!system"/>
             </resolve>
         </retry>
+        <!-- the jamm jar of a previous version -->
+        <delete>
+            <fileset dir="${build.dir.lib}" includes="jars/cassandra-jamm-*.jar" excludes="jars/${jamm.build.name}.jar" />
+        </delete>
 
 
         <!-- jacoco agent jar comes wrapped in a jar -->
@@ -215,6 +219,10 @@
                 <files dir="${build.lib}" layout="{artifactId}-{version}-{classifier}.{extension}" scopes="compile,!provide,!system"/>
             </resolve>
         </retry>
+        <!-- the jamm jar of a previous version -->
+        <delete>
+            <fileset dir="${build.lib}" includes="cassandra-jamm-*.jar" excludes="${jamm.build.name}.jar" />
+        </delete>
         <mkdir dir="${build.lib}/x86_64"/>
         <mkdir dir="${build.lib}/aarch64"/> <!-- uname -m on arm prints aarch64 instead of aarch_64 -->
 

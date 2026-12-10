@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!--
+  Licensed to the Apache Software Foundation (ASF) under one
+  or more contributor license agreements.  See the NOTICE file
+  distributed with this work for additional information
+  regarding copyright ownership.  The ASF licenses this file
+  to you under the Apache License, Version 2.0 (the
+  "License"); you may not use this file except in compliance
+  with the License.  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+-->
+<project basedir=".." name="apache-cassandra-jamm-build"
+         xmlns:resolver="antlib:org.apache.maven.resolver.ant"
+         xmlns:unless="ant:unless">
+    <property name="jamm.build.dir" value="${build.dir}/jamm" />
+    <property name="jamm.build.classes" value="${jamm.build.dir}/classes" />
+    <property name="jamm.test.classes" value="${jamm.build.dir}/test-classes" />
+    <property name="jamm.javadoc.dir" value="${jamm.build.dir}/javadoc" />
+    <property name="jamm.build.name" value="cassandra-jamm-${version}" />
+    <property name="jamm.jar" value="${jamm.build.dir}/${jamm.build.name}.jar" />
+    <property name="jamm.pom" value="${jamm.build.dir}/${jamm.build.name}.pom" />
+    <!-- the jamm-test classes, as comma-separated patterns relative to modules/jamm/test -->
+    <property name="jamm.test.includes" value="**/${test.name}.java" />
+    <!-- extra JVM arguments for jamm-test, such as -Djamm.test.jvmargs="-XX:ObjectAlignmentInBytes=16" -->
+    <property name="jamm.test.jvmargs" value="" />
+
+    <!-- Builds the jamm agent jar and installs it in the local Maven repository, where the dependency resolution finds it -->
+    <target name="_build-jamm" depends="resolver-init">
+      <delete dir="${jamm.build.classes}" quiet="true" />
+      <mkdir dir="${jamm.build.classes}/META-INF" />
+      <javac srcdir="${jamm.dir}/src" destdir="${jamm.build.classes}" release="${java.default}"
+             debug="true" debuglevel="${debuglevel}" encoding="utf-8" includeantruntime="false" />
+      <copy file="${jamm.dir}/LICENSE.txt" tofile="${jamm.build.classes}/META-INF/LICENSE.txt" />
+      <copy file="${jamm.dir}/NOTICE.txt" tofile="${jamm.build.classes}/META-INF/NOTICE.txt" />
+      <jar jarfile="${jamm.jar}" basedir="${jamm.build.classes}">
+        <manifest>
+          <attribute name="Premain-Class" value="org.github.jamm.MemoryMeter" />
+          <attribute name="Implementation-Title" value="Cassandra jamm" />
+          <attribute name="Implementation-Version" value="${version}" />
+          <attribute name="Implementation-Vendor" value="Apache" />
+        </manifest>
+      </jar>
+      <copy file=".build/cassandra-jamm-maven-pom.xml" tofile="${jamm.pom}">
+        <filterset refid="pom-template" />
+      </copy>
+      <resolver:install>
+        <resolver:pom file="${jamm.pom}" />
+        <resolver:artifact file="${jamm.jar}" />
+      </resolver:install>
+    </target>
+
+    <target name="jamm-sources-jar" depends="init" description="Assemble the jamm sources JAR file">
+      <mkdir dir="${jamm.build.dir}" />
+      <jar jarfile="${jamm.build.dir}/${jamm.build.name}-sources.jar">
+        <fileset dir="${jamm.dir}/src" includes="**/*.java" />
+        <metainf file="${jamm.dir}/LICENSE.txt" />
+        <metainf file="${jamm.dir}/NOTICE.txt" />
+      </jar>
+    </target>
+
+    <target name="jamm-javadoc-jar" depends="init" unless="no-javadoc" description="Assemble the jamm JavaDoc JAR file">
+      <delete dir="${jamm.javadoc.dir}" quiet="true" />
+      <javadoc sourcepath="${jamm.dir}/src" destdir="${jamm.javadoc.dir}" packagenames="org.github.jamm.*"
+               windowtitle="jamm" encoding="UTF-8" failonerror="true" additionalparam="-Xdoclint:none -quiet" />
+      <jar jarfile="${jamm.build.dir}/${jamm.build.name}-javadoc.jar" basedir="${jamm.javadoc.dir}">
+        <metainf file="${jamm.dir}/LICENSE.txt" />
+        <metainf file="${jamm.dir}/NOTICE.txt" />
+      </jar>
+      <delete dir="${jamm.javadoc.dir}" quiet="true" />
+    </target>
+
+    <!-- The jamm tests need only junit, hamcrest and jmh-core, so resolve the test libraries only if they are missing -->
+    <target name="_jamm-test-libs" depends="init">
+      <condition property="jamm.test.libs.present">
+        <and>
+          <resourcecount when="greater" count="0">
+            <fileset dir="${test.lib}" includes="jars/junit-*.jar" />
+          </resourcecount>
+          <resourcecount when="greater" count="0">
+            <fileset dir="${test.lib}" includes="jars/hamcrest-*.jar" excludes="jars/hamcrest-core-*.jar" />
+          </resourcecount>
+          <resourcecount when="greater" count="0">
+            <fileset dir="${test.lib}" includes="jars/jmh-core-*.jar" />
+          </resourcecount>
+        </and>
+      </condition>
+      <antcall target="resolver-retrieve-build" inheritRefs="true" unless:set="jamm.test.libs.present" />
+    </target>
+
+    <target name="jamm-build-test" depends="_build-jamm,_jamm-test-libs" description="Compile the jamm tests">
+      <delete dir="${jamm.test.classes}" quiet="true" />
+      <mkdir dir="${jamm.test.classes}" />
+      <javac srcdir="${jamm.dir}/test" destdir="${jamm.test.classes}" release="${java.default}"
+             debug="true" debuglevel="${debuglevel}" encoding="utf-8" includeantruntime="false">
+        <!-- the JMH benchmarks are compiled, not run -->
+        <compilerarg value="-proc:none" />
+        <classpath>
+          <pathelement location="${jamm.jar}" />
+          <fileset dir="${test.lib}/jars" includes="junit-*.jar,hamcrest-*.jar,jmh-core-*.jar" />
+        </classpath>
+      </javac>
+    </target>
+
+    <target name="_jamm-maybe-build-test" unless="no-build-test">
+      <antcall target="jamm-build-test" inheritRefs="true" />
+    </target>
+
+    <!-- Runs each test class in its own JVM with jamm as its agent, as the jamm Maven build did, for example:
+           ant jamm-test -Dtest.name=MemoryMeterTest -->
+    <target name="jamm-test" depends="_jamm-maybe-build-test" description="Run the jamm tests">
+      <mkdir dir="${build.test.output.dir}" />
+      <mkdir dir="${tmp.dir}" />
+      <junit fork="on" forkmode="perTest" failureproperty="testfailed" timeout="${test.timeout}" showoutput="false">
+        <formatter type="xml" usefile="true" />
+        <formatter type="brief" usefile="false" />
+        <jvmarg line="-javaagent:${jamm.jar} ${jamm.test.jvmargs}" />
+        <jvmarg value="-Djava.io.tmpdir=${tmp.dir}" />
+        <!-- GuessTest runs javac -->
+        <env key="PATH" path="${java.home}/bin:${env.PATH}" />
+        <classpath>
+          <pathelement location="${jamm.test.classes}" />
+          <pathelement location="${jamm.jar}" />
+          <fileset dir="${test.lib}/jars" includes="junit-*.jar,hamcrest-*.jar" />
+        </classpath>
+        <batchtest todir="${build.test.output.dir}">
+          <fileset dir="${jamm.dir}/test" includes="${jamm.test.includes}" />
+        </batchtest>
+      </junit>
+      <fail message="Some jamm test(s) failed." if="testfailed" unless="ant.test.failure.ignore" />
+    </target>
+</project>
