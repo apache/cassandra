@@ -20,26 +20,83 @@ package org.apache.cassandra.tcm;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import com.google.common.base.Throwables;
+
+import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.Config;
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.distributed.test.log.ClusterMetadataTestHelper;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.Locator;
+import org.apache.cassandra.metrics.TCMMetrics;
+import org.apache.cassandra.net.MessageDelivery;
+import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.net.OutboundSink;
+import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.tcm.discovery.Discovery;
 import org.apache.cassandra.tcm.membership.Location;
 
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 public class RemoteProcessorTest
 {
+    @BeforeClass
+    public static void beforeClass()
+    {
+        DatabaseDescriptor.daemonInitialization();
+        ClusterMetadataTestHelper.setInstanceForTest();
+    }
+
+    @Test(timeout = 60_000)
+    public void sendWithRetriesGivesUpAtDeadlineWhenRequestIsLost()
+    {
+        // Drop the request together with its callback, as if it was lost without the callback ever being failed or
+        // expired (e.g. the simulator drops a message sent to a node that is already shut down). The caller must
+        // still give up once the retry deadline passes, rather than wait forever.
+        OutboundSink.Filter dropAndForget = (message, to, type) -> {
+            MessagingService.instance().callbacks.remove(message.id(), to);
+            return false;
+        };
+        MessagingService.instance().outboundSink.add(dropAndForget);
+        try
+        {
+            long timeoutNanos = MILLISECONDS.toNanos(500);
+            long startNanos = nanoTime();
+            try
+            {
+                RemoteProcessor.sendWithRetries(Verb.TCM_FETCH_PEER_LOG_REQ,
+                                                new FetchPeerLog(Epoch.FIRST),
+                                                ignore -> {},
+                                                new RemoteProcessor.CandidateIterator(Collections.singletonList(InetAddressAndPort.getByNameUnchecked("127.0.0.2")), false),
+                                                Retry.untilElapsed(timeoutNanos, TCMMetrics.instance.fetchLogRetries));
+                fail("Expected the request to give up once the retry deadline passed");
+            }
+            catch (RuntimeException e)
+            {
+                assertTrue(Throwables.getStackTraceAsString(e), Throwables.getRootCause(e) instanceof MessageDelivery.GivingUpException);
+            }
+            assertTrue(nanoTime() - startNanos >= timeoutNanos);
+        }
+        finally
+        {
+            MessagingService.instance().outboundSink.remove(dropAndForget);
+        }
+    }
+
     @Test
     public void simpleTestCMSIterator()
     {
