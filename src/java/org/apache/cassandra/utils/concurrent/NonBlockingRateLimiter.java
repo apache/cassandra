@@ -186,4 +186,21 @@ public class NonBlockingRateLimiter
             return true;
         }
     };
+
+    /**
+     * Resets the rate limiter's timeline to the current elapsed time.
+     * Intended strictly for test suites that rewind simulated time between test cases.
+     */
+    @VisibleForTesting
+    public synchronized void reset()
+    {
+        nextAvailable.set(nanosElapsed());
+    }
+
+    @VisibleForTesting
+    public synchronized void reset(Ticker ticker)
+    {
+        this.ticker = ticker;
+        reset();
+    }
 }
