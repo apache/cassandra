@@ -93,7 +93,7 @@ public class NonBlockingRateLimiter
         this.ticker = ticker;
         this.permitsPerSecond = permitsPerSecond;
         intervalNanos = NANOS_PER_SECOND / permitsPerSecond;
-        nextAvailable.set(nanosElapsed());
+        nextAvailable.getAndUpdate(prev -> Math.max(prev, nanosElapsed() - burstNanos));
     }
 
     /**
@@ -186,4 +186,21 @@ public class NonBlockingRateLimiter
             return true;
         }
     };
+
+    /**
+     * Resets the rate limiter's timeline to the current elapsed time.
+     * Intended strictly for test suites that rewind simulated time between test cases.
+     */
+    @VisibleForTesting
+    public synchronized void reset()
+    {
+        nextAvailable.set(nanosElapsed());
+    }
+
+    @VisibleForTesting
+    public synchronized void reset(Ticker ticker)
+    {
+        this.ticker = ticker;
+        reset();
+    }
 }
