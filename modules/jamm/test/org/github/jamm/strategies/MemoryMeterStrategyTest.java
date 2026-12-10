@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Predicate;
 
 import org.junit.After;
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -789,6 +790,8 @@ public class MemoryMeterStrategyTest {
 
     @Test
     public void testThread() throws Exception {
+        // On Java 21+ the VM adds fields to Thread that the specification strategy cannot see
+        Assume.assumeFalse(guess == Guess.SPECIFICATION && Runtime.version().feature() >= 21);
         Thread thread = new Thread();
         assertEquals(reference.measure(thread), tested.measure(thread));
         assertEquals(reference.measureDeep(thread), tested.measureDeep(thread));
