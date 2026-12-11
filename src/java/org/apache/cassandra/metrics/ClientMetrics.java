@@ -59,6 +59,7 @@ public final class ClientMetrics
     private Meter requestDispatched;
 
     private Meter timedOutBeforeProcessing;
+    private Meter closedBeforeProcessing;
     private Meter authTimeout;
     private Meter protocolException;
     private Meter unknownException;
@@ -94,6 +95,7 @@ public final class ClientMetrics
     public void markRequestDiscarded() { requestDiscarded.mark(); }
     public void markRequestDispatched() { requestDispatched.mark(); }
     public void markTimedOutBeforeProcessing() { timedOutBeforeProcessing.mark(); }
+    public void markClosedBeforeProcessing() { closedBeforeProcessing.mark(); }
 
     /**
      * Marks a connection closed because it did not authenticate within native_transport_auth_timeout.
@@ -164,6 +166,7 @@ public final class ClientMetrics
         requestDispatched = registerMeter("RequestDispatched");
 
         timedOutBeforeProcessing = registerMeter("TimedOutBeforeProcessing");
+        closedBeforeProcessing = registerMeter("ClosedBeforeProcessing");
         protocolException = registerMeter("ProtocolException");
         unknownException = registerMeter("UnknownException");
 
