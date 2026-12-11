@@ -20,6 +20,7 @@ package org.apache.cassandra.transport;
 
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.google.common.util.concurrent.Uninterruptibles;
 
@@ -31,10 +32,13 @@ import org.mockito.Mockito;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.metrics.ClientMetrics;
+import org.apache.cassandra.metrics.DefaultNameFactory;
 import org.apache.cassandra.service.QueryState;
 import org.apache.cassandra.transport.messages.AuthResponse;
 
 import io.netty.channel.Channel;
+
+import static org.apache.cassandra.metrics.CassandraMetricsRegistry.Metrics;
 
 public class MessageDispatcherTest
 {
@@ -136,6 +140,39 @@ public class MessageDispatcherTest
 
         // Make sure no tasks executed on the auth pool
         Assert.assertEquals(startAuthRequests, completedAuth());
+    }
+
+    @Test
+    public void testRequestSkippedWhenConnectionClosed()
+    {
+        Channel channel = Mockito.mock(Channel.class);
+        Mockito.when(channel.isActive()).thenReturn(false);
+        ServerConnection serverConnection = Mockito.mock(ServerConnection.class);
+        Mockito.when(serverConnection.channel()).thenReturn(channel);
+
+        AtomicBoolean executed = new AtomicBoolean();
+        Message.Request request = new AuthResponse(new byte[0])
+        {
+            @Override
+            public Connection connection()
+            {
+                return serverConnection;
+            }
+
+            @Override
+            public Response execute(QueryState queryState, Dispatcher.RequestTime requestTime, boolean traceRequest)
+            {
+                executed.set(true);
+                return null;
+            }
+        };
+
+        long closedBefore = Metrics.meter(new DefaultNameFactory("Client").createMetricName("ClosedBeforeProcessing")).getCount();
+        Message.Response response = Dispatcher.processRequest(channel, request, ClientResourceLimits.Overload.NONE, Dispatcher.RequestTime.forImmediateExecution());
+
+        Assert.assertFalse(executed.get());
+        Assert.assertEquals(Message.Type.ERROR, response.type);
+        Assert.assertEquals(closedBefore + 1, Metrics.meter(new DefaultNameFactory("Client").createMetricName("ClosedBeforeProcessing")).getCount());
     }
 
     private long completedRequests()
