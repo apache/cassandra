@@ -632,6 +632,8 @@ public class DatabaseDescriptor
 
         validateUpperBoundStreamingConfig();
 
+        validateGracefulDisconnectConfig(conf);
+
         if (conf.auto_snapshot_ttl != null)
         {
             try
@@ -2750,6 +2752,46 @@ public class DatabaseDescriptor
     public static void setRpcTimeout(long timeOutInMillis)
     {
         conf.request_timeout = new DurationSpec.LongMillisecondsBound(timeOutInMillis);
+    }
+
+    public static long getGracefulDisconnectGracePeriod()
+    {
+        return conf.graceful_disconnect_grace_period.toMilliseconds();
+    }
+
+    public static void setGracefulDisconnectGracePeriod(long gracefulDisconnectGracePeriod)
+    {
+        if (gracefulDisconnectGracePeriod <= 0)
+            throw new IllegalArgumentException(String.format("graceful_disconnect_grace_period must be positive, " +
+                                                             "got %dms", gracefulDisconnectGracePeriod));
+        conf.graceful_disconnect_grace_period = new DurationSpec.LongMillisecondsBound(gracefulDisconnectGracePeriod);
+        if (conf.graceful_disconnect_enabled)
+            warnIfGracePeriodShorterThanNativeTransportTimeout(conf);
+    }
+
+    @VisibleForTesting
+    static void validateGracefulDisconnectConfig(Config config)
+    {
+        if (config.graceful_disconnect_grace_period == null || config.graceful_disconnect_grace_period.toMilliseconds() <= 0)
+            throw new ConfigurationException(String.format("graceful_disconnect_grace_period must be positive, got %s",
+                                                           config.graceful_disconnect_grace_period),
+                                             false);
+
+        if (config.graceful_disconnect_enabled)
+            warnIfGracePeriodShorterThanNativeTransportTimeout(config);
+    }
+
+    private static void warnIfGracePeriodShorterThanNativeTransportTimeout(Config config)
+    {
+        if (config.graceful_disconnect_grace_period.toMilliseconds() < config.native_transport_timeout.toMilliseconds())
+            logger.warn("graceful_disconnect_grace_period ({}) is shorter than native_transport_timeout ({}); requests still in flight " +
+                        "when the grace period expires may be cut off by the forced disconnect",
+                        config.graceful_disconnect_grace_period, config.native_transport_timeout);
+    }
+
+    public static boolean getGracefulDisconnectEnabled()
+    {
+        return conf.graceful_disconnect_enabled;
     }
 
     public static long getReadRpcTimeout(TimeUnit unit)

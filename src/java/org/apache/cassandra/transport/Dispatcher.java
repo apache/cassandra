@@ -106,7 +106,7 @@ public class Dispatcher implements CQLMessageHandler.MessageConsumer<Message.Req
     @Override
     public <P> void dispatch(Channel channel, Message.Request request, FlushItemConverter<P> forFlusher, P param, Overload backpressure)
     {
-        if (!request.connection().getTracker().isRunning())
+        if (!request.connection().getTracker().isAcceptingRequests(request.connection().channel()))
         {
             // We can not respond with a custom, transport, or server exceptions since, given current implementation of clients,
             // they will defunct the connection. Without a protocol version bump that introduces an "I am going away message",

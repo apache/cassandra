@@ -50,6 +50,8 @@ cursor_compaction_enabled: true
 
 background_write_disk_access_mode: direct
 
+graceful_disconnect_enabled: true
+
 sstable:
   selected_format: bti
 
