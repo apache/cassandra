@@ -17,6 +17,7 @@
  */
 package org.apache.cassandra.utils.btree;
 
+import java.lang.ref.WeakReference;
 import java.util.*;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -74,6 +75,38 @@ public class BTreeTest
     }
 
     private static final Comparator<Integer> CMP = Integer::compare;
+
+    @Test
+    public void testUpdaterDoesNotRetainUpdateFunction()
+    {
+        WeakReference<UpdateFunction<Integer, Integer>> ref = updateWithUnreferencedFunction();
+        for (int i = 0 ; i < 10 && ref.get() != null ; i++)
+            System.gc();
+        assertNull("pooled BTree.Updater still references the last UpdateFunction", ref.get());
+    }
+
+    // separate method so no local variable keeps the UpdateFunction reachable
+    private static WeakReference<UpdateFunction<Integer, Integer>> updateWithUnreferencedFunction()
+    {
+        UpdateFunction<Integer, Integer> updateF = new UpdateFunction<Integer, Integer>()
+        {
+            public Integer insert(Integer insert)
+            {
+                return insert;
+            }
+
+            public Integer merge(Integer replacing, Integer update)
+            {
+                return update;
+            }
+
+            public void onAllocatedOnHeap(long heapSize)
+            {
+            }
+        };
+        BTree.update(BTree.build(seq(100)), BTree.build(seq(100, 2)), CMP, updateF);
+        return new WeakReference<>(updateF);
+    }
 
     @Test
     public void testBuilding_UpdateFunctionReplacement()
