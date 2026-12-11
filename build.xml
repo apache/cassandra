@@ -345,10 +345,6 @@
         <string>-XX:+UseZGC</string>
         <string>-XX:+ZGenerational</string>
 
-        <!-- Temporary workaround for jamm having incorrect default CompressedOops for JDK21 -->
-        <!-- Without this, memory layout and sizing calculations will be incorrect as jamm assumes compressedOops -->
-        <string>-XX:-UseCompressedOops</string>
-
         <!-- <string>-XX:+UseLargePages</string> -->
 
         <!-- Max size ZGC will _attempt_ to stay below -->
