@@ -18,6 +18,7 @@
 package org.apache.cassandra.replication;
 
 import java.io.IOException;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -27,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiPredicate;
 import java.util.function.LongSupplier;
 
 import org.junit.Assert;
@@ -45,6 +47,10 @@ import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.locator.EndpointsForRange;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.Message;
+import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.net.NoPayload;
+import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.repair.RepairJobDesc;
 import org.apache.cassandra.repair.SharedContext;
 import org.apache.cassandra.repair.SymmetricRemoteSyncTask;
@@ -544,6 +550,37 @@ public class MutationTrackingServiceTest
         MutationTrackingService.TestAccess.initHostLogId(service2, metadata);
         assertEquals(70, MutationTrackingService.TestAccess.getPrevHostLogId(service2));
         assertEquals(70, MutationTrackingService.loadHostLogIdFromSystemTable());
+    }
+
+    @Test
+    public void testActiveLogReconcilerSkipsMutationMissingFromJournal() throws UnknownHostException
+    {
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.2");
+
+        List<Message<?>> sent = new ArrayList<>();
+        BiPredicate<Message<?>, InetAddressAndPort> capture = (message, to) -> {
+            if (!to.equals(peer))
+                return true;
+            sent.add(message);
+            return false;
+        };
+        MessagingService.instance().outboundSink.add(capture);
+        try
+        {
+            MessagingService.instance().send(Message.out(Verb.ECHO_REQ, NoPayload.noPayload), peer);
+            assertEquals("ensure that there are messages being sent", 1, sent.size());
+            sent.clear();
+
+            ShortMutationId unknown = new ShortMutationId(Long.MAX_VALUE - 1, 12345);
+            assertNull("ensure that the unknown mutation is not in the journal", MutationJournal.instance().lookUp(unknown));
+
+            new ActiveLogReconciler.MutationTask(unknown, peer).send();
+            assertTrue("nothing should be sent for a mutation missing from the journal", sent.isEmpty());
+        }
+        finally
+        {
+            MessagingService.instance().outboundSink.remove(capture);
+        }
     }
 
     private static Token tk(String key)
