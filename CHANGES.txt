@@ -1,4 +1,5 @@
 5.0.10
+ * Skip queued native transport requests for connections that have already closed (CASSANDRA-21917)
  * Various fixes for local SAI query path post-filtering and SSTable reference bookkeeping (CASSANDRA-21926)
  * ADD IDENTITY should check inherited superuser status of the target role (CASSANDRA-21922)
  * Repair open range tombstones when blocking read repair stops before their end (CASSANDRA-21914)
