@@ -180,6 +180,29 @@ public class IndexAvailabilityTest extends TestBaseImpl
         assertIndexingStatus(cluster);
     }
 
+    @Test
+    public void indexStatusChangedWhileGossipDisabledIsGossipedOnEnable() throws Exception
+    {
+        try (Cluster cluster = init(Cluster.build(3).withConfig(config -> config.with(GOSSIP).with(NETWORK)).start()))
+        {
+            String cf = "cf1";
+            String index = "cf1_idx1";
+            cluster.schemaChange(String.format(CREATE_TABLE, KEYSPACE, cf));
+            cluster.schemaChange(String.format(CREATE_INDEX, index, KEYSPACE, cf, "v1"));
+            waitForIndexQueryable(cluster, KEYSPACE);
+            cluster.forEach(node -> expectedNodeIndexQueryability.put(NodeIndex.create(KEYSPACE, index, node), Index.Status.BUILD_SUCCEEDED));
+
+            cluster.get(2).nodetoolResult("disablegossip").asserts().success();
+            markIndexNonQueryable(cluster.get(2), KEYSPACE, cf, index);
+            cluster.get(2).nodetoolResult("enablegossip").asserts().success();
+
+            // peers observe that node 2's index is not queryable
+            for (IInvokableInstance node : cluster.get(1, 3))
+                waitForIndexingStatus(node, KEYSPACE, index, cluster.get(2), Index.Status.BUILD_FAILED);
+            assertIndexingStatus(cluster, KEYSPACE, index);
+        }
+    }
+
     @SuppressWarnings("DataFlowIssue")
     private void markIndexNonQueryable(IInvokableInstance node, String keyspace, String table, String indexName)
     {
