@@ -31,9 +31,6 @@
 -XX:+UseZGC
 -XX:+ZGenerational
 
-# Temporary workaround for jamm's incorrect default CompressedOops; if you're using ZGC this needs to be set
--XX:-UseCompressedOops
-
 # Blanket enabling of all the THP / large pages available in the env
 # -XX:+UseLargePages
 
