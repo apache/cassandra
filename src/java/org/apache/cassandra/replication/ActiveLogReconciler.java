@@ -21,7 +21,6 @@ import java.io.IOException;
 import java.util.concurrent.TimeUnit;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.base.Preconditions;
 
 import org.agrona.concurrent.ManyToOneConcurrentLinkedQueue;
 import org.slf4j.Logger;
@@ -45,6 +44,8 @@ import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.tcm.ClusterMetadata;
+import org.apache.cassandra.utils.JVMStabilityInspector;
+import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.concurrent.Semaphore;
 
 import static java.util.concurrent.TimeUnit.MINUTES;
@@ -58,6 +59,7 @@ import static org.apache.cassandra.utils.concurrent.Semaphore.newSemaphore;
 public final class ActiveLogReconciler implements Shutdownable
 {
     private static final Logger logger = LoggerFactory.getLogger(ActiveLogReconciler.class);
+    private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1L, TimeUnit.MINUTES);
 
     public enum Priority
     {
@@ -152,14 +154,27 @@ public final class ActiveLogReconciler implements Shutdownable
             // TODO (expected): backoff, rate limits, per host and total
             Task task;
             while ((task = highPriorityTasks.poll()) != null)
-                task.send();
+                trySend(task);
             if (!isRegularPriorityPaused)
             {
                 while ((task = regularPriorityTasks.poll()) != null)
-                    task.send();
+                    trySend(task);
             }
 
             haveWork.acquire(1);
+        }
+
+        private void trySend(Task task)
+        {
+            try
+            {
+                task.send();
+            }
+            catch (Throwable t)
+            {
+                JVMStabilityInspector.inspectThrowable(t);
+                noSpamLogger.error("Failed to send task {} for active log reconciliation", task, t);
+            }
         }
     }
 
@@ -177,7 +192,8 @@ public final class ActiveLogReconciler implements Shutdownable
         abstract void send();
     }
 
-    private static final class MutationTask extends Task
+    @VisibleForTesting
+    static final class MutationTask extends Task
     {
         private final ShortMutationId mutationId;
         private final InetAddressAndPort toHost;
@@ -210,7 +226,11 @@ public final class ActiveLogReconciler implements Shutdownable
         void send()
         {
             RecordPointer pointer = MutationJournal.instance().lookUp(mutationId);
-            Preconditions.checkNotNull(pointer, "Mutation %s not found in the journal", mutationId);
+            if (pointer == null)
+            {
+                noSpamLogger.warn("Mutation {} requested for {} not found in the journal", mutationId, toHost);
+                return;
+            }
 
             MutationJournal.instance().read(pointer, (segment, position, key, buffer, version) -> {
 
@@ -240,6 +260,12 @@ public final class ActiveLogReconciler implements Shutdownable
                                     MessageFlag.CALL_BACK_ON_FAILURE);
                 MessagingService.instance().sendWithCallback(message, toHost, this);
             });
+        }
+
+        @Override
+        public String toString()
+        {
+            return "MutationTask{mutationId=" + mutationId + ", toHost=" + toHost + '}';
         }
     }
 
@@ -271,6 +297,12 @@ public final class ActiveLogReconciler implements Shutdownable
         public void onFailure(InetAddressAndPort from, RequestFailure failureReason)
         {
             onFailure(failureReason.failure);
+        }
+
+        @Override
+        public String toString()
+        {
+            return "TransferTask{transferId=" + transfer.id() + ", toHost=" + toHost + '}';
         }
 
         public void onFailure(Throwable cause)
