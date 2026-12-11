@@ -1,4 +1,5 @@
 cep-45-mutation-tracking
+ * CEP-45: Send PrepareAck when the stream peer only has mutation logs to send (CASSANDRA-21960)
  * CEP-45: Skip mutations missing from the journal in ActiveLogReconciler (CASSANDRA-21958)
  * CEP-46: Validate nodetool cleanup with witnesses (CASSANDRA-20965)
  * CEP-45: nodetool import is not migration-aware (CASSANDRA-21631)

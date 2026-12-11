@@ -93,6 +93,15 @@ public class PrepareSynAckMessage extends StreamMessage
         super(Type.PREPARE_SYNACK);
     }
 
+    /**
+     * @return {@code true} if the sender of this message will stream something to the receiver whether it's files, or
+     * mutation logs.
+     */
+    public boolean expectsStreaming()
+    {
+        return !summaries.isEmpty() || logSummary != null;
+    }
+
     @Override
     public String toString()
     {

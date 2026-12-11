@@ -987,15 +987,17 @@ public class StreamSession
         {
             for (StreamSummary summary : msg.summaries)
                 prepareReceiving(summary);
-
-            // only send the (final) ACK if we are expecting the peer to send this node (the initiator) some files
-            if (!isPreview())
-                sendControlMessage(new PrepareAckMessage()).syncUninterruptibly();
         }
 
-        // Process mutation log summary if present
+        // Process mutation log summary if present. This must happen before the ACK is sent so that the log receive
+        // task exists by the time the peer's mutation log stream arrives.
         if (msg.logSummary != null)
             prepareLogReceiving(msg.logSummary);
+
+        // only send the (final) ACK if we are expecting the peer to send this node (the initiator) some files or
+        // mutation logs. The follower only starts streaming once it receives this ACK
+        if (!isPreview() && msg.expectsStreaming())
+            sendControlMessage(new PrepareAckMessage()).syncUninterruptibly();
 
         if (isPreview())
             completePreview();

@@ -47,8 +47,12 @@ import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.compaction.CompactionManager;
+import org.apache.cassandra.dht.Murmur3Partitioner;
+import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.schema.TableId;
+import org.apache.cassandra.streaming.messages.PrepareSynAckMessage;
 
 import static net.bytebuddy.matcher.ElementMatchers.named;
 import static net.bytebuddy.matcher.ElementMatchers.takesArguments;
@@ -146,6 +150,29 @@ public class StreamSessionTest extends CQLTester
         filestores.get(1).usableSpace = 999;
         assertFalse(StreamSession.checkDiskSpace(perTableIdIncomingBytes, nextTimeUUID(), filestoreMapper));
 
+    }
+
+    @Test
+    public void prepareAckSentWhenPeerHasOnlyMutationLogs()
+    {
+        PrepareSynAckMessage msg = new PrepareSynAckMessage();
+        msg.logSummary = LogStreamManifest.create(Map.of());
+        assertTrue(msg.expectsStreaming());
+    }
+
+    @Test
+    public void prepareAckSentWhenPeerHasFiles()
+    {
+        PrepareSynAckMessage msg = new PrepareSynAckMessage();
+        Token t = Murmur3Partitioner.instance.getMinimumToken();
+        msg.summaries.add(new StreamSummary(TableId.generate(), List.of(new Range<>(t, t)), 1, 10));
+        assertTrue(msg.expectsStreaming());
+    }
+
+    @Test
+    public void prepareAckNotSentWhenPeerHasNothingToSend()
+    {
+        assertFalse(new PrepareSynAckMessage().expectsStreaming());
     }
 
     static Function<File, FileStore> filestoreMapper = (f) -> {

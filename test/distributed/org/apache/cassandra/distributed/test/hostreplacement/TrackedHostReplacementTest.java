@@ -21,6 +21,11 @@ package org.apache.cassandra.distributed.test.hostreplacement;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -289,6 +294,68 @@ public class TrackedHostReplacementTest extends TestBaseImpl
             awaitFullReconciliation(cluster, 120);
             verifyLocalDataContents(remainingNodes, 0, 120);
         }
+    }
+
+    @Test
+    public void testTrackedHostReplacementWithNoFilesToStream() throws Exception
+    {
+        TokenSupplier even = TokenSupplier.evenlyDistributedTokens(3, 1);
+        ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "replace-node");
+            t.setDaemon(true);
+            return t;
+        });
+        Cluster cluster = init(Cluster.build(3)
+                                      .withConfig(config -> config.with(Feature.NETWORK, Feature.GOSSIP))
+                                      .withTokenSupplier((int node) -> even.token(node == 4 ? 3 : node))
+                                      .start());
+        try
+        {
+            setupTrackedKeyspace(cluster);
+
+            IInvokableInstance nodeToBeReplaced = cluster.get(3);
+            stopUnchecked(nodeToBeReplaced);
+
+            // run on another thread so a stuck replacement fails the test instead of blocking it
+            Future<IInvokableInstance> replacement = executor.submit(() -> replaceHostAndStart(cluster, nodeToBeReplaced));
+            IInvokableInstance replacementNode;
+            try
+            {
+                replacementNode = replacement.get(120, TimeUnit.SECONDS);
+            }
+            catch (TimeoutException e)
+            {
+                throw new AssertionError("Host replacement did not complete within 120s. Thread state:" + describeStreamingThreads());
+            }
+
+            awaitRingJoin(cluster.get(1), replacementNode);
+            awaitRingJoin(cluster.get(2), replacementNode);
+            awaitRingJoin(replacementNode, cluster.get(1));
+            awaitRingJoin(replacementNode, cluster.get(2));
+        }
+        finally
+        {
+            executor.shutdownNow();
+            // closing a node that is stuck in startup can itself hang, so bound it
+            Thread closer = new Thread(cluster::close, "cluster-closer");
+            closer.setDaemon(true);
+            closer.start();
+            closer.join(TimeUnit.SECONDS.toMillis(60));
+        }
+    }
+
+    private static String describeStreamingThreads()
+    {
+        StringBuilder sb = new StringBuilder();
+        Thread.getAllStackTraces().forEach((thread, stack) -> {
+            String name = thread.getName();
+            if (!name.contains("Stream-Deserializer") && !name.equals("main") && !name.equals("replace-node"))
+                return;
+            sb.append('\n').append(name).append(" [").append(thread.getState()).append(']');
+            for (StackTraceElement frame : stack)
+                sb.append("\n\tat ").append(frame);
+        });
+        return sb.toString();
     }
 
     private void setupTrackedKeyspace(Cluster cluster)
