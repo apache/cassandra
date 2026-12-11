@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.auth;
 
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -26,6 +27,7 @@ import java.util.Map;
 import com.google.common.net.InetAddresses;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
 import org.apache.cassandra.service.ClientState;
@@ -36,6 +38,7 @@ public final class ProxyExecution
 {
     private static final String PAYLOAD_KEY = "ProxyExecute";
     private static final String CLIENT_IP_PAYLOAD_KEY = "ProxyClientIP";
+    private static final int MAX_PAYLOAD_LENGTH = 256;
 
     private ProxyExecution()
     {
@@ -64,30 +67,62 @@ public final class ProxyExecution
         if (!DatabaseDescriptor.getRoleManager().isExistingRole(target))
             throw new ProxyUnauthorizedException(targetName, String.format("Role '%s' does not exist", targetName));
 
+        if (Roles.hasSuperuserStatus(target))
+            Guardrails.proxySuperuserEnabled.ensureEnabled(caller);
+
         if (!Roles.canLogin(target))
             throw new ProxyUnauthorizedException(targetName, String.format("Role '%s' is not permitted to log in", targetName));
 
-        InetSocketAddress clientAddress = decodeClientAddress(customPayload);
-        ClientState proxied = caller.withProxiedUser(new AuthenticatedUser(targetName), clientAddress);
+        InetSocketAddress clientAddress;
         try
         {
-            proxied.validateLogin();
+            clientAddress = decodeClientAddress(customPayload);
+        }
+        catch (InvalidRequestException e)
+        {
+            throw new ProxyInvalidRequestException(targetName, e.getMessage(), e);
+        }
+
+        AuthenticatedUser targetUser = new AuthenticatedUser(targetName);
+        try
+        {
+            ClientState.validateLogin(targetUser, clientAddress);
         }
         catch (UnauthorizedException e)
         {
-            throw new ProxyUnauthorizedException(targetName, e.getMessage());
+            throw new ProxyUnauthorizedException(targetName, clientAddress.getAddress(), e.getMessage());
         }
 
-        return new QueryState(proxied, state.generatedTimestamp(), state.generatedNowInSeconds());
+        return new QueryState(caller.withProxiedUser(targetUser, clientAddress),
+                              state.generatedTimestamp(),
+                              state.generatedNowInSeconds());
     }
 
     public static final class ProxyUnauthorizedException extends UnauthorizedException
     {
         public final String target;
+        public final InetAddress clientAddress;
 
         public ProxyUnauthorizedException(String target, String message)
         {
+            this(target, null, message);
+        }
+
+        public ProxyUnauthorizedException(String target, InetAddress clientAddress, String message)
+        {
             super(message);
+            this.target = target;
+            this.clientAddress = clientAddress;
+        }
+    }
+
+    public static final class ProxyInvalidRequestException extends InvalidRequestException
+    {
+        public final String target;
+
+        public ProxyInvalidRequestException(String target, String message, Throwable cause)
+        {
+            super(message, cause);
             this.target = target;
         }
     }
@@ -113,13 +148,24 @@ public final class ProxyExecution
         if (value == null || !value.hasRemaining())
             throw new InvalidRequestException(key + " payload value must not be empty");
 
+        if (value.remaining() > MAX_PAYLOAD_LENGTH)
+            throw new InvalidRequestException(String.format("%s payload value exceeds maximum length of %d bytes", key, MAX_PAYLOAD_LENGTH));
+
+        String decoded;
         try
         {
-            return ByteBufferUtil.string(value);
+            decoded = ByteBufferUtil.string(value);
         }
         catch (CharacterCodingException e)
         {
             throw new InvalidRequestException(key + " payload value is not valid UTF-8", e);
         }
+
+        for (int i = 0; i < decoded.length(); i++)
+        {
+            if (Character.isISOControl(decoded.charAt(i)))
+                throw new InvalidRequestException(key + " payload value must not contain control characters");
+        }
+        return decoded;
     }
 }

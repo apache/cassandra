@@ -71,6 +71,7 @@ public final class AuditEvent extends DiagnosticEvent
         if (entry.getScope() != null) ret.put("scope", entry.getScope());
         if (entry.getUser() != null) ret.put("user", entry.getUser());
         if (entry.getExecutedAs() != null) ret.put("executed_as", entry.getExecutedAs());
+        if (entry.getClientAddress() != null) ret.put("client_ip", entry.getClientAddress().getHostAddress());
         return ret;
     }
 }

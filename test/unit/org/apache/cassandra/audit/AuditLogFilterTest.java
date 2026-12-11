@@ -217,14 +217,15 @@ public class AuditLogFilterTest
     }
 
     @Test
-    public void testExcludedUsersMatchOnlyAuthenticatedUser()
+    public void testExcludedUsersMatchEitherIdentityOfProxiedEntry()
     {
         AuditLogFilter excludeTarget = AuditLogFilter.create(new AuditLogOptions.Builder().withExcludedUsers("alice")
                                                                                           .withEnabled(true)
                                                                                           .build());
         Assert.assertTrue(excludeTarget.isFiltered(direct("alice")));
-        // excluding a target never hides what a proxy did on its behalf
-        Assert.assertFalse(excludeTarget.isFiltered(proxied("proxy_svc", "alice")));
+        Assert.assertTrue(excludeTarget.isFiltered(proxied("proxy_svc", "alice")));
+        Assert.assertFalse(excludeTarget.isFiltered(proxied("proxy_svc", "bob")));
+        Assert.assertFalse(excludeTarget.isFiltered(direct("proxy_svc")));
 
         AuditLogFilter excludeProxy = AuditLogFilter.create(new AuditLogOptions.Builder().withExcludedUsers("proxy_svc")
                                                                                          .withEnabled(true)

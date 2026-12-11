@@ -20,6 +20,7 @@ package org.apache.cassandra.audit;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
@@ -28,7 +29,9 @@ import java.util.stream.Collectors;
 import com.datastax.driver.core.BatchStatement;
 import com.datastax.driver.core.SimpleStatement;
 import com.datastax.driver.core.Statement;
+import com.datastax.driver.core.exceptions.InvalidQueryException;
 import com.datastax.driver.core.exceptions.UnauthorizedException;
+import com.google.common.net.InetAddresses;
 
 import org.junit.After;
 import org.junit.Before;
@@ -154,6 +157,23 @@ public class ProxyAuditLogTest extends CQLTester
         AuditLogEntry entry = single(select());
         assertThat(entry.getUser()).isEqualTo(PROXY_ROLE);
         assertThat(entry.getExecutedAs()).isEqualTo("alice");
+        assertThat(entry.getClientAddress()).isEqualTo(InetAddresses.forString("127.0.0.1"));
+        assertThat(entry.getLogString()).contains("|client_ip:127.0.0.1|");
+    }
+
+    @Test
+    public void testInvalidClientIpRecordsExecutedAs()
+    {
+        useUser(PROXY_ROLE, PASSWORD);
+        SimpleStatement missingIp = new SimpleStatement(select());
+        missingIp.setOutgoingPayload(Collections.singletonMap("ProxyExecute", ByteBufferUtil.bytes("alice")));
+        assertThatThrownBy(() -> sessionNet().execute(missingIp)).isInstanceOf(InvalidQueryException.class);
+
+        AuditLogEntry entry = single(select());
+        assertThat(entry.getType()).isEqualTo(AuditLogEntryType.REQUEST_FAILURE);
+        assertThat(entry.getUser()).isEqualTo(PROXY_ROLE);
+        assertThat(entry.getExecutedAs()).isEqualTo("alice");
+        assertThat(entry.getClientAddress()).isNull();
     }
 
     @Test

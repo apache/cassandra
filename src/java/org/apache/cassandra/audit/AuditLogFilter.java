@@ -57,12 +57,11 @@ final class AuditLogFilter
 
         IncludeExcludeHolder keyspaces = loadInputSets(auditLogOptions.included_keyspaces, auditLogOptions.excluded_keyspaces);
         IncludeExcludeHolder categories = loadInputSets(auditLogOptions.included_categories, auditLogOptions.excluded_categories);
-        ImmutableSet<String> excludedSet = parseInputSet(auditLogOptions.excluded_users);
-        ImmutableSet<String> includedSet = parseInputSet(auditLogOptions.included_users);
+        IncludeExcludeHolder users = loadInputSets(auditLogOptions.included_users, auditLogOptions.excluded_users);
 
         return new AuditLogFilter(keyspaces.excludedSet, keyspaces.includedSet,
                                   categories.excludedSet, categories.includedSet,
-                                  excludedSet, includedSet);
+                                  users.excludedSet, users.includedSet);
     }
 
     /**
@@ -113,21 +112,6 @@ final class AuditLogFilter
         return new IncludeExcludeHolder(includedSet, excludedSet);
     }
 
-    private static ImmutableSet<String> parseInputSet(String input)
-    {
-        if (StringUtils.isEmpty(input))
-            return EMPTY_FILTERS;
-
-        String[] items = input.split(",");
-        ImmutableSet.Builder<String> builder = ImmutableSet.builderWithExpectedSize(items.length);
-        for (String item : items)
-        {
-            if (!item.isEmpty())
-                builder.add(item);
-        }
-        return builder.build();
-    }
-
     /**
      * Simple struct to hold inclusion/exclusion sets.
      */
@@ -171,19 +155,20 @@ final class AuditLogFilter
     }
 
     /**
-     * Excludes only by the user who authenticated, so a filter aimed at a proxy target can't hide what a proxy
-     * did on its behalf. Includes by either user, so following a target also shows requests proxied as them.
+     * Matches either the authenticated user or the proxy target ({@code executed_as}) for both
+     * {@code excluded_users} and {@code included_users}.
      */
     private boolean isUserFiltered(AuditLogEntry entry)
     {
         String user = entry.getUser();
-        if (excludedUsers.contains(user))
+        String executedAs = entry.getExecutedAs();
+
+        if (excludedUsers.contains(user) || (executedAs != null && excludedUsers.contains(executedAs)))
             return true;
 
         if (includedUsers.isEmpty() || includedUsers.contains(user))
             return false;
 
-        String executedAs = entry.getExecutedAs();
         return executedAs == null || !includedUsers.contains(executedAs);
     }
 

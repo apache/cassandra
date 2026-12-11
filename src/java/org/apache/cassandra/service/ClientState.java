@@ -43,6 +43,7 @@ import org.apache.cassandra.auth.FunctionResource;
 import org.apache.cassandra.auth.IResource;
 import org.apache.cassandra.auth.Permission;
 import org.apache.cassandra.auth.Resources;
+import org.apache.cassandra.auth.RoleResource;
 import org.apache.cassandra.auth.Roles;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.QueryHandler;
@@ -409,6 +410,11 @@ public class ClientState
         return remoteAddress;
     }
 
+    public InetSocketAddress getCidrAddress()
+    {
+        return cidrAddress;
+    }
+
     InetAddress getClientAddress()
     {
         return isInternal ? null : remoteAddress.getAddress();
@@ -553,6 +559,14 @@ public class ClientState
             }
         }
 
+        if (perm == Permission.PROXY && resource instanceof RoleResource && isOrdinaryUser())
+        {
+            RoleResource roleResource = (RoleResource) resource;
+            // GRANT PROXY ON ALL ROLES excludes superusers; an explicit per-role grant is required.
+            if (roleResource.hasParent() && Roles.hasSuperuserStatus(roleResource))
+                return hasPermissionOnResourceChain(perm, Resources.chain(roleResource, IResource::hasParent));
+        }
+
         return hasPermissionOnResourceChain(perm, Resources.chain(resource));
     }
 
@@ -630,6 +644,11 @@ public class ClientState
     }
 
     public void validateLogin()
+    {
+        validateLogin(user, cidrAddress);
+    }
+
+    public static void validateLogin(AuthenticatedUser user, InetSocketAddress cidrAddress)
     {
         if (user == null)
         {

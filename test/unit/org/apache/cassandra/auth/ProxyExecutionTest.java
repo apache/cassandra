@@ -41,6 +41,7 @@ import org.junit.Test;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CIDR;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.transport.Message;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
@@ -69,7 +70,7 @@ public class ProxyExecutionTest extends CQLTester
     public void setupRolesAndData()
     {
         useSuperUser();
-        for (String role : new String[]{ PROXY_ROLE, "alice", "bob", "carol", "su", "proxy2", "gateways" })
+        for (String role : new String[]{ PROXY_ROLE, "alice", "bob", "carol", "su", "su2", "proxy2", "gateways" })
             executeNet(format("DROP ROLE IF EXISTS %s", role));
 
         executeNet(format("CREATE ROLE %s WITH LOGIN = true AND PASSWORD = '%s'", PROXY_ROLE, PASSWORD));
@@ -84,7 +85,6 @@ public class ProxyExecutionTest extends CQLTester
         executeNet(format("GRANT SELECT ON TABLE %s TO alice", table));
         executeNet(format("GRANT PROXY ON ROLE alice TO %s", PROXY_ROLE));
         executeNet(format("GRANT PROXY ON ROLE bob TO %s", PROXY_ROLE));
-        executeNet(format("GRANT PROXY ON ROLE su TO %s", PROXY_ROLE));
     }
 
     @Test
@@ -174,6 +174,15 @@ public class ProxyExecutionTest extends CQLTester
         assertThatThrownBy(() -> sessionNet().execute(invalidIp))
         .isInstanceOf(InvalidQueryException.class)
         .hasMessageContaining("ProxyClientIP payload value is not a valid IP address");
+
+        String oversized = "a".repeat(257);
+        assertThatThrownBy(() -> asProxy(select(), oversized))
+        .isInstanceOf(InvalidQueryException.class)
+        .hasMessageContaining("ProxyExecute payload value exceeds maximum length");
+
+        assertThatThrownBy(() -> asProxy(select(), "alice\nuser:cassandra"))
+        .isInstanceOf(InvalidQueryException.class)
+        .hasMessageContaining("ProxyExecute payload value must not contain control characters");
     }
 
     @Test
@@ -281,6 +290,71 @@ public class ProxyExecutionTest extends CQLTester
         // only callers with PROXY on ALL ROLES learn that a role doesn't exist
         assertThatThrownBy(() -> asProxy(select(), "nobody")).isInstanceOf(UnauthorizedException.class)
                                                              .hasMessageContaining("Role 'nobody' does not exist");
+    }
+
+    @Test
+    public void testProxyOnAllRolesExcludesSuperuserTargets()
+    {
+        asSuperuser(format("GRANT PROXY ON ALL ROLES TO %s", PROXY_ROLE));
+        asSuperuser("GRANT su TO carol");
+
+        assertThatThrownBy(() -> asProxy(select(), "su")).isInstanceOf(UnauthorizedException.class);
+        assertThatThrownBy(() -> asProxy(select(), "carol")).isInstanceOf(UnauthorizedException.class);
+
+        Guardrails.instance.setProxySuperuserEnabled(true);
+        try
+        {
+            assertThatThrownBy(() -> asProxy(select(), "su")).isInstanceOf(UnauthorizedException.class);
+            assertThatThrownBy(() -> asProxy(select(), "carol")).isInstanceOf(UnauthorizedException.class);
+        }
+        finally
+        {
+            Guardrails.instance.setProxySuperuserEnabled(false);
+        }
+    }
+
+    @Test
+    public void testProxyExecuteBlockedWhenTargetPromotedToSuperuserUnderDefaultGuardrail()
+    {
+        asSuperuser(format("GRANT SELECT ON TABLE %s TO carol", table));
+        asSuperuser(format("GRANT PROXY ON ROLE carol TO %s", PROXY_ROLE));
+        assertRowsNet(asProxy(select(), "carol"), row(1, "hello"));
+
+        asSuperuser("GRANT su TO carol");
+
+        assertThatThrownBy(() -> asProxy(select(), "carol"))
+        .isInstanceOf(InvalidQueryException.class)
+        .hasMessageContaining("Proxy execution as a superuser is not allowed");
+    }
+
+    @Test
+    public void testProxyAsSuperuserWithExplicitAndInheritedGrantWhenGuardrailEnabled()
+    {
+        Guardrails.instance.setProxySuperuserEnabled(true);
+        try
+        {
+            // Direct explicit PROXY grant on superuser target
+            asSuperuser(format("GRANT PROXY ON ROLE su TO %s", PROXY_ROLE));
+            assertRowsNet(asProxy(select(), "su"), row(1, "hello"));
+
+            // Inherited explicit PROXY grant via a LOGIN = false group role
+            asSuperuser(format("CREATE ROLE proxy2 WITH LOGIN = true AND PASSWORD = '%s'", PASSWORD));
+            asSuperuser("CREATE ROLE gateways WITH LOGIN = false");
+            asSuperuser("GRANT PROXY ON ROLE su TO gateways");
+            asSuperuser("GRANT gateways TO proxy2");
+            assertRowsNet(asCaller("proxy2", new SimpleStatement(select()), ByteBufferUtil.bytes("su")), row(1, "hello"));
+        }
+        finally
+        {
+            Guardrails.instance.setProxySuperuserEnabled(false);
+        }
+    }
+
+    @Test
+    public void testSuperuserCallerCanProxyAsSuperuserTargetUnderDefaultGuardrail()
+    {
+        asSuperuser(format("CREATE ROLE su2 WITH SUPERUSER = true AND LOGIN = true AND PASSWORD = '%s'", PASSWORD));
+        assertRowsNet(asCaller("su", new SimpleStatement(select()), ByteBufferUtil.bytes("su2")), row(1, "hello"));
     }
 
     @Test

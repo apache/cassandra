@@ -168,9 +168,18 @@ public class AuditLogManager implements QueryEvents.Listener, AuthEvents.Listene
     {
         AuditLogEntry.Builder builder = new AuditLogEntry.Builder(logEntry);
 
-        // a refused proxy attempt never got a proxied state, so take its target from the refusal
+        // a refused proxy attempt never got a proxied state, so take its target (and client IP, if parsed) from the refusal
         if (e instanceof ProxyExecution.ProxyUnauthorizedException)
-            builder.setExecutedAs(((ProxyExecution.ProxyUnauthorizedException) e).target);
+        {
+            ProxyExecution.ProxyUnauthorizedException pe = (ProxyExecution.ProxyUnauthorizedException) e;
+            builder.setExecutedAs(pe.target);
+            if (pe.clientAddress != null)
+                builder.setClientAddress(pe.clientAddress);
+        }
+        else if (e instanceof ProxyExecution.ProxyInvalidRequestException)
+        {
+            builder.setExecutedAs(((ProxyExecution.ProxyInvalidRequestException) e).target);
+        }
 
         if (e instanceof UnauthorizedException)
         {
@@ -362,7 +371,8 @@ public class AuditLogManager implements QueryEvents.Listener, AuthEvents.Listene
 
     public void batchFailure(BatchStatement.Type batchType, List<? extends CQLStatement> statements, List<String> queries, List<byte[][]> values, QueryOptions options, QueryState state, Exception cause)
     {
-        String auditMessage = String.format("BATCH of %d statements at consistency %s", statements.size(), options.getConsistency());
+        int statementCount = statements.isEmpty() && values != null ? values.size() : statements.size();
+        String auditMessage = String.format("BATCH of %d statements at consistency %s", statementCount, options.getConsistency());
         AuditLogEntry entry = new AuditLogEntry.Builder(state).setOperation(auditMessage)
                                                               .setOptions(options)
                                                               .setType(AuditLogEntryType.BATCH)

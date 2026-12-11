@@ -27,8 +27,11 @@ import org.apache.cassandra.auth.DataResource;
 import org.apache.cassandra.auth.IAuthorizer;
 import org.apache.cassandra.auth.IResource;
 import org.apache.cassandra.auth.Permission;
+import org.apache.cassandra.auth.RoleResource;
+import org.apache.cassandra.auth.Roles;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.RoleName;
+import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestValidationException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
@@ -58,6 +61,12 @@ public class GrantPermissionsStatement extends PermissionsManagementStatement
                 throw new UnauthorizedException("Granting permissions on system keyspaces is strictly limited, " +
                                                 "this operation is not permitted");
             }
+        }
+        else if (permissions.contains(Permission.PROXY) && resource instanceof RoleResource)
+        {
+            RoleResource role = (RoleResource) resource;
+            if (role.hasParent() && Roles.hasSuperuserStatus(role))
+                Guardrails.proxySuperuserEnabled.ensureEnabled(null);
         }
     }
 

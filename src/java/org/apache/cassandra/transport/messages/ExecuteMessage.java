@@ -135,9 +135,11 @@ public class ExecuteMessage extends Message.Request
         QueryHandler.Prepared prepared = null;
         try
         {
-            state = ProxyExecution.resolve(state, getCustomPayload());
             QueryHandler handler = ClientState.getCQLQueryHandler();
             prepared = handler.getPrepared(statementId);
+
+            state = ProxyExecution.resolve(state, getCustomPayload());
+
             if (prepared == null)
                 throw new PreparedQueryNotFoundException(statementId);
 

@@ -17,6 +17,7 @@
  */
 package org.apache.cassandra.audit;
 
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
 import java.util.Map;
@@ -44,6 +45,7 @@ public class AuditLogEntry
     static final String DEFAULT_FIELD_SEPARATOR = "|";
     private final InetAddressAndPort host = FBUtilities.getBroadcastAddressAndPort();
     private final InetAddressAndPort source;
+    private final InetAddress clientAddress;
     private final String user;
     private final String executedAs;
     private final long timestamp;
@@ -60,6 +62,7 @@ public class AuditLogEntry
     {
         this.type = builder.type;
         this.source = builder.source;
+        this.clientAddress = builder.clientAddress;
         this.user = builder.user;
         this.executedAs = builder.executedAs;
         this.timestamp = builder.timestamp;
@@ -81,9 +84,13 @@ public class AuditLogEntry
     String getLogString(String keyValueSeparator, String fieldSeparator)
     {
         StringBuilder builder = new StringBuilder(100);
-        builder.append("user").append(keyValueSeparator).append(user);
+        builder.append("user").append(keyValueSeparator);
+        appendEscaped(builder, user, keyValueSeparator, fieldSeparator);
         if (executedAs != null)
-            builder.append(fieldSeparator).append("executed_as").append(keyValueSeparator).append(executedAs);
+        {
+            builder.append(fieldSeparator).append("executed_as").append(keyValueSeparator);
+            appendEscaped(builder, executedAs, keyValueSeparator, fieldSeparator);
+        }
         builder.append(fieldSeparator).append("host").append(keyValueSeparator).append(host);
 
         // Source is only expected to be null during testing
@@ -95,6 +102,10 @@ public class AuditLogEntry
             {
                 builder.append(fieldSeparator).append("port").append(keyValueSeparator).append(source.getPort());
             }
+        }
+        if (clientAddress != null)
+        {
+            builder.append(fieldSeparator).append("client_ip").append(keyValueSeparator).append(clientAddress.getHostAddress());
         }
 
         builder.append(fieldSeparator).append("timestamp").append(keyValueSeparator).append(timestamp)
@@ -124,6 +135,44 @@ public class AuditLogEntry
         return builder.toString();
     }
 
+    private static void appendEscaped(StringBuilder builder, String value, String keyValueSeparator, String fieldSeparator)
+    {
+        if (value == null)
+        {
+            builder.append((String) null);
+            return;
+        }
+
+        int len = value.length();
+        for (int i = 0; i < len; i++)
+        {
+            if (!fieldSeparator.isEmpty() && value.startsWith(fieldSeparator, i))
+            {
+                builder.append('\\').append(fieldSeparator);
+                i += fieldSeparator.length() - 1;
+            }
+            else if (!keyValueSeparator.isEmpty() && value.startsWith(keyValueSeparator, i))
+            {
+                builder.append('\\').append(keyValueSeparator);
+                i += keyValueSeparator.length() - 1;
+            }
+            else
+            {
+                char c = value.charAt(i);
+                if (c == '\\')
+                    builder.append("\\\\");
+                else if (c == '\n')
+                    builder.append("\\n");
+                else if (c == '\r')
+                    builder.append("\\r");
+                else if (Character.isISOControl(c))
+                    builder.append(String.format("\\u%04x", (int) c));
+                else
+                    builder.append(c);
+            }
+        }
+    }
+
     public InetAddressAndPort getHost()
     {
         return host;
@@ -132,6 +181,11 @@ public class AuditLogEntry
     public InetAddressAndPort getSource()
     {
         return source;
+    }
+
+    public InetAddress getClientAddress()
+    {
+        return clientAddress;
     }
 
     public String getUser()
@@ -205,6 +259,7 @@ public class AuditLogEntry
 
         private AuditLogEntryType type;
         private InetAddressAndPort source;
+        private InetAddress clientAddress;
         private String user;
         private String executedAs;
         private long timestamp;
@@ -232,7 +287,12 @@ public class AuditLogEntry
 
                 AuthenticatedUser authenticatedUser = clientState.isProxied() ? clientState.getProxiedBy() : clientState.getUser();
                 if (clientState.isProxied())
+                {
                     executedAs = clientState.getUser().getName();
+                    InetSocketAddress cidrAddr = clientState.getCidrAddress();
+                    if (cidrAddr != null)
+                        clientAddress = cidrAddr.getAddress();
+                }
                 if (authenticatedUser != null)
                 {
                     user = authenticatedUser.getName();
@@ -257,6 +317,7 @@ public class AuditLogEntry
         {
             type = entry.type;
             source = entry.source;
+            clientAddress = entry.clientAddress;
             user = entry.user;
             executedAs = entry.executedAs;
             timestamp = entry.timestamp;
@@ -290,6 +351,12 @@ public class AuditLogEntry
         public Builder setExecutedAs(String executedAs)
         {
             this.executedAs = executedAs;
+            return this;
+        }
+
+        public Builder setClientAddress(InetAddress clientAddress)
+        {
+            this.clientAddress = clientAddress;
             return this;
         }
 

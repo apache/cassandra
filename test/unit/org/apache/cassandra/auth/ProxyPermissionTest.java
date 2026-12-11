@@ -24,6 +24,7 @@ import java.util.EnumSet;
 import java.util.stream.Collectors;
 
 import com.datastax.driver.core.ResultSet;
+import com.datastax.driver.core.exceptions.InvalidQueryException;
 import com.datastax.driver.core.exceptions.UnauthorizedException;
 import com.google.common.collect.Sets;
 
@@ -33,6 +34,7 @@ import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.db.guardrails.Guardrails;
 
 import static java.lang.String.format;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -295,5 +297,47 @@ public class ProxyPermissionTest extends CQLTester
         executeNet(format("DROP ROLE %s", PROXY));
         executeNet(format("CREATE ROLE %s WITH login = true AND password = '%s'", PROXY, PASSWORD));
         assertRowsNet(executeNet(format("LIST ALL PERMISSIONS OF %s", PROXY)));
+    }
+
+    @Test
+    public void testGrantProxyOnSuperuserGuardrailAndAllRolesExclusion()
+    {
+        String su = "su_target";
+        executeNet(format("DROP ROLE IF EXISTS %s", su));
+        executeNet(format("CREATE ROLE %s WITH superuser = true AND login = true AND password = '%s'", su, PASSWORD));
+        try
+        {
+            // Blocked by default even for a superuser
+            assertThatThrownBy(() -> executeNet(format("GRANT PROXY ON ROLE %s TO %s", su, PROXY)))
+            .isInstanceOf(InvalidQueryException.class)
+            .hasMessageContaining("Proxy execution as a superuser is not allowed");
+
+            Guardrails.instance.setProxySuperuserEnabled(true);
+            try
+            {
+                // Ordinary role with AUTHORIZE + PROXY ON ALL ROLES still cannot grant PROXY on a superuser
+                executeNet(format("GRANT AUTHORIZE ON ALL ROLES TO %s", PROXY));
+                executeNet(format("GRANT PROXY ON ALL ROLES TO %s", PROXY));
+                useUser(PROXY, PASSWORD);
+                assertThatThrownBy(() -> executeNet(format("GRANT PROXY ON ROLE %s TO %s", su, PROXY)))
+                .isInstanceOf(UnauthorizedException.class);
+
+                // Superuser can grant explicit PROXY ON ROLE <su> once the guardrail is enabled
+                useSuperUser();
+                executeNet(format("GRANT PROXY ON ROLE %s TO %s", su, PROXY));
+                assertRowsNet(executeNet(format("LIST PROXY ON ROLE %s OF %s", su, PROXY)),
+                              row(PROXY, PROXY, "<all roles>", "PROXY"),
+                              row(PROXY, PROXY, format("<role %s>", su), "PROXY"));
+            }
+            finally
+            {
+                Guardrails.instance.setProxySuperuserEnabled(false);
+                useSuperUser();
+            }
+        }
+        finally
+        {
+            executeNet(format("DROP ROLE IF EXISTS %s", su));
+        }
     }
 }
