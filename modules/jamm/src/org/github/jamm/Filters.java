@@ -22,7 +22,7 @@ public final class Filters
 
     private static final String THREAD_FIELD_HOLDER_CLASS_NAME = "java.lang.Thread$FieldHolder";
 
-    private static final List<String> CLEANER_FIELDS_TO_IGNORE = Arrays.asList("queue", "prev", "next");
+    private static final List<String> CLEANER_FIELDS_TO_IGNORE = Arrays.asList("queue", "prev", "next", "node");
 
     private static final Class<?> CLEANER_CLASS = getCleanerClass();
 
@@ -67,9 +67,10 @@ public final class Filters
      * <ul>
      *     <li>queue: as it is a dummy queue referenced by all Cleaner instances.</li>
      *     <li>next and prev: as they are used to create a doubly-linked list of live cleaners and therefore refer to other Cleaners instances</li>
+     *     <li>node: as newer Java versions keep the {@code sun.nio.Cleaner} instances in a list of nodes shared by all the cleaners</li>
      * </ul>
      */
-    public static final FieldFilter IGNORE_CLEANER_FIELDS = (c, f) -> c.equals(CLEANER_CLASS) && CLEANER_FIELDS_TO_IGNORE.contains(f.getName()) ;
+    public static final FieldFilter IGNORE_CLEANER_FIELDS = (c, f) -> CLEANER_CLASS != null && CLEANER_CLASS.isAssignableFrom(c) && CLEANER_FIELDS_TO_IGNORE.contains(f.getName()) ;
 
     /**
      * Filter excluding the {@code group} field from thread classes as that field holds the references to all the other threads from the group to which the thread belongs. 
