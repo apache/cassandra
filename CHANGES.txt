@@ -1,4 +1,5 @@
 6.0-alpha3
+ * Fix speculative retry threshold growing when a replica is occasionally slow (CASSANDRA-20743)
  * Shut down the Java UDF executor without initializing JavaBasedUDFunction (CASSANDRA-21955)
  * Add configurable outbound internode TCP connection rate limiter (CASSANDRA-21849)
  * Store the messaging version and ballot inside system.paxos proposal and most_recent_commit blobs (CASSANDRA-21893)
