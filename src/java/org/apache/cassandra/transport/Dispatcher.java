@@ -380,6 +380,12 @@ public class Dispatcher implements CQLMessageHandler.MessageConsumer<Message.Req
             return ErrorMessage.fromTransportException(new OverloadedException("Query timed out before it could start"));
         }
 
+        if (!connection.channel().isActive())
+        {
+            ClientMetrics.instance.markClosedBeforeProcessing();
+            return ErrorMessage.fromTransportException(new OverloadedException("Connection closed before query could start"));
+        }
+
         if (connection.getVersion().isGreaterOrEqualTo(ProtocolVersion.V4))
             ClientWarn.instance.captureWarnings();
 
