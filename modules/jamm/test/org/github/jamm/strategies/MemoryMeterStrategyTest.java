@@ -5,8 +5,10 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -676,6 +678,20 @@ public class MemoryMeterStrategyTest {
         assertEquals("Deep read-only ByteBuffer slice with position shift", sizeShallowBuffer, m.measureDeep(readOnlyFivePositionShiftSlice, SLAB_ALLOCATION_SLICE));
         assertEquals("Deep read-only ByteBuffer slice with limit shift", sizeShallowBuffer, m.measureDeep(readOnlyFiveLimitShiftSlice, SLAB_ALLOCATION_SLICE));
         assertEquals("Deep read-only ByteBuffer slice with position and limit shift", sizeShallowBuffer, m.measureDeep(readOnlyFivePositionAndLimitShiftSlice, SLAB_ALLOCATION_SLICE));
+    }
+
+    @Test
+    public void testDirectByteBufferWithOtherLiveBuffers() {
+        MemoryMeter m = MemoryMeter.builder().withGuessing(guess).build();
+        ByteBuffer buffer = ByteBuffer.allocateDirect(0);
+        long size = m.measureDeep(buffer);
+
+        List<ByteBuffer> others = new ArrayList<>();
+        for (int i = 0; i < 100; i++)
+            others.add(ByteBuffer.allocateDirect(0));
+
+        assertEquals("Deep ByteBuffer", size, m.measureDeep(buffer));
+        assertEquals(100, others.size());
     }
 
     @Test
