@@ -1,4 +1,5 @@
 4.0.22
+ * Clear references in pooled BTree.Updater on reset to avoid retaining the last UpdateFunction (CASSANDRA-21925)
  * Release error frame payload once in PostV5 exception handler (CASSANDRA-21929)
  * Verify that the decompressed length matches the frame header in FrameDecoderLZ4 (CASSANDRA-21921)
  * Do not reset load time for hot reloaded certificates until they have been successfully loaded (CASSANDRA-21490)
