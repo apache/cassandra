@@ -441,6 +441,7 @@ The full set of available permissions is:
 * `EXECUTE`
 * `UNMASK`
 * `SELECT_MASKED`
+* `PROXY`
 
 Not all permissions are applicable to every type of resource. For
 instance, `EXECUTE` is only relevant in the context of functions or
@@ -578,6 +579,10 @@ and use of any function in keyspace in `CREATE AGGREGATE`
 |`SELECT_MASKED` | `KEYSPACE` | `SELECT` restricting masked columns on any table in specified keyspace
 
 |`SELECT_MASKED` | `TABLE` | `SELECT` restricting masked columns on the specified table
+
+|`PROXY` | `ALL ROLES` | Execute requests on behalf of any non-superuser role
+
+|`PROXY` | `ROLE` | Execute requests on behalf of the specified role
 |===
 
 [[grant-permission-statement]]
@@ -675,13 +680,29 @@ This command grants any user with the `user_name` role permission to execute
 When the `GRANT ALL` form is used, the appropriate set of permissions is
 determined automatically based on the target resource.
 
+`GRANT ALL` does not include `PROXY`.
+
 ==== Automatic Granting
 
 When a resource is created, via a `CREATE KEYSPACE`, `CREATE TABLE`,
 `CREATE FUNCTION`, `CREATE AGGREGATE` or `CREATE ROLE` statement, the
 creator (the role the database user who issues the statement is
 identified as), is automatically granted all applicable permissions on
-the new resource.
+the new resource, except `PROXY`.
+
+[[proxy-permission]]
+==== PROXY Permission
+
+`PROXY` lets a role execute requests as another role using the `ProxyExecute`
+and `ProxyClientIP` custom payloads. Superusers can proxy as any login-capable
+role, regardless of `PROXY` or the guardrail below.
+
+`PROXY ON ALL ROLES` does not cover roles with direct or inherited superuser
+status. Non-superusers proxying as a superuser role require an explicit
+`PROXY ON ROLE <target>` grant and `proxy_superuser_enabled: true` in
+`cassandra.yaml` (default `false`). While `proxy_superuser_enabled` is `false`,
+`GRANT PROXY` on a superuser role is rejected for all callers, including
+superusers.
 
 [[revoke-permission-statement]]
 === REVOKE PERMISSION
@@ -700,6 +721,9 @@ For example:
 ----
 include::cassandra:example$CQL/revoke_perm.cql[]
 ----
+
+`REVOKE ALL` also revokes `PROXY`, but only if the caller has `PROXY` on the
+resource.
 
 Because of their function in normal driver operations, certain tables
 cannot have their `SELECT` permissions revoked. The
