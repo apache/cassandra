@@ -19,25 +19,39 @@
 package org.apache.cassandra.distributed.test.auth;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import net.bytebuddy.ByteBuddy;
+import net.bytebuddy.dynamic.loading.ClassLoadingStrategy;
+import net.bytebuddy.implementation.MethodDelegation;
+import net.bytebuddy.implementation.bind.annotation.SuperCall;
 
 import org.assertj.core.api.Assertions;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.auth.AuthTestUtils;
+import org.apache.cassandra.auth.PasswordAuthenticator;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.exceptions.AuthenticationException;
+import org.apache.cassandra.metrics.DefaultNameFactory;
 import org.apache.cassandra.transport.SimpleClient;
 import org.apache.cassandra.transport.messages.AuthResponse;
 import org.apache.cassandra.transport.messages.AuthSuccess;
 
+import static net.bytebuddy.matcher.ElementMatchers.named;
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
 import static org.apache.cassandra.distributed.api.Feature.NATIVE_PROTOCOL;
 import static org.apache.cassandra.distributed.api.Feature.NETWORK;
+import static org.apache.cassandra.metrics.CassandraMetricsRegistry.Metrics;
 
 public class NativeTransportAuthenticationTimeoutTest extends TestBaseImpl
 {
@@ -194,6 +208,84 @@ public class NativeTransportAuthenticationTimeoutTest extends TestBaseImpl
             Assertions.assertThat(cluster.get(1).logs().grep(TIMEOUT_LOG_MSG).getResult())
                       .as("Timeout log should not appear when feature is disabled")
                       .isEmpty();
+        }
+    }
+
+    @Test
+    public void queuedAuthForClosedConnectionShouldBeSkipped() throws Exception
+    {
+        int queued = 5;
+        try (Cluster cluster = init(Cluster.build().withNodes(1)
+                                           .withInstanceInitializer(SlowCheckpw::install)
+                                           .withConfig(config -> config.with(GOSSIP, NETWORK, NATIVE_PROTOCOL)
+                                                                       .set("authenticator", "PasswordAuthenticator")
+                                                                       .set("native_transport_max_auth_threads", 1)
+                                                                       .set("native_transport_auth_timeout", AUTH_TIMEOUT_MS + "ms"))
+                                           .start()))
+        {
+            InetSocketHost host = hostAndPort(cluster);
+            List<SimpleClient> clients = new ArrayList<>();
+            try
+            {
+                for (int i = 0; i <= queued; i++)
+                {
+                    SimpleClient client = new SimpleClient(host.address, host.port);
+                    clients.add(client);
+                    client.connect(false);
+                }
+
+                // The first auth holds the only auth thread past the auth timeout, so the others wait in the queue
+                // until the auth timeout has closed their connections.
+                cluster.get(1).runOnInstance(() -> SlowCheckpw.enabled = true);
+                for (SimpleClient client : clients)
+                {
+                    CompletableFuture.runAsync(() -> client.execute(new AuthResponse(AuthTestUtils.getToken("cassandra", "cassandra"))));
+                    TimeUnit.MILLISECONDS.sleep(100);
+                }
+
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (closedBeforeProcessing(cluster) < queued && System.nanoTime() < deadline)
+                    Thread.sleep(25);
+
+                Assertions.assertThat(closedBeforeProcessing(cluster)).isEqualTo(queued);
+                Assertions.assertThat(cluster.get(1).callOnInstance(() -> SlowCheckpw.calls.get()))
+                          .as("No password checks should run for closed connections")
+                          .isEqualTo(1);
+            }
+            finally
+            {
+                clients.forEach(SimpleClient::close);
+            }
+        }
+    }
+
+    private static long closedBeforeProcessing(Cluster cluster)
+    {
+        return cluster.get(1).callOnInstance(() -> Metrics.meter(new DefaultNameFactory("Client").createMetricName("ClosedBeforeProcessing")).getCount());
+    }
+
+    public static class SlowCheckpw
+    {
+        static volatile boolean enabled;
+        static final AtomicInteger calls = new AtomicInteger();
+
+        public static void install(ClassLoader cl, Integer node)
+        {
+            new ByteBuddy().rebase(PasswordAuthenticator.class)
+                           .method(named("checkpw"))
+                           .intercept(MethodDelegation.to(SlowCheckpw.class))
+                           .make()
+                           .load(cl, ClassLoadingStrategy.Default.INJECTION);
+        }
+
+        public static boolean checkpw(String password, String hash, @SuperCall Callable<Boolean> zuper) throws Exception
+        {
+            if (enabled)
+            {
+                calls.incrementAndGet();
+                TimeUnit.MILLISECONDS.sleep(AUTH_TIMEOUT_MS + 1000);
+            }
+            return zuper.call();
         }
     }
 
