@@ -594,7 +594,7 @@ Please note, that these convenience imports are not available for script UDFs.
 Java UDFs run in one of two sandboxes, which limit what their code can do.
 Cassandra compiles a Java UDF when it is created and again whenever a node loads the schema, so each node checks every function against its own sandbox.
 With either sandbox, a UDF can only use classes from a fixed set of packages, and naming any other class fails with `X cannot be resolved`.
-A UDF is also rejected if it uses `ClassLoader`, `ModuleLayer`, `ProcessHandle`, `StackWalker`, `java.lang.classfile`, `java.lang.foreign`, `Class.newInstance` or `Module.getClassLoader`, has an instance initializer, or creates an error that would stop the node, such as an `OutOfMemoryError`.
+A UDF is also rejected if it uses `ClassLoader`, `ModuleLayer`, `ProcessHandle`, `StackWalker`, `java.lang.classfile`, `java.lang.foreign`, `Class.newInstance` or `Module.getClassLoader`, has an instance initializer, creates an error that would stop the node, such as an `OutOfMemoryError`, or creates an `InterruptedException`.
 Memory use is not limited, and a UDF that exhausts the heap can stop the node.
 
 `TypeCodec.inet().parse()` does not resolve host or interface names, so pass it IP addresses such as `'127.0.0.1'` or `'fe80::1%4'`.

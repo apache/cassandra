@@ -107,9 +107,9 @@ Upgrading
       that node. (CASSANDRA-21670)
     - Both UDF sandboxes reject Java UDFs that call Class.newInstance, Module.getClassLoader or a method of ClassLoader
       or ModuleLayer, use ProcessHandle, StackWalker, java.lang.classfile or java.lang.foreign, have an instance
-      initializer, or create a VirtualMachineError or UnrecoverableIllegalStateException. Existing functions that do so
-      cannot be used on upgraded nodes. TypeCodec.inet().parse() does not resolve host or interface names.
-      (CASSANDRA-21670)
+      initializer, or create a VirtualMachineError, UnrecoverableIllegalStateException or InterruptedException.
+      Existing functions that do so cannot be used on upgraded nodes. TypeCodec.inet().parse() does not resolve host or
+      interface names. (CASSANDRA-21670)
     - Use the same UDF settings on all nodes while upgrading. A node of an earlier version that cannot load a
       committed function, for example because user-defined functions are disabled on it, stops applying cluster
       metadata changes. A node of this version keeps applying changes, but cannot use the function.

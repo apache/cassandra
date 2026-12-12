@@ -275,6 +275,8 @@ public class UFSandboxBypassTest extends CQLTester
                            "if (val == null) throw new OutOfMemoryError(\"x\"); return \"\";");
             assertRejected("use of type java.lang.StackOverflowError",
                            "if (val == null) throw new StackOverflowError(); return \"\";");
+            assertRejected("use of type java.lang.InterruptedException",
+                           "if (val == null) throw new RuntimeException(new InterruptedException()); return \"\";");
             assertRejected("call to java.lang.Class.newInstance()",
                            "try { throw (Error) OutOfMemoryError.class.newInstance(); } " +
                            "catch (InstantiationException | IllegalAccessException e) { return \"\"; }");

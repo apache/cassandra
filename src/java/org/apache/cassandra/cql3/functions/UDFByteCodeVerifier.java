@@ -63,9 +63,11 @@ public final class UDFByteCodeVerifier
     private static final String UDF_CONTEXT_FIELD = "udfContext";
 
     // UDFs cannot construct these or their subclasses, as JVMStabilityInspector stops the node on OutOfMemoryError
-    // and UnrecoverableIllegalStateException. Class.newInstance and reflection are denied separately.
+    // and UnrecoverableIllegalStateException, and rethrows InterruptedException. Class.newInstance and reflection are
+    // denied separately.
     private static final Set<Class<? extends Throwable>> FATAL_THROWABLES = ImmutableSet.of(VirtualMachineError.class,
-                                                                                            UnrecoverableIllegalStateException.class);
+                                                                                            UnrecoverableIllegalStateException.class,
+                                                                                            InterruptedException.class);
 
     private final Set<String> disallowedClasses = new HashSet<>();
     private final Multimap<String, String> disallowedMethodCalls = HashMultimap.create();
