@@ -342,7 +342,8 @@ public abstract  class AbstractReadRepairTest
                                         live,
                                         readPlan.contacts().forToken(token),
                                         (cm) -> null,
-                                        Epoch.EMPTY);
+                                        Epoch.EMPTY,
+                                        ClusterMetadata.current().locator);
     }
     static ReplicaPlan.ForRangeRead replicaPlan(EndpointsForRange replicas, EndpointsForRange targets)
     {
