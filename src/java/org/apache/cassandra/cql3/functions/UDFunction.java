@@ -261,7 +261,7 @@ public abstract class UDFunction extends UserFunction implements ScalarFunction
         {
             UDFunction broken = createBrokenFunction(name, argNames, argTypes, returnType, calledOnNullInput, language, body, e);
             String signature = broken.signature();
-            NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, signature + e.getMessage(), 1, TimeUnit.MINUTES,
+            NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, signature, 1, TimeUnit.MINUTES,
                              "Function {} cannot be used on this node: {}", signature, e.getMessage());
             return broken;
         }
