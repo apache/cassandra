@@ -490,7 +490,9 @@ public abstract class LocalLog implements Closeable
     abstract void processPending();
 
     /**
-     * Executes a transformation that is already committed to the metadata log.
+     * Executes a transformation that is already committed to the metadata log. Every node must apply it, so while it
+     * runs {@link #isExecutingCommitted()} lets it handle a failure local to this node, such as a function this node
+     * cannot compile, instead of rejecting the transformation.
      */
     public static Transformation.Result executeCommitted(Transformation transform, ClusterMetadata prev)
     {
