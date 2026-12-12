@@ -116,6 +116,7 @@ public class VerifyTest
 
     public static final String CF_UUID = "UUIDKeys";
     public static final String BF_ALWAYS_PRESENT = "BfAlwaysPresent";
+    public static final String CF_CHUNK_ALIGNED = "ChunkAligned";
 
     @BeforeClass
     public static void defineSchema() throws ConfigurationException
@@ -141,7 +142,8 @@ public class VerifyTest
                        counterCFMD(KEYSPACE, CORRUPTCOUNTER_CF),
                        counterCFMD(KEYSPACE, CORRUPTCOUNTER_CF2),
                        standardCFMD(KEYSPACE, CF_UUID, 0, UUIDType.instance),
-                       standardCFMD(KEYSPACE, BF_ALWAYS_PRESENT).bloomFilterFpChance(1.0));
+                       standardCFMD(KEYSPACE, BF_ALWAYS_PRESENT).bloomFilterFpChance(1.0),
+                       standardCFMD(KEYSPACE, CF_CHUNK_ALIGNED).compression(CompressionParams.lz4(16384)));
     }
 
     protected IVerifier getVerifier(SSTableReader sstable, ColumnFamilyStore cfs, IVerifier.Options.Builder verifierOptions)
@@ -228,6 +230,45 @@ public class VerifyTest
         catch (CorruptSSTableException err)
         {
             fail("Unexpected CorruptSSTableException");
+        }
+    }
+
+    @Test
+    public void testExtendedVerifyCompressedLengthMultipleOfChunkLength()
+    {
+        CompactionManager.instance.disableAutoCompaction();
+        Keyspace keyspace = Keyspace.open(KEYSPACE);
+        ColumnFamilyStore cfs = keyspace.getColumnFamilyStore(CF_CHUNK_ALIGNED);
+        int chunkLength = cfs.metadata().params.compression.chunkLength();
+
+        // Grow the value until the uncompressed data length is an exact multiple of the chunk length.
+        SSTableReader sstable = null;
+        int valueSize = chunkLength;
+        for (int attempt = 0; attempt < 10; attempt++)
+        {
+            cfs.truncateBlocking();
+            UpdateBuilder.create(cfs.metadata(), "0")
+                         .newRow("c1").add("val", StringUtils.repeat('a', valueSize))
+                         .apply();
+            Util.flush(cfs);
+            sstable = cfs.getLiveSSTables().iterator().next();
+            long remainder = sstable.uncompressedLength() % chunkLength;
+            if (remainder == 0)
+                break;
+            valueSize += chunkLength - remainder;
+        }
+        assertTrue(sstable.compression);
+        assertEquals(String.format("Test setup did not reach a multiple of the chunk length: valueSize=%d, uncompressedLength=%d, chunkLength=%d",
+                                   valueSize, sstable.uncompressedLength(), chunkLength),
+                     0, sstable.uncompressedLength() % chunkLength);
+
+        try (IVerifier verifier = getVerifier(sstable, cfs, IVerifier.options().invokeDiskFailurePolicy(false).extendedVerification(true)))
+        {
+            verifier.verify();
+        }
+        catch (CorruptSSTableException err)
+        {
+            throw new AssertionError("Unexpected CorruptSSTableException", err);
         }
     }
 

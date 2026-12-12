@@ -25,9 +25,14 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.junit.runners.Parameterized;
 
 import org.apache.cassandra.config.Config.DiskAccessMode;
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
@@ -45,6 +50,7 @@ import org.apache.cassandra.io.sstable.ISSTableScanner;
 import org.apache.cassandra.io.sstable.PartitionDescriptor;
 import org.apache.cassandra.io.sstable.SSTableCursorReader;
 import org.apache.cassandra.io.sstable.UnfilteredDescriptor;
+import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.SSTableReader.PartitionPositionBounds;
 import org.apache.cassandra.schema.ColumnMetadata;
@@ -52,6 +58,7 @@ import org.apache.cassandra.schema.ColumnMetadata;
 import static org.apache.cassandra.io.sstable.SSTableCursorReader.State.CELL_HEADER_START;
 import static org.apache.cassandra.io.sstable.SSTableCursorReader.State.CELL_VALUE_START;
 import static org.apache.cassandra.io.sstable.SSTableCursorReader.State.DONE;
+import static org.apache.cassandra.io.sstable.SSTableCursorReader.State.PARTITION_END;
 import static org.apache.cassandra.io.sstable.SSTableCursorReader.State.PARTITION_START;
 import static org.apache.cassandra.io.sstable.SSTableCursorReader.State.ROW_START;
 import static org.apache.cassandra.io.sstable.SSTableCursorReader.State.STATIC_ROW_START;
@@ -66,8 +73,33 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 /** Unit tests for cursor-read defects that the differential harness cannot isolate. */
+@RunWith(Parameterized.class)
 public class StatefulCursorTest extends CQLTester
 {
+    @Parameterized.Parameter
+    public String format;
+
+    @Parameterized.Parameters(name = "format={0}")
+    public static Collection<Object[]> formats()
+    {
+        return List.of(new Object[]{ "big" }, new Object[]{ "bti" });
+    }
+
+    private SSTableFormat<?, ?> originalFormat;
+
+    @Before
+    public void selectFormat()
+    {
+        originalFormat = DatabaseDescriptor.getSelectedSSTableFormat();
+        DatabaseDescriptor.setSelectedSSTableFormat(format);
+    }
+
+    @After
+    public void restoreFormat()
+    {
+        DatabaseDescriptor.setSelectedSSTableFormat(originalFormat);
+    }
+
     /** Hooks for {@link #drive}, so the cursor-driving tests share one state machine. */
     private interface CursorVisitor
     {
@@ -124,7 +156,7 @@ public class StatefulCursorTest extends CQLTester
 
     /**
      * The cursor's cell-liveness check must agree with the iterator path's oracle,
-     * {@code AbstractCell.hasInvalidDeletions()}, on every combination of TTL and expiration time.
+     * {@code AbstractCell.hasInvalidDeletions()}, on every combination of a non-negative TTL and an expiration time.
      */
     @Test
     public void cellDeletionPredicateAgreesWithCellOracle()
@@ -133,8 +165,9 @@ public class StatefulCursorTest extends CQLTester
         ByteBuffer value = Int32Type.instance.decompose(1);
 
         // A Cell cannot hold a negative localExpirationTime: the BufferCell constructor runs it
-        // through Cell.deletionTimeLongToUnsignedInteger, which rejects negatives.
-        for (int ttl : new int[]{ Cell.NO_TTL, 1, 100, -1, Integer.MIN_VALUE })
+        // through Cell.deletionTimeLongToUnsignedInteger, which rejects negatives. A negative TTL is
+        // left out: the cursor reader rejects it as corrupt before the check runs, as the iterator read does.
+        for (int ttl : new int[]{ Cell.NO_TTL, 1, 100 })
         {
             for (long ldt : new long[]{ Cell.NO_DELETION_TIME, Cell.INVALID_DELETION_TIME, 0, 1,
                                         1_700_000_000L, Cell.MAX_DELETION_TIME })
@@ -159,14 +192,15 @@ public class StatefulCursorTest extends CQLTester
     /**
      * The cursor's row-liveness check must agree with the iterator path's oracle,
      * {@code AbstractRow.hasInvalidDeletions()}, which guards with
-     * {@code LivenessInfo.isExpiring()}, that is "has a TTL".
+     * {@code LivenessInfo.isExpiring()}, that is "has a TTL".  A negative TTL is left out: the cursor reader
+     * rejects it as corrupt before the check runs, as the iterator read does.
      */
     @Test
     public void rowLivenessPredicateAgreesWithRowOracle()
     {
         // ExpiringLivenessInfo asserts ttl != NO_TTL && localExpirationTime != NO_EXPIRATION_TIME,
         // so the oracle cannot hold a TTL beside the no-expiration sentinel.
-        for (int ttl : new int[]{ LivenessInfo.NO_TTL, 1, 100, -1, Integer.MIN_VALUE })
+        for (int ttl : new int[]{ LivenessInfo.NO_TTL, 1, 100 })
         {
             for (long ldt : new long[]{ LivenessInfo.NO_EXPIRATION_TIME, 0, 1, 1_700_000_000L, -1,
                                         Long.MIN_VALUE })
@@ -182,9 +216,6 @@ public class StatefulCursorTest extends CQLTester
             }
         }
 
-        // the pair the loop skips: a negative TTL beside the no-expiration sentinel
-        assertTrue("row liveness with a negative TTL is invalid",
-                   StatefulCursor.hasInvalidRowLiveness(-1, LivenessInfo.NO_EXPIRATION_TIME));
         assertFalse("row liveness with no TTL is not expiring, so there is nothing to validate",
                     StatefulCursor.hasInvalidRowLiveness(LivenessInfo.NO_TTL, -1));
     }
@@ -226,6 +257,48 @@ public class StatefulCursorTest extends CQLTester
         assertTrue("expected the row whose only cell was drop-filtered to return UNFILTERED_END",
                    seen[0]);
         assertTrue("expected the surviving row's cell to return a cell state, as a control", seen[1]);
+    }
+
+    /**
+     * readRowHeader must keep a row that holds only a cell of a dropped column and a complex deletion
+     * of a column that is not dropped. The dropped-column filter keeps the complex deletion, so the row
+     * is not empty. This test turns off pauseAtEmptyComplexColumns, and the empty check must still stop
+     * at the complex deletion. A row that holds only the dropped cell is skipped.
+     */
+    @Test
+    public void readRowHeaderKeepsARowWithAComplexDeletionWhenThePauseIsOff() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, s set<int>, d int, PRIMARY KEY (pk, ck))");
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        cfs.disableAutoCompaction();
+
+        // The timestamps are below the drop time that the ALTER records, so the drop filter covers d.
+        // ck 0: a cell of d and a complex deletion of s, so the row is kept
+        execute("UPDATE %s USING TIMESTAMP 1000 SET d = 1, s = {} WHERE pk = 0 AND ck = 0");
+        // ck 1: only a cell of d, so the row is skipped
+        execute("UPDATE %s USING TIMESTAMP 1000 SET d = 1 WHERE pk = 0 AND ck = 1");
+        flush();
+        alterTable("ALTER TABLE %s DROP d");
+
+        SSTableReader sstable = cfs.getLiveSSTables().iterator().next();
+        List<Integer> statesAfterRowHeader = new ArrayList<>();
+        try (StatefulCursor cursor = new StatefulCursor(sstable, DiskAccessMode.standard))
+        {
+            cursor.pauseAtEmptyComplexColumns(false);
+            drive(cursor, new CursorVisitor()
+            {
+                public void onRow(StatefulCursor c)
+                {
+                    statesAfterRowHeader.add(c.state());
+                }
+            });
+        }
+
+        assertEquals("expected one readRowHeader call for each row", 2, statesAfterRowHeader.size());
+        assertTrue("the row with a complex deletion must be kept, with its cells to read",
+                   isState(statesAfterRowHeader.get(0), CELL_HEADER_START));
+        assertTrue("the row with only a dropped cell must be skipped",
+                   isState(statesAfterRowHeader.get(1), PARTITION_END));
     }
 
     /**
@@ -589,5 +662,36 @@ public class StatefulCursorTest extends CQLTester
         {
             assertTrue(expected.getMessage(), expected.getMessage().contains("non-overlapping"));
         }
+    }
+
+    /** The text of a cursor names its sstable and its state, so a failure message points to the file. */
+    @Test
+    public void toStringNamesTheSSTableAndTheState() throws Throwable
+    {
+        SSTableReader sstable = twentyPartitionSSTable();
+        try (StatefulCursor cursor = new StatefulCursor(sstable, DiskAccessMode.standard))
+        {
+            assertTrue(cursor.toString(), cursor.toString().startsWith("StatefulCursor{sstable=" + sstable.descriptor + ", pHeader="));
+            assertTrue(cursor.toString(), cursor.toString().endsWith(", state=PARTITION_START}"));
+            int state = cursor.readPartitionHeader();
+            assertTrue(cursor.toString(), cursor.toString().endsWith(", state=" + SSTableCursorReader.State.name(state) + '}'));
+        }
+    }
+
+    @Test
+    public void stateNamesMatchTheConstants()
+    {
+        assertEquals("PARTITION_START", SSTableCursorReader.State.name(PARTITION_START));
+        assertEquals("STATIC_ROW_START", SSTableCursorReader.State.name(STATIC_ROW_START));
+        assertEquals("ROW_START", SSTableCursorReader.State.name(ROW_START));
+        assertEquals("CELL_HEADER_START", SSTableCursorReader.State.name(CELL_HEADER_START));
+        assertEquals("CELL_VALUE_START", SSTableCursorReader.State.name(CELL_VALUE_START));
+        assertEquals("CELL_END", SSTableCursorReader.State.name(SSTableCursorReader.State.CELL_END));
+        assertEquals("TOMBSTONE_START", SSTableCursorReader.State.name(TOMBSTONE_START));
+        assertEquals("UNFILTERED_END", SSTableCursorReader.State.name(UNFILTERED_END));
+        assertEquals("PARTITION_END", SSTableCursorReader.State.name(PARTITION_END));
+        assertEquals("DONE", SSTableCursorReader.State.name(DONE));
+        // Two bits at once is not one state.
+        assertEquals("unknown state 6", SSTableCursorReader.State.name(ROW_START | STATIC_ROW_START));
     }
 }
