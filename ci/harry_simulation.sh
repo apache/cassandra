@@ -22,6 +22,7 @@ set -o pipefail
 
 rm -f build/test/lib/jars/guava-18.0.jar
 current_dir=$(dirname "$(readlink -f "$0")")
+jamm_jars=("$current_dir"/../build/lib/jars/cassandra-jamm-*.jar)
 
 common=(-Dstorage-config=$current_dir/../test/conf
         -Djava.awt.headless=true
@@ -57,7 +58,7 @@ common=(-Dstorage-config=$current_dir/../test/conf
         -Dcassandra.test.logConfigPath=$current_dir/../test/conf/log4j2-dtest-simulator.xml
         -Dcassandra.test.logConfigProperty=log4j.configurationFile
         -Dlog4j2.configurationFile=$current_dir/../test/conf/log4j2-dtest-simulator.xml
-        -javaagent:$current_dir/../lib/jamm-0.3.2.jar
+        -javaagent:${jamm_jars[0]}
         -javaagent:$current_dir/../build/test/lib/jars/simulator-asm.jar
         -Xbootclasspath/a:$current_dir/../build/test/lib/jars/simulator-bootstrap.jar
         -XX:ActiveProcessorCount=4

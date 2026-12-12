@@ -29,7 +29,7 @@ set -o pipefail
 [ "x${DIST_DIR}" != "x" ] || DIST_DIR="${CASSANDRA_DIR}/build"
 
 # target types
-TARGET_TYPES="build_dtest_jars stress-test fqltool-test sstableloader-test microbench microbench-test test-burn long-test cqlsh-test simulator-dtest test test-cdc test-compression test-oa test-system-keyspace-directory test-latest jvm-dtest jvm-dtest-upgrade jvm-dtest-novnode jvm-dtest-upgrade-novnode"
+TARGET_TYPES="build_dtest_jars stress-test fqltool-test sstableloader-test jamm-test microbench microbench-test test-burn long-test cqlsh-test simulator-dtest test test-cdc test-compression test-oa test-system-keyspace-directory test-latest jvm-dtest jvm-dtest-upgrade jvm-dtest-novnode jvm-dtest-upgrade-novnode"
 
 error() {
   echo >&2 $2;
@@ -172,6 +172,16 @@ javac -version  2>&1
 _list_tests() {
   local -r classlistprefix="$1"
   find "test/${classlistprefix}" -name '*Test.java' | sed "s;^test/${classlistprefix}/;;g" | sort
+}
+
+# the jamm test files that the comma-separated regexps select, as _run_testlist selects tests, as ant includes
+_jamm_test_includes() {
+  local _regexps _regexp
+  IFS=',' read -r -a _regexps <<< "$1"
+  for _regexp in "${_regexps[@]}" ; do
+    [[ -n "${_regexp}" ]] || continue
+    find modules/jamm/test -name '*Test.java' | sed "s;^modules/jamm/test/;;" | sort | _split_tests "${_regexp}" || true
+  done | sort -u | paste -sd, -
 }
 
 _split_tests() {
@@ -410,7 +420,7 @@ _main() {
   # check split_chunk is compatible with target (if not a regexp)
   if [[ "${split_chunk}" =~ ^[0-9]+/[0-9]+$ ]] && [[ "1/1" != "${split_chunk}" ]] ; then
     case ${target} in
-      "stress-test" | "fqltool-test" | "cqlsh-test" | "sstableloader-test")
+      "stress-test" | "fqltool-test" | "cqlsh-test" | "sstableloader-test" | "jamm-test")
           echo "Target ${target} does not support splits."
           exit 1
           ;;
@@ -477,6 +487,16 @@ _main() {
       # hard fail on test compilation, but dont fail the test run so unstable test reports are processed
       ant sstableloader-build-test ${ANT_TEST_OPTS}
       ant $target ${ANT_TEST_OPTS} || echo "failed ${target} ${split_chunk}"
+      ;;
+    "jamm-test")
+      local jamm_includes=""
+      if [[ -n "${test_name_regexp}" ]] ; then
+        jamm_includes="$(_jamm_test_includes "${test_name_regexp}")"
+        [[ -n "${jamm_includes}" ]] || error 1 "No tests found in test name regexp: ${test_name_regexp}"
+      fi
+      # hard fail on test compilation, but dont fail the test run so unstable test reports are processed
+      ant jamm-build-test ${ANT_TEST_OPTS}
+      ant $target ${ANT_TEST_OPTS} ${jamm_includes:+"-Djamm.test.includes=${jamm_includes}"} || echo "failed ${target} ${split_chunk}"
       ;;
     "microbench" | "microbench-test")
       _run_microbench "$target" "${test_name_regexp}" "${split_chunk}"
