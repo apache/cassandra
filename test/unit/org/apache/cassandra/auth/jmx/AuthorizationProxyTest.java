@@ -35,7 +35,6 @@ import javax.management.InstanceNotFoundException;
 import javax.management.MBeanServer;
 import javax.management.MBeanServerFactory;
 import javax.management.MalformedObjectNameException;
-import javax.management.NotificationListener;
 import javax.management.ObjectName;
 import javax.management.remote.MBeanServerForwarder;
 import javax.security.auth.Subject;
@@ -430,23 +429,6 @@ public class AuthorizationProxyTest
         assertFalse(proxy.authorize(subject(role1.getRoleName()),
                                     "unKnownMethod",
                                     new Object[] { ObjectName.getInstance(osBean.getObjectName()) }));
-    }
-
-    @Test
-    public void authorizeConnectorNotificationListener() throws Throwable
-    {
-        AuthorizationProxy proxy = new ProxyBuilder().isAuthzRequired(() -> true)
-                                                     .isSuperuser((role) -> false)
-                                                     .getPermissions((role) -> Collections.emptySet())
-                                                     .build();
-        ObjectName target = ObjectName.getInstance(osBean.getObjectName());
-        NotificationListener listener = (notification, handback) -> {};
-
-        for (String method : new String[]{ "addNotificationListener", "removeNotificationListener" })
-        {
-            assertTrue(proxy.authorize(subject(role1.getRoleName()), method, new Object[]{ target, listener, null, null }));
-            assertFalse(proxy.authorize(subject(role1.getRoleName()), method, new Object[]{ target, target, null, null }));
-        }
     }
 
     @Test

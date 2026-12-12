@@ -134,10 +134,10 @@ public class JMXServerUtils
                                                          (RMIClientSocketFactory) env.get(RMIConnectorServer.RMI_CLIENT_SOCKET_FACTORY_ATTRIBUTE),
                                                          (RMIServerSocketFactory) env.get(RMIConnectorServer.RMI_SERVER_SOCKET_FACTORY_ATTRIBUTE),
                                                          env);
-        createNotificationBuffer(server, env);
         RMIConnectorServer jmxServer;
         try
         {
+            createNotificationBuffer(server, env);
             JMXServiceURL serviceURL = new JMXServiceURL("rmi", hostname, rmiPort);
             jmxServer = new RMIConnectorServer(serviceURL, env, server, ManagementFactory.getPlatformMBeanServer());
 
@@ -176,23 +176,15 @@ public class JMXServerUtils
 
     /**
      * Creates the notification buffer that all clients share, on the platform MBeanServer and without a Subject.
-     * Otherwise the first client to subscribe creates it through the authorization proxy, which on Java 24 and later
-     * sees that client's Subject.
+     * Otherwise the first client to subscribe creates it through the authorization proxy with that client's Subject.
      */
-    private static void createNotificationBuffer(RMIServerImpl server, Map<String, Object> env)
+    private static void createNotificationBuffer(RMIServerImpl server, Map<String, Object> env) throws IOException
     {
         Map<String, Object> bufferEnv = new HashMap<>(env);
         bufferEnv.put("jmx.remote.x.server.connection.timeout", Long.MAX_VALUE); // no connection timeout thread
         server.setMBeanServer(ManagementFactory.getPlatformMBeanServer());
-        try
-        {
-            // left open, so that the shared notification buffer stays alive
-            new RMIConnectionImpl(server, "notification-buffer", null, null, bufferEnv).fetchNotifications(0, 0, 0); // NOSONAR
-        }
-        catch (IOException | RuntimeException e)
-        {
-            logger.warn("Unable to create the JMX notification buffer before clients connect", e);
-        }
+        // left open, so that the shared notification buffer stays alive
+        new RMIConnectionImpl(server, "notification-buffer", null, null, bufferEnv).fetchNotifications(0, 0, 0); // NOSONAR
     }
 
     private static Map<String, Object> configureSecureCredentials()
