@@ -1613,10 +1613,11 @@ public class Config
     public StorageCompatibilityMode storage_compatibility_mode;
 
     /**
-     * For the purposes of progress barrier we only support ALL, EACH_QUORUM, QUORUM, LOCAL_QUORUM, ANY, and ONE.
+     * For the purposes of progress barrier we only support ALL, EACH_QUORUM, QUORUM, LOCAL_QUORUM, ONE, and NODE_LOCAL.
      *
      * We will still try all consistency levels above the lowest acceptable, and only fall back to it if we can not
-     * collect enough nodes.
+     * collect enough nodes. The barrier never relaxes below progress_barrier_min_consistency_level; if
+     * progress_barrier_default_consistency_level is weaker than it, the barrier starts at the minimum instead.
      */
     public volatile ConsistencyLevel progress_barrier_min_consistency_level = ConsistencyLevel.EACH_QUORUM;
     public volatile ConsistencyLevel progress_barrier_default_consistency_level = ConsistencyLevel.EACH_QUORUM;
