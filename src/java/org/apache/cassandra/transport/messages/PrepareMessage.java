@@ -24,6 +24,7 @@ import com.google.common.collect.ImmutableMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.auth.ProxyExecution;
 import org.apache.cassandra.cql3.QueryEvents;
 import org.apache.cassandra.cql3.QueryHandler;
 import org.apache.cassandra.service.ClientState;
@@ -124,6 +125,8 @@ public class PrepareMessage extends Message.Request
     {
         try
         {
+            state = ProxyExecution.resolve(state, getCustomPayload());
+
             if (traceRequest)
                 Tracing.instance.begin("Preparing CQL3 query", state.getClientAddress(), ImmutableMap.of("query", query));
 

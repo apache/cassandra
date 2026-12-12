@@ -44,6 +44,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.auth.AuthEvents;
+import org.apache.cassandra.auth.ProxyExecution;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.ParameterizedClass;
 import org.apache.cassandra.cql3.CQLStatement;
@@ -54,7 +55,6 @@ import org.apache.cassandra.cql3.statements.BatchStatement;
 import org.apache.cassandra.db.guardrails.PasswordPolicyGuardrail;
 import org.apache.cassandra.exceptions.AuthenticationException;
 import org.apache.cassandra.exceptions.ConfigurationException;
-import org.apache.cassandra.exceptions.PreparedQueryNotFoundException;
 import org.apache.cassandra.exceptions.SyntaxException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
 import org.apache.cassandra.service.QueryState;
@@ -167,6 +167,19 @@ public class AuditLogManager implements QueryEvents.Listener, AuthEvents.Listene
     private void log(AuditLogEntry logEntry, Exception e, List<String> queries)
     {
         AuditLogEntry.Builder builder = new AuditLogEntry.Builder(logEntry);
+
+        // a refused proxy attempt never got a proxied state, so take its target (and client IP, if parsed) from the refusal
+        if (e instanceof ProxyExecution.ProxyUnauthorizedException)
+        {
+            ProxyExecution.ProxyUnauthorizedException pe = (ProxyExecution.ProxyUnauthorizedException) e;
+            builder.setExecutedAs(pe.target);
+            if (pe.clientAddress != null)
+                builder.setExecutedAsSource(pe.clientAddress);
+        }
+        else if (e instanceof ProxyExecution.ProxyInvalidRequestException)
+        {
+            builder.setExecutedAs(((ProxyExecution.ProxyInvalidRequestException) e).target);
+        }
 
         if (e instanceof UnauthorizedException)
         {
@@ -293,14 +306,8 @@ public class AuditLogManager implements QueryEvents.Listener, AuthEvents.Listene
 
     public void executeFailure(CQLStatement statement, String query, QueryOptions options, QueryState state, Exception cause)
     {
-        AuditLogEntry entry = null;
-        if (cause instanceof PreparedQueryNotFoundException)
-        {
-            entry = new AuditLogEntry.Builder(state).setOperation(query == null ? "null" : query)
-                                                                  .setOptions(options)
-                                                                  .build();
-        }
-        else if (statement != null)
+        AuditLogEntry entry;
+        if (statement != null)
         {
             entry = new AuditLogEntry.Builder(state).setOperation(query == null ? statement.toString() : query)
                                                                   .setType(statement.getAuditLogContext().auditLogEntryType)
@@ -309,8 +316,13 @@ public class AuditLogManager implements QueryEvents.Listener, AuthEvents.Listene
                                                                   .setOptions(options)
                                                                   .build();
         }
-        if (entry != null)
-            log(entry, cause, query == null ? null : ImmutableList.of(query));
+        else
+        {
+            entry = new AuditLogEntry.Builder(state).setOperation(query == null ? "null" : query)
+                                                    .setOptions(options)
+                                                    .build();
+        }
+        log(entry, cause, query == null ? null : ImmutableList.of(query));
     }
 
     public void batchSuccess(BatchStatement.Type batchType,
@@ -359,7 +371,8 @@ public class AuditLogManager implements QueryEvents.Listener, AuthEvents.Listene
 
     public void batchFailure(BatchStatement.Type batchType, List<? extends CQLStatement> statements, List<String> queries, List<byte[][]> values, QueryOptions options, QueryState state, Exception cause)
     {
-        String auditMessage = String.format("BATCH of %d statements at consistency %s", statements.size(), options.getConsistency());
+        int statementCount = statements.isEmpty() && values != null ? values.size() : statements.size();
+        String auditMessage = String.format("BATCH of %d statements at consistency %s", statementCount, options.getConsistency());
         AuditLogEntry entry = new AuditLogEntry.Builder(state).setOperation(auditMessage)
                                                               .setOptions(options)
                                                               .setType(AuditLogEntryType.BATCH)

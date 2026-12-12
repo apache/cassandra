@@ -17,6 +17,7 @@
  */
 package org.apache.cassandra.audit;
 
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
 import java.util.Map;
@@ -44,7 +45,9 @@ public class AuditLogEntry
     static final String DEFAULT_FIELD_SEPARATOR = "|";
     private final InetAddressAndPort host = FBUtilities.getBroadcastAddressAndPort();
     private final InetAddressAndPort source;
+    private final InetAddress executedAsSource;
     private final String user;
+    private final String executedAs;
     private final long timestamp;
     private final AuditLogEntryType type;
     private final UUID batch;
@@ -59,7 +62,9 @@ public class AuditLogEntry
     {
         this.type = builder.type;
         this.source = builder.source;
+        this.executedAsSource = builder.executedAsSource;
         this.user = builder.user;
+        this.executedAs = builder.executedAs;
         this.timestamp = builder.timestamp;
         this.batch = builder.batch;
         this.keyspace = builder.keyspace;
@@ -79,8 +84,14 @@ public class AuditLogEntry
     String getLogString(String keyValueSeparator, String fieldSeparator)
     {
         StringBuilder builder = new StringBuilder(100);
-        builder.append("user").append(keyValueSeparator).append(user)
-               .append(fieldSeparator).append("host").append(keyValueSeparator).append(host);
+        builder.append("user").append(keyValueSeparator);
+        appendEscaped(builder, user, keyValueSeparator, fieldSeparator);
+        if (executedAs != null)
+        {
+            builder.append(fieldSeparator).append("executed_as").append(keyValueSeparator);
+            appendEscaped(builder, executedAs, keyValueSeparator, fieldSeparator);
+        }
+        builder.append(fieldSeparator).append("host").append(keyValueSeparator).append(host);
 
         // Source is only expected to be null during testing
         // in MacOS when running in-jvm dtests
@@ -91,6 +102,10 @@ public class AuditLogEntry
             {
                 builder.append(fieldSeparator).append("port").append(keyValueSeparator).append(source.getPort());
             }
+        }
+        if (executedAsSource != null)
+        {
+            builder.append(fieldSeparator).append("executed_as_source").append(keyValueSeparator).append(executedAsSource.getHostAddress());
         }
 
         builder.append(fieldSeparator).append("timestamp").append(keyValueSeparator).append(timestamp)
@@ -120,6 +135,44 @@ public class AuditLogEntry
         return builder.toString();
     }
 
+    private static void appendEscaped(StringBuilder builder, String value, String keyValueSeparator, String fieldSeparator)
+    {
+        if (value == null)
+        {
+            builder.append((String) null);
+            return;
+        }
+
+        int len = value.length();
+        for (int i = 0; i < len; i++)
+        {
+            if (!fieldSeparator.isEmpty() && value.startsWith(fieldSeparator, i))
+            {
+                builder.append('\\').append(fieldSeparator);
+                i += fieldSeparator.length() - 1;
+            }
+            else if (!keyValueSeparator.isEmpty() && value.startsWith(keyValueSeparator, i))
+            {
+                builder.append('\\').append(keyValueSeparator);
+                i += keyValueSeparator.length() - 1;
+            }
+            else
+            {
+                char c = value.charAt(i);
+                if (c == '\\')
+                    builder.append("\\\\");
+                else if (c == '\n')
+                    builder.append("\\n");
+                else if (c == '\r')
+                    builder.append("\\r");
+                else if (Character.isISOControl(c))
+                    builder.append(String.format("\\u%04x", (int) c));
+                else
+                    builder.append(c);
+            }
+        }
+    }
+
     public InetAddressAndPort getHost()
     {
         return host;
@@ -130,9 +183,19 @@ public class AuditLogEntry
         return source;
     }
 
+    public InetAddress getExecutedAsSource()
+    {
+        return executedAsSource;
+    }
+
     public String getUser()
     {
         return user;
+    }
+
+    public String getExecutedAs()
+    {
+        return executedAs;
     }
 
     public long getTimestamp()
@@ -196,7 +259,9 @@ public class AuditLogEntry
 
         private AuditLogEntryType type;
         private InetAddressAndPort source;
+        private InetAddress executedAsSource;
         private String user;
+        private String executedAs;
         private long timestamp;
         private UUID batch;
         private String keyspace;
@@ -220,7 +285,14 @@ public class AuditLogEntry
                     source = InetAddressAndPort.getByAddressOverrideDefaults(addr.getAddress(), addr.getPort());
                 }
 
-                AuthenticatedUser authenticatedUser = clientState.getUser();
+                AuthenticatedUser authenticatedUser = clientState.isProxied() ? clientState.getProxiedBy() : clientState.getUser();
+                if (clientState.isProxied())
+                {
+                    executedAs = clientState.getUser().getName();
+                    InetSocketAddress proxiedAddr = clientState.getProxiedRemoteAddress();
+                    if (proxiedAddr != null)
+                        executedAsSource = proxiedAddr.getAddress();
+                }
                 if (authenticatedUser != null)
                 {
                     user = authenticatedUser.getName();
@@ -245,7 +317,9 @@ public class AuditLogEntry
         {
             type = entry.type;
             source = entry.source;
+            executedAsSource = entry.executedAsSource;
             user = entry.user;
+            executedAs = entry.executedAs;
             timestamp = entry.timestamp;
             batch = entry.batch;
             keyspace = entry.keyspace;
@@ -271,6 +345,18 @@ public class AuditLogEntry
         public Builder setUser(String user)
         {
             this.user = user;
+            return this;
+        }
+
+        public Builder setExecutedAs(String executedAs)
+        {
+            this.executedAs = executedAs;
+            return this;
+        }
+
+        public Builder setExecutedAsSource(InetAddress executedAsSource)
+        {
+            this.executedAsSource = executedAsSource;
             return this;
         }
 

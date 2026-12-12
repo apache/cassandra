@@ -151,7 +151,25 @@ final class AuditLogFilter
     {
         return isFiltered(auditLogEntry.getKeyspace(), includedKeyspaces, excludedKeyspaces)
                || isFiltered(auditLogEntry.getType().getCategory().toString(), includedCategories, excludedCategories)
-               || isFiltered(auditLogEntry.getUser(), includedUsers, excludedUsers);
+               || isUserFiltered(auditLogEntry);
+    }
+
+    /**
+     * Matches either the authenticated user or the proxy target ({@code executed_as}) for both
+     * {@code excluded_users} and {@code included_users}.
+     */
+    private boolean isUserFiltered(AuditLogEntry entry)
+    {
+        String user = entry.getUser();
+        String executedAs = entry.getExecutedAs();
+
+        if (excludedUsers.contains(user) || (executedAs != null && excludedUsers.contains(executedAs)))
+            return true;
+
+        if (includedUsers.isEmpty() || includedUsers.contains(user))
+            return false;
+
+        return executedAs == null || !includedUsers.contains(executedAs);
     }
 
     boolean isFiltered(AuditLogContext auditLogContext)

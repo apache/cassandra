@@ -1098,6 +1098,7 @@ public class Config
     public volatile boolean intersect_filtering_query_enabled = true;
     public volatile boolean unset_training_min_frequency_warned = true;
     public volatile boolean unset_training_min_frequency_enabled = true;
+    public volatile boolean proxy_superuser_enabled = false;
 
     public volatile Map<String, String> minimum_client_driver_versions_warned = Collections.emptyMap();
     public volatile Map<String, String> minimum_client_driver_versions_disallowed = Collections.emptyMap();
