@@ -574,7 +574,7 @@ public abstract class UDFunction extends UserFunction implements ScalarFunction
             }
             catch (ExecutionException e1)
             {
-                Throwable c = e.getCause();
+                Throwable c = e1.getCause();
                 if (c instanceof RuntimeException)
                     throw (RuntimeException) c;
                 throw new RuntimeException(c);
