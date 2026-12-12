@@ -26,6 +26,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import com.google.common.collect.ImmutableList;
@@ -41,6 +42,7 @@ import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.compaction.CursorCompactor;
 import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.AbstractTypeGenerators;
 import org.apache.cassandra.utils.AbstractTypeGenerators.TypeGenBuilder;
@@ -125,7 +127,37 @@ public class RandomDifferentialCompactionTest extends DifferentialCompactionTest
         new SeedRunner(EXAMPLES).run(this::runOneExample);
     }
 
+    @Test
+    public void examplesDoNotShareSchema() throws Throwable
+    {
+        assumeBigFormatSelected();
+        Set<String> keyspacesBefore = Schema.instance.getKeyspaces();
+        // Seeds from CASSANDRA-21908 (examples 1 and 7 of initial seed 1795039604649L):
+        // both generate a UDT named "S" with incompatible field definitions.
+        runOneExample(131458273550592L);
+        runOneExample(42232315756126L);
+        assertEquals("each example must drop its own keyspace so schema does not leak across examples",
+                     keyspacesBefore, Schema.instance.getKeyspaces());
+        assertTrue("examples must not leave UDTs in the shared test keyspace",
+                   Schema.instance.getKeyspaceMetadata(KEYSPACE).types.isEmpty());
+        assertEquals("examples must not leave tables in the shared test keyspace",
+                     0, Schema.instance.getKeyspaceMetadata(KEYSPACE).tables.size());
+    }
+
     private void runOneExample(long seed) throws Throwable
+    {
+        String keyspace = createKeyspace("CREATE KEYSPACE %s WITH replication = {'class': 'SimpleStrategy', 'replication_factor': '1'}");
+        try
+        {
+            runOneExample(seed, keyspace);
+        }
+        finally
+        {
+            schemaChange("DROP KEYSPACE IF EXISTS " + keyspace);
+        }
+    }
+
+    private void runOneExample(long seed, String keyspace) throws Throwable
     {
         JavaRandom qtRandom = new JavaRandom(seed);
         Random workload = new Random(seed);
@@ -136,7 +168,7 @@ public class RandomDifferentialCompactionTest extends DifferentialCompactionTest
         do
         {
             metadata = new TableMetadataBuilder()
-                       .withKeyspaceName(KEYSPACE)
+                       .withKeyspaceName(keyspace)
                        .withTableKinds(TableMetadata.Kind.REGULAR)
                        .withKnownMemtables()
                        .withDefaultTypeGen(AbstractTypeGenerators.builder()
@@ -162,9 +194,9 @@ public class RandomDifferentialCompactionTest extends DifferentialCompactionTest
         String createTableCql = metadata.toCqlString(true, false, false)
                                         .replaceAll("org.apache.cassandra.db.marshal.", "");
         logger.info("randomizedDifferential seed={} schema:\n{}", seed, createTableCql);
-        createTable(KEYSPACE, createTableCql);
+        createTable(keyspace, createTableCql);
         // the CQL embeds the generator's table name; createTable's returned name is not it
-        ColumnFamilyStore cfs = getColumnFamilyStore(KEYSPACE, metadata.name);
+        ColumnFamilyStore cfs = getColumnFamilyStore(keyspace, metadata.name);
         cfs.disableAutoCompaction();
 
         // ~12% of non-key values are null: cell tombstones on simple columns. The data generator
@@ -359,7 +391,7 @@ public class RandomDifferentialCompactionTest extends DifferentialCompactionTest
             // the designated tie: the same primary key, the same timestamp, fresh values, once per round
             execute(insertStmt + " USING TIMESTAMP " + tieTimestamp, (Object[]) tieWrites.get(round));
 
-            flush(KEYSPACE, metadata.name);
+            flush(keyspace, metadata.name);
         }
 
         assertCursorMatchesIterator(cfs);
