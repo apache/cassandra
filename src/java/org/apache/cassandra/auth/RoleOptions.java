@@ -21,8 +21,6 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 
-import org.mindrot.jbcrypt.BCrypt;
-
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.SyntaxException;
@@ -166,14 +164,16 @@ public class RoleOptions
                     if (options.containsKey(IRoleManager.Option.PASSWORD))
                         throw new InvalidRequestException(String.format("Properties '%s' and '%s' are mutually exclusive",
                                                                         IRoleManager.Option.PASSWORD, IRoleManager.Option.HASHED_PASSWORD));
-                    try
-                    {
-                        BCrypt.checkpw("dummy", (String) option.getValue());
-                    }
-                    catch (Exception e)
-                    {
+                    String hashedPassword = (String) option.getValue();
+                    if (!AuthUtils.isValidBcryptHash(hashedPassword))
                         throw new InvalidRequestException("Invalid hashed password value. Please use jBcrypt.");
-                    }
+                    int hashedPasswordCost = AuthUtils.bcryptCost(hashedPassword);
+                    int maxHashedPasswordCost = AuthUtils.maxHashedPasswordCost();
+                    if (hashedPasswordCost > maxHashedPasswordCost)
+                        throw new InvalidRequestException(String.format("Hashed password bcrypt cost %d exceeds the maximum " +
+                                                                        "allowed cost of %d. A higher cost makes every login " +
+                                                                        "verification of this role that much more expensive.",
+                                                                        hashedPasswordCost, maxHashedPasswordCost));
                     break;
                 case GENERATED_PASSWORD:
                     if (options.containsKey(IRoleManager.Option.PASSWORD))
