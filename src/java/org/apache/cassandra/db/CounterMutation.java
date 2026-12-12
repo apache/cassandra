@@ -212,6 +212,7 @@ public class CounterMutation implements IMutation
             }
             catch (InterruptedException e)
             {
+                Thread.currentThread().interrupt();
                 throw new WriteTimeoutException(WriteType.COUNTER, consistency(), 0, consistency().blockFor(replicationStrategy));
             }
         }

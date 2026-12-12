@@ -367,6 +367,7 @@ public class Move extends MultiStepOperation<Epoch>
                 }
                 catch (InterruptedException e)
                 {
+                    Thread.currentThread().interrupt();
                     return continuable();
                 }
                 catch (ExecutionException e)

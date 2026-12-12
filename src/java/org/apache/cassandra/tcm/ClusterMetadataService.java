@@ -779,6 +779,7 @@ public class ClusterMetadataService
         }
         catch (InterruptedException e)
         {
+            Thread.currentThread().interrupt();
             throw new IllegalStateException("Couldn't commit the transformation. Is the node shutting down?", e);
         }
     }

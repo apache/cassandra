@@ -126,6 +126,8 @@ public class DataMovements implements IVerbHandler<DataMovement.Status>
             }
             catch (InterruptedException | ExecutionException e)
             {
+                if (e instanceof InterruptedException)
+                    Thread.currentThread().interrupt();
                 throw new RuntimeException(e);
             }
         }

@@ -142,6 +142,7 @@ public class ExecutorUtils
             }
             catch (InterruptedException t)
             {
+                Thread.currentThread().interrupt();
                 throw new IllegalStateException("Caught interrupt while shutting down " + executor, t);
             }
         }

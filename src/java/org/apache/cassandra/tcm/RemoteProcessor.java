@@ -226,6 +226,7 @@ public final class RemoteProcessor implements Processor
         }
         catch (InterruptedException e)
         {
+            Thread.currentThread().interrupt();
             throw new RuntimeException("Can not replay during shutdown", e);
         }
         catch (ExecutionException | TimeoutException e)
@@ -242,6 +243,8 @@ public final class RemoteProcessor implements Processor
         }
         catch (InterruptedException | ExecutionException e)
         {
+            if (e instanceof InterruptedException)
+                Thread.currentThread().interrupt();
             throw new RuntimeException(e);
         }
     }
@@ -279,6 +282,8 @@ public final class RemoteProcessor implements Processor
         }
         catch (InterruptedException | ExecutionException e)
         {
+            if (e instanceof InterruptedException)
+                Thread.currentThread().interrupt();
             throw new RuntimeException(e);
         }
     }

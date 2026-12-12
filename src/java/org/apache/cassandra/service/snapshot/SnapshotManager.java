@@ -148,6 +148,8 @@ public class SnapshotManager implements SnapshotManagerMBean, INotificationConsu
         }
         catch (InterruptedException | TimeoutException ex)
         {
+            if (ex instanceof InterruptedException)
+                Thread.currentThread().interrupt();
             throw new RuntimeException(ex);
         }
         finally

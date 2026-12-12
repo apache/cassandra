@@ -110,7 +110,8 @@ public class AsyncStreamingInputPlus extends RebufferingInputStream implements S
             }
             catch (InterruptedException ie)
             {
-                // ignore interruptions, retry and rely on being shut down by requestClosure
+                Thread.currentThread().interrupt();
+                // retry and rely on being shut down by requestClosure
             }
         } while (next == null);
 
@@ -207,7 +208,8 @@ public class AsyncStreamingInputPlus extends RebufferingInputStream implements S
             }
             catch (InterruptedException e)
             {
-                // ignore and rely on requestClose having been called
+                Thread.currentThread().interrupt();
+                // rely on requestClose having been called
             }
         }
     }

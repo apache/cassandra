@@ -64,6 +64,7 @@ public class PeerLogFetcher
         }
         catch (InterruptedException e)
         {
+            Thread.currentThread().interrupt();
             throw new RuntimeException("Can not fetch log entries during shutdown", e);
         }
         catch (ExecutionException | TimeoutException e)

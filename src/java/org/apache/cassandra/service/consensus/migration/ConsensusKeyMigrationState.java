@@ -378,6 +378,7 @@ public abstract class ConsensusKeyMigrationState
         }
         catch (InterruptedException e)
         {
+            Thread.currentThread().interrupt();
             throw new RuntimeException(e);
         }
         finally
