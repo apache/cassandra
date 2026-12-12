@@ -29,9 +29,9 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
@@ -80,6 +80,7 @@ import org.apache.cassandra.transport.messages.ResultMessage;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.Clock;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.MBeanWrapper;
 import org.apache.cassandra.utils.NoSpamLogger;
 
@@ -172,7 +173,8 @@ public class CassandraRoleManager implements IRoleManager, CassandraRoleManagerM
     private final Set<Option> supportedOptions;
     private final Set<Option> alterableOptions;
 
-    private volatile ScheduledFuture<?> invalidRoleDisconnectTask;
+    // Incremented on every (re)schedule or disable; a chain runs only while its generation is current
+    private final AtomicLong invalidRoleDisconnectGeneration = new AtomicLong();
 
     private volatile long invalidClientDisconnectPeriodMillis;
     private volatile long invalidClientDisconnectMaxJitterMillis;
@@ -794,44 +796,59 @@ public class CassandraRoleManager implements IRoleManager, CassandraRoleManagerM
         StorageService.instance.disconnectInvalidRoles();
     }
 
-    protected void invalidRoleDisconnectTask(LongSupplier delayMillis, ScheduledExecutorService executor)
+    protected void invalidRoleDisconnectTask(long generation, LongSupplier delayMillis, ScheduledExecutorService executor)
     {
+        if (isStaleInvalidRoleDisconnectGeneration(generation))
+            return;
+
         try
         {
             disconnectInvalidRoles();
         }
-        catch (Exception e)
+        catch (Throwable t)
         {
-            logger.warn("Failed to disconnect invalid roles", e);
+            JVMStabilityInspector.inspectThrowable(t);
+            logger.warn("Failed to disconnect invalid roles", t);
         }
 
+        // Period / jitter may have changed while disconnecting; the newer chain takes over
+        if (isStaleInvalidRoleDisconnectGeneration(generation))
+            return;
+
         long nextDelayMillis = delayMillis.getAsLong();
-        logger.info("Scheduling next invalid role disconnection in {} millis", nextDelayMillis);
-        this.invalidRoleDisconnectTask = executor.schedule(() -> invalidRoleDisconnectTask(delayMillis, executor), nextDelayMillis, TimeUnit.MILLISECONDS);
+        logger.info("Scheduling next invalid role disconnection in {} millis (generation {})", nextDelayMillis, generation);
+        executor.schedule(() -> invalidRoleDisconnectTask(generation, delayMillis, executor), nextDelayMillis, TimeUnit.MILLISECONDS);
+    }
+
+    private boolean isStaleInvalidRoleDisconnectGeneration(long generation)
+    {
+        long current = invalidRoleDisconnectGeneration.get();
+        if (current == generation)
+            return false;
+
+        logger.debug("Stopping invalid role disconnect task of generation {}, current generation is {}", generation, current);
+        return true;
     }
 
     protected void scheduleDisconnectInvalidRoleTask()
     {
-        // Cancel any pending execution if it exists, since we may have changed period / jitter parameters
-        if (this.invalidRoleDisconnectTask != null)
-        {
-            logger.debug("Canceling previous invalidRoleDisconnectTask");
-            this.invalidRoleDisconnectTask.cancel(true);
-        }
+        // Bump before reading period / jitter so the newest generation always sees the latest settings.
+        // Older chains are not cancelled: they stop on the generation check at their next run.
+        long generation = invalidRoleDisconnectGeneration.incrementAndGet();
 
         long period = getInvalidClientDisconnectPeriodMillis();
         long jitter = getInvalidClientDisconnectMaxJitterMillis();
         if (period <= 0)
         {
-            logger.info("Invalid role disconnection is disabled");
+            logger.info("Invalid role disconnection is disabled (generation {})", generation);
             return;
         }
-        LongSupplier delayMillis = () -> period + ThreadLocalRandom.current().nextLong(0, jitter);
+        LongSupplier delayMillis = () -> period + (jitter > 0 ? ThreadLocalRandom.current().nextLong(0, jitter) : 0);
         long firstDelayMillis = delayMillis.getAsLong();
         ScheduledExecutorPlus executor = ScheduledExecutors.optionalTasks;
 
-        logger.debug("Scheduling first invalid role disconnection in {} millis", firstDelayMillis);
-        this.invalidRoleDisconnectTask = executor.schedule(() -> invalidRoleDisconnectTask(delayMillis, executor), firstDelayMillis, TimeUnit.MILLISECONDS);
+        logger.debug("Scheduling first invalid role disconnection in {} millis (generation {})", firstDelayMillis, generation);
+        executor.schedule(() -> invalidRoleDisconnectTask(generation, delayMillis, executor), firstDelayMillis, TimeUnit.MILLISECONDS);
     }
 
     @Override
