@@ -392,7 +392,10 @@ public final class UDFSandboxPolicy
         b.all(Arguments.class, UDFContext.class);
         // UDFByteCodeVerifier checks access to the protected members of JavaUDF
         b.typeOnly(JavaUDF.class, UDFDataType.class, CodecRegistry.class);
-        b.members(ProtocolVersion.class, "CURRENT", "V3", "V4", "V5", "V6", "asInt");
+        ImmutableSet.Builder<String> protocolVersion = ImmutableSet.<String>builder().add("CURRENT", "asInt");
+        for (ProtocolVersion version : ProtocolVersion.values())
+            protocolVersion.add(version.name());
+        b.members(ProtocolVersion.class, protocolVersion.build());
         b.all(UDTValue.class, TupleValue.class, AbstractGettableData.class, GettableData.class,
               GettableByIndexData.class, GettableByNameData.class, SettableData.class, SettableByIndexData.class,
               SettableByNameData.class, DataType.class, UserType.class, UserType.Field.class, TupleType.class,
