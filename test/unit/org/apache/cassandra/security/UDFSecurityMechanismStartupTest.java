@@ -78,6 +78,8 @@ public class UDFSecurityMechanismStartupTest
     {
         List<String> command = new ArrayList<>();
         command.add(StandardSystemProperty.JAVA_HOME.value() + File.separator + "bin" + File.separator + "java");
+        command.add("-Xmx128m");
+        command.add("-XX:+UseSerialGC");
         if (FEATURE >= 17 && FEATURE < 24)
             command.add("-Djava.security.manager=allow");
         command.addAll(Arrays.asList(options));
