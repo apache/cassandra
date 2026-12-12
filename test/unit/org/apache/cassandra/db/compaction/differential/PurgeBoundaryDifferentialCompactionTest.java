@@ -24,7 +24,6 @@ import org.junit.Test;
 import org.apache.cassandra.config.Config.DiskAccessMode;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.ColumnFamilyStore;
-import org.apache.cassandra.io.sstable.format.SSTableReader;
 
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -100,14 +99,7 @@ public class PurgeBoundaryDifferentialCompactionTest extends DifferentialCompact
             execute("DELETE m FROM %s USING TIMESTAMP 200 WHERE pk = ? AND ck = ?", 1L, ck);
         flush();
 
-        long maxLdt = Long.MIN_VALUE;
-        for (SSTableReader sstable : cfs.getLiveSSTables())
-        {
-            long ldt = sstable.getSSTableMetadata().maxLocalDeletionTime;
-            if (ldt != Long.MAX_VALUE)
-                maxLdt = Math.max(maxLdt, ldt);
-        }
-        assertTrue("scenario produced no deletion times", maxLdt > 0 && maxLdt < Long.MAX_VALUE);
+        long maxLdt = maxTombstoneLocalDeletionTime(cfs.getLiveSSTables());
 
         // gcBefore equals the deletion's ldt, so the deletion is not purgeable.
         CapturedOutput at = assertCursorMatchesIterator(cfs, cfs.getLiveSSTables(), DEFAULT_TASK, maxLdt);
