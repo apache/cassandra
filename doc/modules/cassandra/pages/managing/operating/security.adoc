@@ -610,8 +610,9 @@ The default configuration of `crypto_provider` in `cassandra.yaml` looks like th
 # DefaultCryptoProvider which will install Amazon Correto
 # Crypto Provider.
 #
-# Amazon Correto Crypto Provider works currently for
-# x86_64 and aarch_64 platforms. If this provider fails it will
+# Amazon Corretto Crypto Provider works currently on Linux on
+# x86_64 and aarch_64 with glibc 2.34 or later, and on macOS 15
+# or later on Apple silicon. If this provider fails it will
 # fall back to the default crypto provider in the JRE.
 #
 # To force failure when the provider was not installed properly,
@@ -663,5 +664,6 @@ an exception will be thrown and a node will fail to start. Same happens if the i
 a provider is not successful as such.
 
 Platform-specific libraries are added to Cassandra's class path automatically by `cassandra.in.sh` script.
-Currently, there are `lib/aarch64` and `lib/x86_64` directories with JAR files for each respective architecture.
+Currently, there are `lib/aarch64` and `lib/x86_64` directories with JAR files for Linux on each respective architecture,
+and a `lib/arm64` directory with JAR files for macOS on Apple silicon.
 A platform is determined by the output of `uname -m` command.
