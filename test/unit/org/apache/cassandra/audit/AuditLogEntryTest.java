@@ -110,7 +110,7 @@ public class AuditLogEntryTest
         when(clientState.isProxied()).thenReturn(true);
         when(clientState.getProxiedBy()).thenReturn(proxy);
         when(clientState.getUser()).thenReturn(target);
-        when(clientState.getCidrAddress()).thenReturn(new InetSocketAddress(InetAddresses.forString("10.20.30.5"), 0));
+        when(clientState.getProxiedRemoteAddress()).thenReturn(new InetSocketAddress(InetAddresses.forString("10.20.30.5"), 0));
         QueryState queryState = mock(QueryState.class);
         when(queryState.getClientState()).thenReturn(clientState);
 
@@ -118,22 +118,21 @@ public class AuditLogEntryTest
 
         assertThat(proxied.getUser()).isEqualTo("proxy_svc");
         assertThat(proxied.getExecutedAs()).isEqualTo("alice");
-        assertThat(proxied.getClientAddress()).isEqualTo(InetAddresses.forString("10.20.30.5"));
+        assertThat(proxied.getExecutedAsSource()).isEqualTo(InetAddresses.forString("10.20.30.5"));
         assertThat(proxied.getLogString()).startsWith("user:proxy_svc|executed_as:alice|host:");
-        assertThat(proxied.getLogString()).contains("|client_ip:10.20.30.5|");
+        assertThat(proxied.getLogString()).contains("|executed_as_source:10.20.30.5|");
         assertThat(proxied.getLogString()).contains(METADATA_IDENTITY_KEY + ":proxy_identity");
         AuditLogEntry copied = new AuditLogEntry.Builder(proxied).build();
         assertThat(copied.getExecutedAs()).isEqualTo("alice");
-        assertThat(copied.getClientAddress()).isEqualTo(InetAddresses.forString("10.20.30.5"));
+        assertThat(copied.getExecutedAsSource()).isEqualTo(InetAddresses.forString("10.20.30.5"));
     }
 
     @Test
     public void testNonProxiedEntryHasNoExecutedAs()
     {
         assertThat(entry.getExecutedAs()).isNull();
-        assertThat(entry.getClientAddress()).isNull();
+        assertThat(entry.getExecutedAsSource()).isNull();
         assertThat(entry.getLogString()).doesNotContain("executed_as");
-        assertThat(entry.getLogString()).doesNotContain("client_ip");
     }
 
     @Test
@@ -150,7 +149,7 @@ public class AuditLogEntryTest
             AuditEvent.create(new AuditLogEntry.Builder(AuditLogEntryType.SELECT)
                               .setUser("proxy_svc")
                               .setExecutedAs("alice")
-                              .setClientAddress(clientIp)
+                              .setExecutedAsSource(clientIp)
                               .build());
             AuditEvent.create(new AuditLogEntry.Builder(AuditLogEntryType.SELECT)
                               .setUser("alice")
@@ -159,10 +158,10 @@ public class AuditLogEntryTest
             assertThat(events).hasSize(2);
             assertThat(events.get(0).toMap()).containsEntry("user", "proxy_svc")
                                              .containsEntry("executed_as", "alice")
-                                             .containsEntry("client_ip", "10.20.30.5");
+                                             .containsEntry("executed_as_source", "10.20.30.5");
             assertThat(events.get(1).toMap()).containsEntry("user", "alice")
                                              .doesNotContainKey("executed_as")
-                                             .doesNotContainKey("client_ip");
+                                             .doesNotContainKey("executed_as_source");
         }
         finally
         {

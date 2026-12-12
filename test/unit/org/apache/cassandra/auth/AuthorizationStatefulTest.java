@@ -18,6 +18,9 @@
 
 package org.apache.cassandra.auth;
 
+import java.io.IOException;
+import java.net.InetAddress;
+import java.nio.file.Files;
 import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.EnumSet;
@@ -28,15 +31,22 @@ import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import javax.annotation.Nullable;
 
+import com.datastax.driver.core.BatchStatement;
 import com.datastax.driver.core.ResultSet;
+import com.datastax.driver.core.Row;
+import com.datastax.driver.core.Session;
 import com.datastax.driver.core.SimpleStatement;
+import com.datastax.driver.core.Statement;
 import com.datastax.driver.core.exceptions.InvalidQueryException;
 import com.datastax.driver.core.exceptions.UnauthorizedException;
 import com.google.common.collect.Sets;
+import com.google.common.net.InetAddresses;
 
+import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -48,17 +58,26 @@ import accord.utils.Property;
 import accord.utils.RandomSource;
 
 import org.apache.cassandra.ServerTestUtils;
+import org.apache.cassandra.audit.AuditLogEntry;
+import org.apache.cassandra.audit.AuditLogEntryType;
+import org.apache.cassandra.audit.AuditLogManager;
+import org.apache.cassandra.audit.AuditLogOptions;
+import org.apache.cassandra.audit.InMemoryAuditLogger;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.ParameterizedClass;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.distributed.test.log.ClusterMetadataTestHelper;
 import org.apache.cassandra.schema.ReplicationParams;
 import org.apache.cassandra.service.CassandraDaemon;
+import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.LoggingCommand;
 
 import static accord.utils.Property.commands;
 import static accord.utils.Property.stateful;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -78,31 +97,54 @@ public class AuthorizationStatefulTest extends CQLTester
     private static final String WRITTEN_VAL = "written";
     private static final String ROLE_A = "role_a";
     private static final String ROLE_B = "role_b";
-    private static final List<String> ALL_ROLES = List.of(USER, ROLE_A, ROLE_B);
-    private static final List<String> LOGIN_ROLES = List.of(USER, ROLE_A);
+    private static final String SU = "su";
+    private static final String PROXY_CLIENT_IP = "127.0.0.1";
+    private static String auditLogsDir;
+    private static final InetAddress PROXY_CLIENT_ADDR = InetAddresses.forString(PROXY_CLIENT_IP);
+    private static final List<String> ALL_ROLES = List.of(USER, ROLE_A, ROLE_B, SU);
+    private static final List<String> LOGIN_ROLES = List.of(USER, ROLE_A, SU);
     private static final List<IResource> ALL_RESOURCES = List.of(
         DataResource.root(), DataResource.keyspace(KS), DataResource.allTables(KS),
         DataResource.table(KS, TBL), DataResource.table(KS, ISOLATED_TBL),
-        RoleResource.root(), RoleResource.role(ROLE_A), RoleResource.role(ROLE_B), RoleResource.role(USER)
+        RoleResource.root(), RoleResource.role(ROLE_A), RoleResource.role(ROLE_B),
+        RoleResource.role(USER), RoleResource.role(SU)
     );
 
     @BeforeClass
-    public static void setUpAuth()
+    public static void setUpAuth() throws IOException
     {
         ServerTestUtils.daemonInitialization();
         DatabaseDescriptor.setPermissionsValidity(0);
         DatabaseDescriptor.setDynamicDataMaskingEnabled(true);
         DatabaseDescriptor.setRolesValidity(0);
+
+        AuditLogOptions options = new AuditLogOptions();
+        auditLogsDir = Files.createTempDirectory("AuthorizationStatefulTest").toString();
+        options.audit_logs_dir = auditLogsDir;
+        options.enabled = true;
+        options.logger = new ParameterizedClass("InMemoryAuditLogger", null);
+        DatabaseDescriptor.setAuditLoggingOptions(options);
+
         ClusterMetadataTestHelper.reconfigureCms(ReplicationParams.ntsMeta(Collections.singletonMap(DatabaseDescriptor.getLocalDataCenter(), 1)));
         ServerTestUtils.markCMS();
         requireAuthentication();
         requireNetwork();
         CassandraDaemon.getInstanceForTesting().setupVirtualKeyspaces();
+        AuditLogManager.instance.initialize();
+        AuditLogManager.instance.enable(DatabaseDescriptor.getAuditLoggingOptions());
+    }
+
+    @AfterClass
+    public static void tearDownAudit()
+    {
+        Guardrails.instance.setProxySuperuserEnabled(false);
+        StorageService.instance.disableAuditLog();
     }
 
     @Before
     public void setupSchemaAndRoles()
     {
+        Guardrails.instance.setProxySuperuserEnabled(false);
         useSuperUser();
         resetGrants();
         executeNet("CREATE KEYSPACE IF NOT EXISTS " + KS + " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}");
@@ -110,6 +152,7 @@ public class AuthorizationStatefulTest extends CQLTester
         executeNet("INSERT INTO " + KS + '.' + TBL + " (id, val) VALUES (1, '" + CLEAR_VAL + "')");
         executeNet("CREATE ROLE IF NOT EXISTS " + ROLE_A + " WITH LOGIN = true AND PASSWORD = '" + PASSWORD + '\'');
         executeNet("CREATE ROLE IF NOT EXISTS " + ROLE_B + " WITH LOGIN = false");
+        executeNet("CREATE ROLE IF NOT EXISTS " + SU + " WITH SUPERUSER = true AND LOGIN = true AND PASSWORD = '" + PASSWORD + '\'');
         executeNet("CREATE TABLE IF NOT EXISTS " + KS + '.' + ISOLATED_TBL + " (id int PRIMARY KEY, val text)");
         executeNet("CREATE ROLE IF NOT EXISTS " + USER + " WITH LOGIN = true AND PASSWORD = '" + PASSWORD + '\'');
     }
@@ -127,8 +170,11 @@ public class AuthorizationStatefulTest extends CQLTester
                          .add(this::revokeRolePermission)
                          .add(this::grantAllPermissions)
                          .add(this::revokeAllPermissions)
+                         .add(this::toggleProxySuperuserGuardrail)
+                         .add(this::updateAuditUserFilter)
                          .add(this::verifyRoleInheritance)
                          .add(this::verifyEffectivePerms)
+                         .add(this::verifyListPermissions)
                          .add(this::verifyDataMaskingQuery)
                          .add(this::verifyProxyExecution)
                          .destroyState(State::close)
@@ -149,7 +195,8 @@ public class AuthorizationStatefulTest extends CQLTester
     );
 
     private static final Gen<Gen<IResource>> ROLE_RESOURCE_MIXED = Gens.mixedDistribution(
-        RoleResource.root(), RoleResource.role(ROLE_A), RoleResource.role(ROLE_B), RoleResource.role(USER)
+        RoleResource.root(), RoleResource.role(ROLE_A), RoleResource.role(ROLE_B),
+        RoleResource.role(USER), RoleResource.role(SU)
     );
     private static final Gen<Gen<Permission>> ROLE_PERMS_MIXED = Gens.mixedDistribution(
         Permission.ALTER, Permission.DROP, Permission.AUTHORIZE, Permission.DESCRIBE, Permission.PROXY
@@ -172,6 +219,7 @@ public class AuthorizationStatefulTest extends CQLTester
 
         State(RandomSource rs)
         {
+            Guardrails.instance.setProxySuperuserEnabled(false);
             resetGrants();
             this.rolesGen = ROLES_MIXED.next(rs);
             this.loginRolesGen = LOGIN_ROLES_MIXED.next(rs);
@@ -180,6 +228,7 @@ public class AuthorizationStatefulTest extends CQLTester
             this.roleResourcesGen = ROLE_RESOURCE_MIXED.next(rs);
             this.rolePermsGen = ROLE_PERMS_MIXED.next(rs);
             this.allResourcesGen = ALL_RESOURCES_MIXED.next(rs);
+            applyAuditUserFilter(Collections.emptySet(), Collections.emptySet());
         }
 
         @Override
@@ -191,6 +240,8 @@ public class AuthorizationStatefulTest extends CQLTester
             }
             finally
             {
+                Guardrails.instance.setProxySuperuserEnabled(false);
+                applyAuditUserFilter(Collections.emptySet(), Collections.emptySet());
                 resetGrants();
             }
         }
@@ -293,12 +344,24 @@ public class AuthorizationStatefulTest extends CQLTester
         Permission perm = state.rolePermsGen.next(rs);
         IResource resource = state.roleResourcesGen.next(rs);
         String grantee = state.rolesGen.next(rs);
+        boolean blockedByGuardrail = perm == Permission.PROXY
+                                     && resource instanceof RoleResource
+                                     && resource.hasParent()
+                                     && state.model.isEffectiveSuperuser(((RoleResource) resource).getRoleName())
+                                     && !state.model.proxySuperuserEnabled;
         String cql = String.format("GRANT %s ON %s TO %s;", perm.name(), formatTarget(resource), grantee);
 
-        return new Property.SimpleCommand<>(cql, s -> {
+        return new Property.SimpleCommand<>(cql + (blockedByGuardrail ? " (expect guardrail rejection)" : ""), s -> {
             useSuperUser();
-            executeAndValidateGrant(s, cql, grantee, perm, resource);
-            s.model.permissions.get(grantee).grant(perm, resource);
+            if (blockedByGuardrail)
+            {
+                assertRejected(cql);
+            }
+            else
+            {
+                executeAndValidateGrant(s, cql, grantee, perm, resource);
+                s.model.permissions.get(grantee).grant(perm, resource);
+            }
         });
     }
 
@@ -335,14 +398,80 @@ public class AuthorizationStatefulTest extends CQLTester
     {
         IResource resource = rs.nextBoolean() ? state.dataResourcesGen.next(rs) : state.roleResourcesGen.next(rs);
         String grantee = state.rolesGen.next(rs);
-        String cql =  String.format("REVOKE ALL PERMISSIONS ON %s FROM %s;", formatTarget(resource), grantee);
+        String caller = (resource instanceof RoleResource && rs.nextBoolean()) ? state.loginRolesGen.next(rs) : null;
+        String cql = String.format("REVOKE ALL PERMISSIONS ON %s FROM %s;", formatTarget(resource), grantee);
+        String label = caller == null ? cql : String.format("Delegated (%s): %s", caller, cql);
 
-        return new Property.SimpleCommand<>(cql, s -> {
-            useSuperUser();
-            ResultSet res = executeNet(cql);
-            assertTrue("Expected no client warnings for ALL but got: " + res.getExecutionInfo().getWarnings(),
-                       res.getExecutionInfo().getWarnings().isEmpty());
-            s.model.permissions.get(grantee).revokeAll(resource);
+        return new Property.SimpleCommand<>(label, s -> {
+            boolean authorized = true;
+            boolean canRevokeProxy = true;
+            if (caller != null)
+            {
+                authorized = s.model.hasPermission(caller, Permission.AUTHORIZE, resource);
+                for (Permission p : Sets.difference(resource.applicablePermissions(), Permission.EXPLICIT_GRANT_ONLY))
+                    authorized &= s.model.hasPermission(caller, p, resource);
+                canRevokeProxy = s.model.hasPermission(caller, Permission.PROXY, resource);
+            }
+
+            try
+            {
+                if (caller != null)
+                    useUser(caller, PASSWORD);
+                else
+                    useSuperUser();
+                ResultSet res = executeNet(cql);
+                if (!authorized)
+                    fail(String.format("Expected UnauthorizedException: %s should not be able to run %s", caller, cql));
+                assertTrue("Expected no client warnings for ALL but got: " + res.getExecutionInfo().getWarnings(),
+                           res.getExecutionInfo().getWarnings().isEmpty());
+                s.model.permissions.get(grantee).revokeAll(resource, canRevokeProxy);
+            }
+            catch (UnauthorizedException e)
+            {
+                if (authorized)
+                    fail(String.format("Unexpected UnauthorizedException for %s running %s: %s", caller, cql, e.getMessage()));
+            }
+            finally
+            {
+                useSuperUser();
+            }
+        });
+    }
+
+    private Property.Command<State, Void, ?> toggleProxySuperuserGuardrail(RandomSource rs, State state)
+    {
+        boolean enabled = rs.nextBoolean();
+        return new Property.SimpleCommand<>("Set proxy_superuser_enabled = " + enabled, s -> {
+            Guardrails.instance.setProxySuperuserEnabled(enabled);
+            s.model.proxySuperuserEnabled = enabled;
+        });
+    }
+
+    private Property.Command<State, Void, ?> updateAuditUserFilter(RandomSource rs, State state)
+    {
+        int mode = rs.nextInt(0, 3); // 0 = no filter, 1 = included_users only, 2 = excluded_users only
+        Set<String> picked = new HashSet<>();
+        if (mode != 0)
+        {
+            picked.add(state.rolesGen.next(rs));
+            if (rs.nextBoolean())
+                picked.add(state.rolesGen.next(rs));
+        }
+        Set<String> included = mode == 1 ? Set.copyOf(picked) : Collections.emptySet();
+        Set<String> excluded = mode == 2 ? Set.copyOf(picked) : Collections.emptySet();
+
+        return new Property.SimpleCommand<>(String.format("Audit filter included=%s excluded=%s", included, excluded), s -> {
+            applyAuditUserFilter(included, excluded);
+            s.model.includedUsers = included;
+            s.model.excludedUsers = excluded;
+        });
+    }
+
+    private Property.Command<State, Void, ?> verifyListPermissions(RandomSource rs, State state)
+    {
+        String roleName = state.rolesGen.next(rs);
+        return new Property.SimpleCommand<>("Verify LIST PERMISSIONS OF " + roleName, s -> {
+            assertListPermissions(s.model, roleName);
         });
     }
 
@@ -395,6 +524,8 @@ public class AuthorizationStatefulTest extends CQLTester
             AuthenticatedUser auth = new AuthenticatedUser(roleName);
             for (IResource res : ALL_RESOURCES)
                 assertPermissions(String.format("Permission mismatch for %s on %s!", roleName, res), model, auth, res);
+
+            assertListPermissions(model, roleName);
         }
         DataResource tbl = DataResource.table(KS, TBL);
         assertMaskingBehavior(model, USER, null, tbl);
@@ -408,31 +539,101 @@ public class AuthorizationStatefulTest extends CQLTester
         assertEquals(message, model.expectedPermissions(user.getName(), res), getEffectivePermissions(user, res));
     }
 
-    private ResultSet executeQuery(String cql, @Nullable String proxyTarget)
+    private void assertListPermissions(AuthModel model, String roleName)
     {
-        SimpleStatement stmt = new SimpleStatement(cql);
+        useSuperUser();
+        assertListedRows("LIST ALL PERMISSIONS OF " + roleName, model.expectedListed(roleName, Permission.ALL));
+        assertListedRows("LIST PROXY OF " + roleName, model.expectedListed(roleName, EnumSet.of(Permission.PROXY)));
+        assertListedRows("LIST SELECT OF " + roleName, model.expectedListed(roleName, EnumSet.of(Permission.SELECT)));
+    }
+
+    private void assertListedRows(String cql, Set<List<String>> expected)
+    {
+        Set<List<String>> actual = new HashSet<>();
+        for (Row r : executeNet(cql))
+            actual.add(List.of(r.getString("role"), r.getString("resource"), r.getString("permission")));
+        assertEquals("Mismatch for " + cql, expected, actual);
+    }
+
+    private static Queue<AuditLogEntry> auditLog()
+    {
+        return ((InMemoryAuditLogger) AuditLogManager.instance.getLogger()).internalQueue();
+    }
+
+    private static void applyAuditUserFilter(Set<String> included, Set<String> excluded)
+    {
+        AuditLogOptions opts = new AuditLogOptions();
+        opts.audit_logs_dir = auditLogsDir;
+        opts.enabled = true;
+        opts.logger = new ParameterizedClass("InMemoryAuditLogger", null);
+        opts.included_users = String.join(",", included);
+        opts.excluded_users = String.join(",", excluded);
+        AuditLogManager.instance.enable(opts);
+    }
+
+    private ResultSet executeAudited(Statement stmt, @Nullable String proxyTarget)
+    {
         if (proxyTarget != null)
             stmt.setOutgoingPayload(Map.of("ProxyExecute", ByteBufferUtil.bytes(proxyTarget),
-                                           "ProxyClientIP", ByteBufferUtil.bytes("127.0.0.1")));
-        return sessionNet().execute(stmt);
+                                           "ProxyClientIP", ByteBufferUtil.bytes(PROXY_CLIENT_IP)));
+        // Ensure the session is connected before clearing so LOGIN_SUCCESS is not captured
+        Session session = sessionNet();
+        auditLog().clear();
+        return session.execute(stmt);
+    }
+
+    private ResultSet executeQuery(String cql, @Nullable String proxyTarget)
+    {
+        return executeAudited(new SimpleStatement(cql), proxyTarget);
+    }
+
+    private void assertAuditIdentity(AuditLogEntry entry, String caller, @Nullable String expectedExecutedAs, @Nullable InetAddress expectedSource)
+    {
+        assertEquals("Audit user mismatch", caller, entry.getUser());
+        assertEquals("Audit executed_as mismatch", expectedExecutedAs, entry.getExecutedAs());
+        assertEquals("Audit executed_as_source mismatch", expectedSource, entry.getExecutedAsSource());
+    }
+
+    private void assertSingleAuditEntry(AuthModel model, String caller, @Nullable String expectedExecutedAs, @Nullable InetAddress expectedSource, AuditLogEntryType expectedType)
+    {
+        List<AuditLogEntry> entries = auditLog().stream()
+                                                .filter(e -> e.getType() != AuditLogEntryType.LOGIN_SUCCESS)
+                                                .collect(Collectors.toList());
+        if (!model.shouldAudit(caller, expectedExecutedAs))
+        {
+            assertTrue("Expected audit entry to be filtered out, got: " + entries, entries.isEmpty());
+            return;
+        }
+        assertEquals("Expected 1 audit entry, got: " + entries, 1, entries.size());
+        AuditLogEntry entry = entries.get(0);
+        assertAuditIdentity(entry, caller, expectedExecutedAs, expectedSource);
+        assertEquals("Audit type mismatch", expectedType, entry.getType());
     }
 
     private void assertProxyExecution(AuthModel model, String caller, String target, DataResource targetTbl)
     {
-        boolean canProxy = caller.equals(target)
-                           || (LOGIN_ROLES.contains(target)
-                               && model.expectedPermissions(caller, RoleResource.role(target)).contains(Permission.PROXY));
+        boolean isSelf = caller.equals(target);
+        boolean canProxy = model.canProxy(caller, target);
         if (!canProxy)
         {
+            boolean guardrailBlocked = model.isBlockedBySuperuserGuardrail(caller, target);
             try
             {
                 useUser(caller, PASSWORD);
                 executeQuery("SELECT val FROM " + KS + '.' + TBL + " WHERE id = 1", target);
-                fail(String.format("Expected UnauthorizedException because %s cannot proxy as %s", caller, target));
+                fail(String.format("Expected rejection because %s cannot proxy as %s", caller, target));
             }
-            catch (UnauthorizedException expected)
+            catch (InvalidQueryException e)
             {
-                // Expected rejection from proxy execution authorization
+                if (!guardrailBlocked)
+                    fail(String.format("Expected UnauthorizedException (not InvalidQueryException) for %s -> %s: %s", caller, target, e.getMessage()));
+                assertSingleAuditEntry(model, caller, target, null, AuditLogEntryType.REQUEST_FAILURE);
+            }
+            catch (UnauthorizedException e)
+            {
+                if (guardrailBlocked)
+                    fail(String.format("Expected InvalidQueryException (guardrail) for %s -> %s: %s", caller, target, e.getMessage()));
+                assertSingleAuditEntry(model, caller, target, null, AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
             }
             finally
             {
@@ -440,11 +641,16 @@ public class AuthorizationStatefulTest extends CQLTester
             }
             return;
         }
+        String expectedExecutedAs = isSelf ? null : target;
+        InetAddress expectedSource = isSelf ? null : PROXY_CLIENT_ADDR;
         assertMaskingBehavior(model, caller, target, targetTbl);
-        assertProxyWrite(model, caller, target, targetTbl);
+        assertProxyWrite(model, caller, target, expectedExecutedAs, expectedSource, targetTbl);
+        assertProxyBatch(model, caller, target, expectedExecutedAs, expectedSource, targetTbl, DataResource.table(KS, ISOLATED_TBL));
     }
 
-    private void assertProxyWrite(AuthModel model, String caller, String proxyTarget, DataResource targetTbl)
+    private void assertProxyWrite(AuthModel model, String caller, String proxyTarget,
+                                  @Nullable String expectedExecutedAs, @Nullable InetAddress expectedSource,
+                                  DataResource targetTbl)
     {
         String effectiveUser = proxyTarget != null ? proxyTarget : caller;
         boolean canModify = model.expectedPermissions(effectiveUser, targetTbl).contains(Permission.MODIFY);
@@ -454,11 +660,13 @@ public class AuthorizationStatefulTest extends CQLTester
             executeQuery("INSERT INTO " + KS + '.' + TBL + " (id, val) VALUES (2, '" + WRITTEN_VAL + "')", proxyTarget);
             if (!canModify)
                 fail(String.format("Expected UnauthorizedException because user %s lacks MODIFY on %s", effectiveUser, targetTbl));
+            assertSingleAuditEntry(model, caller, expectedExecutedAs, expectedSource, AuditLogEntryType.UPDATE);
         }
         catch (UnauthorizedException e)
         {
             if (canModify)
                 fail(String.format("Unexpected UnauthorizedException: user %s should have MODIFY on %s", effectiveUser, targetTbl));
+            assertSingleAuditEntry(model, caller, expectedExecutedAs, expectedSource, AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
         }
         finally
         {
@@ -472,8 +680,68 @@ public class AuthorizationStatefulTest extends CQLTester
         }
     }
 
+    private void assertProxyBatch(AuthModel model, String caller, String proxyTarget,
+                                  @Nullable String expectedExecutedAs, @Nullable InetAddress expectedSource,
+                                  DataResource tbl1, DataResource tbl2)
+    {
+        String effectiveUser = proxyTarget != null ? proxyTarget : caller;
+        boolean canModifyBoth = model.expectedPermissions(effectiveUser, tbl1).contains(Permission.MODIFY)
+                                && model.expectedPermissions(effectiveUser, tbl2).contains(Permission.MODIFY);
+        BatchStatement batch = new BatchStatement();
+        batch.add(new SimpleStatement("INSERT INTO " + KS + '.' + TBL + " (id, val) VALUES (2, '" + WRITTEN_VAL + "')"));
+        batch.add(new SimpleStatement("INSERT INTO " + KS + '.' + ISOLATED_TBL + " (id, val) VALUES (2, '" + WRITTEN_VAL + "')"));
+        try
+        {
+            useUser(caller, PASSWORD);
+            executeAudited(batch, proxyTarget);
+            if (!canModifyBoth)
+                fail(String.format("Expected UnauthorizedException because user %s lacks MODIFY on both tables", effectiveUser));
+
+            List<AuditLogEntry> batchEntries = auditLog().stream()
+                                                         .filter(e -> e.getBatch() != null)
+                                                         .collect(Collectors.toList());
+            if (!model.shouldAudit(caller, expectedExecutedAs))
+            {
+                assertTrue("Expected batch audit entries to be filtered out, got: " + batchEntries, batchEntries.isEmpty());
+            }
+            else
+            {
+                assertEquals("Expected 3 batch audit entries (1 BATCH + 2 statements)", 3, batchEntries.size());
+                for (AuditLogEntry e : batchEntries)
+                    assertAuditIdentity(e, caller, expectedExecutedAs, expectedSource);
+            }
+        }
+        catch (UnauthorizedException e)
+        {
+            if (canModifyBoth)
+                fail(String.format("Unexpected UnauthorizedException on batch for %s: %s", effectiveUser, e.getMessage()));
+            assertSingleAuditEntry(model, caller, expectedExecutedAs, expectedSource, AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
+        }
+        finally
+        {
+            useSuperUser();
+        }
+        if (canModifyBoth)
+        {
+            assertEquals(WRITTEN_VAL, executeNet("SELECT val FROM " + KS + '.' + TBL + " WHERE id = 2").one().getString("val"));
+            assertEquals(WRITTEN_VAL, executeNet("SELECT val FROM " + KS + '.' + ISOLATED_TBL + " WHERE id = 2").one().getString("val"));
+            executeNet("DELETE FROM " + KS + '.' + TBL + " WHERE id = 2");
+            executeNet("DELETE FROM " + KS + '.' + ISOLATED_TBL + " WHERE id = 2");
+        }
+        else
+        {
+            assertNull("Denied batch should not have written to " + TBL,
+                       executeNet("SELECT val FROM " + KS + '.' + TBL + " WHERE id = 2").one());
+            assertNull("Denied batch should not have written to " + ISOLATED_TBL,
+                       executeNet("SELECT val FROM " + KS + '.' + ISOLATED_TBL + " WHERE id = 2").one());
+        }
+    }
+
     private void assertMaskingBehavior(AuthModel model, String caller, @Nullable String proxyTarget, DataResource targetTbl)
     {
+        boolean isProxied = proxyTarget != null && !caller.equals(proxyTarget);
+        String expectedExecutedAs = isProxied ? proxyTarget : null;
+        InetAddress expectedSource = isProxied ? PROXY_CLIENT_ADDR : null;
         String effectiveUser = proxyTarget != null ? proxyTarget : caller;
         Set<Permission> perms = model.expectedPermissions(effectiveUser, targetTbl);
         try
@@ -483,6 +751,7 @@ public class AuthorizationStatefulTest extends CQLTester
             ResultSet rs = executeQuery("SELECT val FROM " + KS + '.' + TBL + " WHERE id = 1", proxyTarget);
             if (!perms.contains(Permission.SELECT))
                 fail(String.format("Expected UnauthorizedException because user %s lacks SELECT on %s", effectiveUser, targetTbl));
+            assertSingleAuditEntry(model, caller, expectedExecutedAs, expectedSource, AuditLogEntryType.SELECT);
 
             String actualVal = rs.one().getString("val");
             String expectedVal = perms.contains(Permission.UNMASK) ? CLEAR_VAL : MASKED_VAL;
@@ -509,6 +778,7 @@ public class AuthorizationStatefulTest extends CQLTester
             if (perms.contains(Permission.SELECT))
                 fail(String.format("Unexpected UnauthorizedException: caller %s (as %s) should have SELECT on %s: %s",
                                    caller, effectiveUser, targetTbl, e.getMessage()));
+            assertSingleAuditEntry(model, caller, expectedExecutedAs, expectedSource, AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
         }
         finally
         {
@@ -572,6 +842,8 @@ public class AuthorizationStatefulTest extends CQLTester
             for (String r2 : ALL_ROLES)
                 if (!r1.equals(r2))
                     executeIgnoringInvalid("REVOKE " + r1 + " FROM " + r2);
+
+        auditLog().clear();
     }
 
     private void executeIgnoringInvalid(String cql)
@@ -596,20 +868,97 @@ public class AuthorizationStatefulTest extends CQLTester
         final RoleGraphModel roles = new RoleGraphModel();
         final Map<String, PermissionsModel> permissions = Map.of(USER, new PermissionsModel(),
                                                                  ROLE_A, new PermissionsModel(),
-                                                                 ROLE_B, new PermissionsModel());
+                                                                 ROLE_B, new PermissionsModel(),
+                                                                 SU, new PermissionsModel());
+        boolean proxySuperuserEnabled = false;
+        Set<String> includedUsers = Collections.emptySet();
+        Set<String> excludedUsers = Collections.emptySet();
+
+        boolean isEffectiveSuperuser(String user)
+        {
+            return roles.expectedInheritedRoles(user).contains(RoleResource.role(SU));
+        }
 
         Set<Permission> expectedPermissions(String user, IResource res)
         {
+            if (isEffectiveSuperuser(user))
+                return res.applicablePermissions();
+
             Set<Permission> expected = EnumSet.noneOf(Permission.class);
             for (RoleResource r : roles.expectedInheritedRoles(user))
                 expected.addAll(permissions.get(r.getRoleName()).expectedPermissions(res));
             return expected;
         }
 
+        boolean hasPermission(String user, Permission perm, IResource res)
+        {
+            if (isEffectiveSuperuser(user))
+                return res.applicablePermissions().contains(perm);
+
+            // Mirrors ClientState.hasPermission: GRANT PROXY ON ALL ROLES excludes superusers
+            if (perm == Permission.PROXY && res instanceof RoleResource && res.hasParent()
+                && isEffectiveSuperuser(((RoleResource) res).getRoleName()))
+            {
+                for (RoleResource r : roles.expectedInheritedRoles(user))
+                    if (permissions.get(r.getRoleName()).hasDirectGrant(Permission.PROXY, res))
+                        return true;
+                return false;
+            }
+            return expectedPermissions(user, res).contains(perm);
+        }
+
+        boolean isBlockedBySuperuserGuardrail(String caller, String target)
+        {
+            if (caller.equals(target) || isEffectiveSuperuser(caller))
+                return false;
+            RoleResource targetRes = RoleResource.role(target);
+            return isEffectiveSuperuser(target) && hasPermission(caller, Permission.PROXY, targetRes) && !proxySuperuserEnabled;
+        }
+
+        boolean canProxy(String caller, String target)
+        {
+            if (caller.equals(target))
+                return true;
+            if (!LOGIN_ROLES.contains(target))
+                return false;
+            if (isEffectiveSuperuser(caller))
+                return true;
+            RoleResource targetRes = RoleResource.role(target);
+            if (!hasPermission(caller, Permission.PROXY, targetRes))
+                return false;
+            return !isEffectiveSuperuser(target) || proxySuperuserEnabled;
+        }
+
+        Set<List<String>> expectedListed(String grantee, Set<Permission> filter)
+        {
+            Set<List<String>> rows = new HashSet<>();
+            for (RoleResource r : roles.expectedInheritedRoles(grantee))
+            {
+                String roleName = r.getRoleName();
+                for (Map.Entry<IResource, Set<Permission>> entry : permissions.get(roleName).directGrants.entrySet())
+                {
+                    String resName = entry.getKey().toString();
+                    for (Permission p : entry.getValue())
+                        if (filter.contains(p))
+                            rows.add(List.of(roleName, resName, p.name()));
+                }
+            }
+            return rows;
+        }
+
+        boolean shouldAudit(String caller, @Nullable String executedAs)
+        {
+            if (excludedUsers.contains(caller) || (executedAs != null && excludedUsers.contains(executedAs)))
+                return false;
+            if (includedUsers.isEmpty() || includedUsers.contains(caller))
+                return true;
+            return executedAs != null && includedUsers.contains(executedAs);
+        }
+
         @Override
         public String toString()
         {
-            return "roles=" + roles.graph + ", grants=" + permissions;
+            return "proxySuperuserEnabled=" + proxySuperuserEnabled + ", roles=" + roles.graph + ", grants=" + permissions;
         }
     }
 
@@ -691,11 +1040,16 @@ public class AuthorizationStatefulTest extends CQLTester
             directGrants.computeIfAbsent(res, k -> new HashSet<>()).addAll(Sets.difference(res.applicablePermissions(), Permission.EXPLICIT_GRANT_ONLY));
         }
 
-        void revokeAll(IResource res)
+        void revokeAll(IResource res, boolean includeExplicitGrantOnly)
         {
             Set<Permission> perms = directGrants.get(res);
             if (perms != null)
-                perms.removeAll(res.applicablePermissions());
+            {
+                Set<Permission> toRemove = includeExplicitGrantOnly
+                                           ? res.applicablePermissions()
+                                           : Sets.difference(res.applicablePermissions(), Permission.EXPLICIT_GRANT_ONLY);
+                perms.removeAll(toRemove);
+            }
         }
 
         Set<Permission> expectedPermissions(IResource res)

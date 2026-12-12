@@ -26,11 +26,9 @@ import java.util.Map;
 import java.util.Queue;
 import java.util.stream.Collectors;
 
-import com.datastax.driver.core.BatchStatement;
 import com.datastax.driver.core.SimpleStatement;
 import com.datastax.driver.core.Statement;
 import com.datastax.driver.core.exceptions.InvalidQueryException;
-import com.datastax.driver.core.exceptions.UnauthorizedException;
 import com.google.common.net.InetAddresses;
 
 import org.junit.After;
@@ -41,6 +39,7 @@ import org.junit.Test;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.ParameterizedClass;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
@@ -80,12 +79,11 @@ public class ProxyAuditLogTest extends CQLTester
         AuditLogManager.instance.enable(DatabaseDescriptor.getAuditLoggingOptions());
 
         useSuperUser();
-        for (String role : new String[]{ PROXY_ROLE, "alice", "carol" })
+        for (String role : new String[]{ PROXY_ROLE, "alice" })
             executeNet(format("DROP ROLE IF EXISTS %s", role));
 
         executeNet(format("CREATE ROLE %s WITH LOGIN = true AND PASSWORD = '%s'", PROXY_ROLE, PASSWORD));
         executeNet(format("CREATE ROLE alice WITH LOGIN = true AND PASSWORD = '%s'", PASSWORD));
-        executeNet(format("CREATE ROLE carol WITH LOGIN = true AND PASSWORD = '%s'", PASSWORD));
 
         table = KEYSPACE + '.' + createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
         executeNet(format("GRANT SELECT ON TABLE %s TO alice", table));
@@ -101,51 +99,6 @@ public class ProxyAuditLogTest extends CQLTester
     }
 
     @Test
-    public void testProxiedRequestRecordsBothIdentities()
-    {
-        asProxy(new SimpleStatement(select()), "alice");
-
-        AuditLogEntry entry = single(select());
-        assertThat(entry.getType()).isEqualTo(AuditLogEntryType.SELECT);
-        assertThat(entry.getUser()).isEqualTo(PROXY_ROLE);
-        assertThat(entry.getExecutedAs()).isEqualTo("alice");
-    }
-
-    @Test
-    public void testOrdinaryRequestHasNoExecutedAs()
-    {
-        assertThatThrownBy(() -> asProxy(new SimpleStatement(select()), null)).isInstanceOf(UnauthorizedException.class);
-
-        AuditLogEntry entry = single(select());
-        assertThat(entry.getUser()).isEqualTo(PROXY_ROLE);
-        assertThat(entry.getExecutedAs()).isNull();
-    }
-
-    @Test
-    public void testFailureAsTargetRecordsTarget()
-    {
-        String insert = format("INSERT INTO %s (k, v) VALUES (2, 'x')", table);
-        assertThatThrownBy(() -> asProxy(new SimpleStatement(insert), "alice")).isInstanceOf(UnauthorizedException.class);
-
-        AuditLogEntry entry = single(insert);
-        assertThat(entry.getType()).isEqualTo(AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
-        assertThat(entry.getUser()).isEqualTo(PROXY_ROLE);
-        assertThat(entry.getExecutedAs()).isEqualTo("alice");
-    }
-
-    @Test
-    public void testRefusedProxyAttemptRecordsAttemptedTarget()
-    {
-        assertThatThrownBy(() -> asProxy(new SimpleStatement(select()), "carol")).isInstanceOf(UnauthorizedException.class);
-
-        AuditLogEntry entry = single(select());
-        assertThat(entry.getType()).isEqualTo(AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
-        assertThat(entry.getUser()).isEqualTo(PROXY_ROLE);
-        assertThat(entry.getExecutedAs()).isEqualTo("carol");
-        assertThat(entry.getOperation()).contains("not authorized to proxy as 'carol'");
-    }
-
-    @Test
     public void testPreparedExecuteRecordsBothIdentities()
     {
         useUser(PROXY_ROLE, PASSWORD);
@@ -157,8 +110,8 @@ public class ProxyAuditLogTest extends CQLTester
         AuditLogEntry entry = single(select());
         assertThat(entry.getUser()).isEqualTo(PROXY_ROLE);
         assertThat(entry.getExecutedAs()).isEqualTo("alice");
-        assertThat(entry.getClientAddress()).isEqualTo(InetAddresses.forString("127.0.0.1"));
-        assertThat(entry.getLogString()).contains("|client_ip:127.0.0.1|");
+        assertThat(entry.getExecutedAsSource()).isEqualTo(InetAddresses.forString("127.0.0.1"));
+        assertThat(entry.getLogString()).contains("|executed_as_source:127.0.0.1|");
     }
 
     @Test
@@ -173,28 +126,39 @@ public class ProxyAuditLogTest extends CQLTester
         assertThat(entry.getType()).isEqualTo(AuditLogEntryType.REQUEST_FAILURE);
         assertThat(entry.getUser()).isEqualTo(PROXY_ROLE);
         assertThat(entry.getExecutedAs()).isEqualTo("alice");
-        assertThat(entry.getClientAddress()).isNull();
+        assertThat(entry.getExecutedAsSource()).isNull();
     }
 
     @Test
-    public void testBatchRecordsBothIdentities()
+    public void testGuardrailRefusedSuperuserProxyRecordsExecutedAs()
     {
-        asSuperuser(format("GRANT MODIFY ON TABLE %s TO alice", table));
-        BatchStatement batch = new BatchStatement();
-        batch.add(new SimpleStatement(format("INSERT INTO %s (k, v) VALUES (3, 'b')", table)));
+        asSuperuser("DROP ROLE IF EXISTS su_audit");
+        asSuperuser(format("CREATE ROLE su_audit WITH SUPERUSER = true AND LOGIN = true AND PASSWORD = '%s'", PASSWORD));
+        Guardrails.instance.setProxySuperuserEnabled(true);
+        try
+        {
+            asSuperuser(format("GRANT PROXY ON ROLE su_audit TO %s", PROXY_ROLE));
+        }
+        finally
+        {
+            Guardrails.instance.setProxySuperuserEnabled(false);
+        }
         auditLog().clear();
+        try
+        {
+            assertThatThrownBy(() -> asProxy(new SimpleStatement(select()), "su_audit"))
+            .isInstanceOf(InvalidQueryException.class)
+            .hasMessageContaining("Proxy execution as a superuser is not allowed");
 
-        asProxy(batch, "alice");
-
-        // one BATCH entry plus one per statement, all tagged with the batch id
-        List<AuditLogEntry> batchEntries = auditLog().stream()
-                                                     .filter(e -> e.getBatch() != null)
-                                                     .collect(Collectors.toList());
-        assertThat(batchEntries).hasSize(2);
-        assertThat(batchEntries).allSatisfy(e -> {
-            assertThat(e.getUser()).isEqualTo(PROXY_ROLE);
-            assertThat(e.getExecutedAs()).isEqualTo("alice");
-        });
+            AuditLogEntry entry = single(select());
+            assertThat(entry.getType()).isEqualTo(AuditLogEntryType.REQUEST_FAILURE);
+            assertThat(entry.getUser()).isEqualTo(PROXY_ROLE);
+            assertThat(entry.getExecutedAs()).isEqualTo("su_audit");
+        }
+        finally
+        {
+            asSuperuser("DROP ROLE IF EXISTS su_audit");
+        }
     }
 
     private String select()

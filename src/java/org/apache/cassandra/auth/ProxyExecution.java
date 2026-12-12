@@ -27,6 +27,7 @@ import java.util.Map;
 import com.google.common.net.InetAddresses;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.guardrails.GuardrailViolatedException;
 import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
@@ -68,7 +69,16 @@ public final class ProxyExecution
             throw new ProxyUnauthorizedException(targetName, String.format("Role '%s' does not exist", targetName));
 
         if (Roles.hasSuperuserStatus(target))
-            Guardrails.proxySuperuserEnabled.ensureEnabled(caller);
+        {
+            try
+            {
+                Guardrails.proxySuperuserEnabled.ensureEnabled(caller);
+            }
+            catch (GuardrailViolatedException e)
+            {
+                throw new ProxyInvalidRequestException(targetName, e.getMessage(), e);
+            }
+        }
 
         if (!Roles.canLogin(target))
             throw new ProxyUnauthorizedException(targetName, String.format("Role '%s' is not permitted to log in", targetName));

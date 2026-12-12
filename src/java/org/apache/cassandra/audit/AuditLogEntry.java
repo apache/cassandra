@@ -45,7 +45,7 @@ public class AuditLogEntry
     static final String DEFAULT_FIELD_SEPARATOR = "|";
     private final InetAddressAndPort host = FBUtilities.getBroadcastAddressAndPort();
     private final InetAddressAndPort source;
-    private final InetAddress clientAddress;
+    private final InetAddress executedAsSource;
     private final String user;
     private final String executedAs;
     private final long timestamp;
@@ -62,7 +62,7 @@ public class AuditLogEntry
     {
         this.type = builder.type;
         this.source = builder.source;
-        this.clientAddress = builder.clientAddress;
+        this.executedAsSource = builder.executedAsSource;
         this.user = builder.user;
         this.executedAs = builder.executedAs;
         this.timestamp = builder.timestamp;
@@ -103,9 +103,9 @@ public class AuditLogEntry
                 builder.append(fieldSeparator).append("port").append(keyValueSeparator).append(source.getPort());
             }
         }
-        if (clientAddress != null)
+        if (executedAsSource != null)
         {
-            builder.append(fieldSeparator).append("client_ip").append(keyValueSeparator).append(clientAddress.getHostAddress());
+            builder.append(fieldSeparator).append("executed_as_source").append(keyValueSeparator).append(executedAsSource.getHostAddress());
         }
 
         builder.append(fieldSeparator).append("timestamp").append(keyValueSeparator).append(timestamp)
@@ -183,9 +183,9 @@ public class AuditLogEntry
         return source;
     }
 
-    public InetAddress getClientAddress()
+    public InetAddress getExecutedAsSource()
     {
-        return clientAddress;
+        return executedAsSource;
     }
 
     public String getUser()
@@ -259,7 +259,7 @@ public class AuditLogEntry
 
         private AuditLogEntryType type;
         private InetAddressAndPort source;
-        private InetAddress clientAddress;
+        private InetAddress executedAsSource;
         private String user;
         private String executedAs;
         private long timestamp;
@@ -289,9 +289,9 @@ public class AuditLogEntry
                 if (clientState.isProxied())
                 {
                     executedAs = clientState.getUser().getName();
-                    InetSocketAddress cidrAddr = clientState.getCidrAddress();
-                    if (cidrAddr != null)
-                        clientAddress = cidrAddr.getAddress();
+                    InetSocketAddress proxiedAddr = clientState.getProxiedRemoteAddress();
+                    if (proxiedAddr != null)
+                        executedAsSource = proxiedAddr.getAddress();
                 }
                 if (authenticatedUser != null)
                 {
@@ -317,7 +317,7 @@ public class AuditLogEntry
         {
             type = entry.type;
             source = entry.source;
-            clientAddress = entry.clientAddress;
+            executedAsSource = entry.executedAsSource;
             user = entry.user;
             executedAs = entry.executedAs;
             timestamp = entry.timestamp;
@@ -354,9 +354,9 @@ public class AuditLogEntry
             return this;
         }
 
-        public Builder setClientAddress(InetAddress clientAddress)
+        public Builder setExecutedAsSource(InetAddress executedAsSource)
         {
-            this.clientAddress = clientAddress;
+            this.executedAsSource = executedAsSource;
             return this;
         }
 

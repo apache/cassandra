@@ -26,7 +26,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-import com.datastax.driver.core.BatchStatement;
 import com.datastax.driver.core.ResultSet;
 import com.datastax.driver.core.SimpleStatement;
 import com.datastax.driver.core.Statement;
@@ -41,7 +40,6 @@ import org.junit.Test;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CIDR;
 import org.apache.cassandra.cql3.CQLTester;
-import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.transport.Message;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
@@ -70,75 +68,18 @@ public class ProxyExecutionTest extends CQLTester
     public void setupRolesAndData()
     {
         useSuperUser();
-        for (String role : new String[]{ PROXY_ROLE, "alice", "bob", "carol", "su", "su2", "proxy2", "gateways" })
+        for (String role : new String[]{ PROXY_ROLE, "alice", "carol" })
             executeNet(format("DROP ROLE IF EXISTS %s", role));
 
         executeNet(format("CREATE ROLE %s WITH LOGIN = true AND PASSWORD = '%s'", PROXY_ROLE, PASSWORD));
         executeNet(format("CREATE ROLE alice WITH LOGIN = true AND PASSWORD = '%s'", PASSWORD));
-        executeNet("CREATE ROLE bob WITH LOGIN = false");
         executeNet(format("CREATE ROLE carol WITH LOGIN = true AND PASSWORD = '%s'", PASSWORD));
-        executeNet(format("CREATE ROLE su WITH SUPERUSER = true AND LOGIN = true AND PASSWORD = '%s'", PASSWORD));
 
         table = KEYSPACE + '.' + createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
         execute("INSERT INTO %s (k, v) VALUES (1, 'hello')");
 
         executeNet(format("GRANT SELECT ON TABLE %s TO alice", table));
         executeNet(format("GRANT PROXY ON ROLE alice TO %s", PROXY_ROLE));
-        executeNet(format("GRANT PROXY ON ROLE bob TO %s", PROXY_ROLE));
-    }
-
-    @Test
-    public void testWithoutPayloadRunsAsProxy()
-    {
-        assertThatThrownBy(() -> asProxy(select(), null)).isInstanceOf(UnauthorizedException.class)
-                                                         .hasMessageContaining("User proxy_svc has no SELECT permission");
-    }
-
-    @Test
-    public void testRunsAsTarget()
-    {
-        assertRowsNet(asProxy(select(), "alice"), row(1, "hello"));
-
-        // alice's permissions are used: alice has no MODIFY
-        assertThatThrownBy(() -> asProxy(format("INSERT INTO %s (k, v) VALUES (2, 'x')", table), "alice"))
-        .isInstanceOf(UnauthorizedException.class)
-        .hasMessageContaining("User alice has no MODIFY permission");
-
-        // and proxy_svc's own permissions never apply: it may read this table, alice may not
-        String other = KEYSPACE + '.' + createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
-        asSuperuser(format("GRANT SELECT ON TABLE %s TO %s", other, PROXY_ROLE));
-        asProxy("SELECT * FROM " + other, null);
-        assertThatThrownBy(() -> asProxy("SELECT * FROM " + other, "alice"))
-        .isInstanceOf(UnauthorizedException.class)
-        .hasMessageContaining("User alice has no SELECT permission");
-    }
-
-    @Test
-    public void testProxyAsSelfIsAnOrdinaryRequest()
-    {
-        assertThatThrownBy(() -> asProxy(select(), PROXY_ROLE)).isInstanceOf(UnauthorizedException.class)
-                                                               .hasMessageContaining("User proxy_svc has no SELECT permission");
-    }
-
-    @Test
-    public void testRequiresProxyPermission()
-    {
-        assertThatThrownBy(() -> asProxy(select(), "carol"))
-        .isInstanceOf(UnauthorizedException.class)
-        .hasMessageContaining("Role 'proxy_svc' is not authorized to proxy as 'carol'");
-
-        // without PROXY on ALL ROLES, a missing role is indistinguishable from a forbidden one
-        assertThatThrownBy(() -> asProxy(select(), "nobody"))
-        .isInstanceOf(UnauthorizedException.class)
-        .hasMessageContaining("Role 'proxy_svc' is not authorized to proxy as 'nobody'");
-    }
-
-    @Test
-    public void testTargetMustBeAbleToLogIn()
-    {
-        assertThatThrownBy(() -> asProxy(select(), "bob"))
-        .isInstanceOf(UnauthorizedException.class)
-        .hasMessageContaining("Role 'bob' is not permitted to log in");
     }
 
     @Test
@@ -251,140 +192,6 @@ public class ProxyExecutionTest extends CQLTester
         asCarol.setOutgoingPayload(Collections.singletonMap("ProxyExecute", ByteBufferUtil.bytes("carol")));
         assertThatThrownBy(() -> sessionNet().prepare(asCarol)).isInstanceOf(UnauthorizedException.class)
                                                                .hasMessageContaining("Role 'proxy_svc' is not authorized to proxy as 'carol'");
-    }
-
-    @Test
-    public void testBatchRunsAsTarget()
-    {
-        BatchStatement batch = new BatchStatement();
-        batch.add(new SimpleStatement(format("INSERT INTO %s (k, v) VALUES (3, 'b')", table)));
-
-        assertThatThrownBy(() -> asProxy(batch, ByteBufferUtil.bytes("alice")))
-        .isInstanceOf(UnauthorizedException.class)
-        .hasMessageContaining("User alice has no MODIFY permission");
-
-        asSuperuser(format("GRANT MODIFY ON TABLE %s TO alice", table));
-
-        // a batch is denied as a whole if alice may not run any one of its statements
-        String other = KEYSPACE + '.' + createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
-        BatchStatement mixed = new BatchStatement();
-        mixed.add(new SimpleStatement(format("INSERT INTO %s (k, v) VALUES (4, 'allowed')", table)));
-        mixed.add(new SimpleStatement(format("INSERT INTO %s (k, v) VALUES (4, 'denied')", other)));
-        assertThatThrownBy(() -> asProxy(mixed, ByteBufferUtil.bytes("alice"))).isInstanceOf(UnauthorizedException.class)
-                                                                               .hasMessageContaining("User alice has no MODIFY permission");
-        assertRows(execute(format("SELECT v FROM %s WHERE k = 4", table)));
-
-        asProxy(batch, ByteBufferUtil.bytes("alice"));
-        assertRows(execute(format("SELECT v FROM %s WHERE k = 3", table)), row("b"));
-    }
-
-    @Test
-    public void testProxyOnAllRoles()
-    {
-        asSuperuser(format("GRANT PROXY ON ALL ROLES TO %s", PROXY_ROLE));
-
-        // now runs as carol, who has no SELECT
-        assertThatThrownBy(() -> asProxy(select(), "carol")).isInstanceOf(UnauthorizedException.class)
-                                                            .hasMessageContaining("User carol has no SELECT permission");
-
-        // only callers with PROXY on ALL ROLES learn that a role doesn't exist
-        assertThatThrownBy(() -> asProxy(select(), "nobody")).isInstanceOf(UnauthorizedException.class)
-                                                             .hasMessageContaining("Role 'nobody' does not exist");
-    }
-
-    @Test
-    public void testProxyOnAllRolesExcludesSuperuserTargets()
-    {
-        asSuperuser(format("GRANT PROXY ON ALL ROLES TO %s", PROXY_ROLE));
-        asSuperuser("GRANT su TO carol");
-
-        assertThatThrownBy(() -> asProxy(select(), "su")).isInstanceOf(UnauthorizedException.class);
-        assertThatThrownBy(() -> asProxy(select(), "carol")).isInstanceOf(UnauthorizedException.class);
-
-        Guardrails.instance.setProxySuperuserEnabled(true);
-        try
-        {
-            assertThatThrownBy(() -> asProxy(select(), "su")).isInstanceOf(UnauthorizedException.class);
-            assertThatThrownBy(() -> asProxy(select(), "carol")).isInstanceOf(UnauthorizedException.class);
-        }
-        finally
-        {
-            Guardrails.instance.setProxySuperuserEnabled(false);
-        }
-    }
-
-    @Test
-    public void testProxyExecuteBlockedWhenTargetPromotedToSuperuserUnderDefaultGuardrail()
-    {
-        asSuperuser(format("GRANT SELECT ON TABLE %s TO carol", table));
-        asSuperuser(format("GRANT PROXY ON ROLE carol TO %s", PROXY_ROLE));
-        assertRowsNet(asProxy(select(), "carol"), row(1, "hello"));
-
-        asSuperuser("GRANT su TO carol");
-
-        assertThatThrownBy(() -> asProxy(select(), "carol"))
-        .isInstanceOf(InvalidQueryException.class)
-        .hasMessageContaining("Proxy execution as a superuser is not allowed");
-    }
-
-    @Test
-    public void testProxyAsSuperuserWithExplicitAndInheritedGrantWhenGuardrailEnabled()
-    {
-        Guardrails.instance.setProxySuperuserEnabled(true);
-        try
-        {
-            // Direct explicit PROXY grant on superuser target
-            asSuperuser(format("GRANT PROXY ON ROLE su TO %s", PROXY_ROLE));
-            assertRowsNet(asProxy(select(), "su"), row(1, "hello"));
-
-            // Inherited explicit PROXY grant via a LOGIN = false group role
-            asSuperuser(format("CREATE ROLE proxy2 WITH LOGIN = true AND PASSWORD = '%s'", PASSWORD));
-            asSuperuser("CREATE ROLE gateways WITH LOGIN = false");
-            asSuperuser("GRANT PROXY ON ROLE su TO gateways");
-            asSuperuser("GRANT gateways TO proxy2");
-            assertRowsNet(asCaller("proxy2", new SimpleStatement(select()), ByteBufferUtil.bytes("su")), row(1, "hello"));
-        }
-        finally
-        {
-            Guardrails.instance.setProxySuperuserEnabled(false);
-        }
-    }
-
-    @Test
-    public void testSuperuserCallerCanProxyAsSuperuserTargetUnderDefaultGuardrail()
-    {
-        asSuperuser(format("CREATE ROLE su2 WITH SUPERUSER = true AND LOGIN = true AND PASSWORD = '%s'", PASSWORD));
-        assertRowsNet(asCaller("su", new SimpleStatement(select()), ByteBufferUtil.bytes("su2")), row(1, "hello"));
-    }
-
-    @Test
-    public void testTargetMaskingApplies()
-    {
-        String masked = KEYSPACE + '.' + createTable("CREATE TABLE %s (k int PRIMARY KEY, v text MASKED WITH DEFAULT)");
-        execute(format("INSERT INTO %s (k, v) VALUES (1, 'secret')", masked));
-        asSuperuser(format("GRANT SELECT ON TABLE %s TO alice", masked));
-        asSuperuser(format("GRANT SELECT ON TABLE %s TO %s", masked, PROXY_ROLE));
-        asSuperuser(format("GRANT UNMASK ON TABLE %s TO %s", masked, PROXY_ROLE));
-
-        // proxy_svc sees clear data itself
-        assertRowsNet(asProxy("SELECT v FROM " + masked, null), row("secret"));
-
-        // but as alice, who has no UNMASK, the value is masked
-        assertRowsNet(asProxy("SELECT v FROM " + masked, "alice"), row("****"));
-    }
-
-    @Test
-    public void testWhoMayProxy()
-    {
-        // a superuser needs no PROXY grant (su has none on alice)
-        assertRowsNet(asCaller("su", new SimpleStatement(select()), ByteBufferUtil.bytes("alice")), row(1, "hello"));
-
-        // PROXY is inherited through granted roles
-        asSuperuser(format("CREATE ROLE proxy2 WITH LOGIN = true AND PASSWORD = '%s'", PASSWORD));
-        asSuperuser("CREATE ROLE gateways");
-        asSuperuser("GRANT PROXY ON ROLE alice TO gateways");
-        asSuperuser("GRANT gateways TO proxy2");
-        assertRowsNet(asCaller("proxy2", new SimpleStatement(select()), ByteBufferUtil.bytes("alice")), row(1, "hello"));
     }
 
     @Test

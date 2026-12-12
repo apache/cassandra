@@ -23,7 +23,6 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.stream.Collectors;
 
-import com.datastax.driver.core.ResultSet;
 import com.datastax.driver.core.exceptions.InvalidQueryException;
 import com.datastax.driver.core.exceptions.UnauthorizedException;
 import com.google.common.collect.Sets;
@@ -70,21 +69,6 @@ public class ProxyPermissionTest extends CQLTester
     }
 
     @Test
-    public void testGrantAndRevokeProxyOnRoles()
-    {
-        executeNet(format("GRANT PROXY ON ROLE %s TO %s", TARGET, PROXY));
-        executeNet(format("GRANT PROXY ON ALL ROLES TO %s", PROXY));
-
-        assertRowsNet(executeNet(format("LIST PROXY OF %s", PROXY)),
-                      row(PROXY, PROXY, "<all roles>", "PROXY"),
-                      row(PROXY, PROXY, "<role target>", "PROXY"));
-
-        executeNet((format("REVOKE PROXY ON ROLE %s FROM %s", TARGET, PROXY)));
-        executeNet(format("REVOKE PROXY ON ALL ROLES FROM %s", PROXY));
-        assertRowsNet(executeNet(format("LIST PROXY OF %s", PROXY)));
-    }
-
-    @Test
     public void testProxyIsOnlyApplicableToRoles()
     {
         assertInvalidMessageNet("does not support any of the requested permissions",
@@ -110,85 +94,6 @@ public class ProxyPermissionTest extends CQLTester
         executeNet(format("GRANT SELECT, PROXY ON KEYSPACE %s TO %s", KEYSPACE, PROXY));
         assertRowsNet(executeNet(format("LIST ALL PERMISSIONS OF %s", PROXY)),
                       row(PROXY, PROXY, format("<keyspace %s>", KEYSPACE), "SELECT"));
-    }
-
-    @Test
-    public void testGrantAllDoesNotIncludeProxy()
-    {
-        executeNet(format("GRANT ALL PERMISSIONS ON ROLE %s TO %s", TARGET, PROXY));
-        executeNet(format("GRANT ALL PERMISSIONS ON ALL ROLES TO %s", PROXY));
-        assertRowsNet(executeNet(format("LIST ALL PERMISSIONS OF %s", PROXY)),
-                      row(PROXY, PROXY, "<all roles>", "CREATE"),
-                      row(PROXY, PROXY, "<all roles>", "ALTER"),
-                      row(PROXY, PROXY, "<all roles>", "DROP"),
-                      row(PROXY, PROXY, "<all roles>", "AUTHORIZE"),
-                      row(PROXY, PROXY, "<all roles>", "DESCRIBE"),
-                      row(PROXY, PROXY, "<role target>", "ALTER"),
-                      row(PROXY, PROXY, "<role target>", "DROP"),
-                      row(PROXY, PROXY, "<role target>", "AUTHORIZE"),
-                      row(PROXY, PROXY, "<role target>", "DESCRIBE"));
-    }
-
-    @Test
-    public void testRevokeAllRevokesProxy()
-    {
-        executeNet(format("GRANT PROXY ON ROLE %s TO %s", TARGET, PROXY));
-        executeNet(format("GRANT ALL PERMISSIONS ON ROLE %s TO %s", TARGET, PROXY));
-        ResultSet res = executeNet(format("REVOKE ALL PERMISSIONS ON ROLE %s FROM %s", TARGET, PROXY));
-        assertTrue(res.getExecutionInfo().getWarnings().isEmpty());
-
-        assertRowsNet(executeNet(format("LIST ALL PERMISSIONS OF %s", PROXY)));
-
-        // also revokes PROXY granted on ALL ROLES (and emits no warning for ungranted permissions)
-        executeNet(format("GRANT PROXY ON ALL ROLES TO %s", PROXY));
-        res = executeNet(format("REVOKE ALL PERMISSIONS ON ALL ROLES FROM %s", PROXY));
-        assertTrue(res.getExecutionInfo().getWarnings().isEmpty());
-
-        assertRowsNet(executeNet(format("LIST ALL PERMISSIONS OF %s", PROXY)));
-    }
-
-    @Test
-    public void testRevokeAllByNonSuperuserWithoutProxyPreservesProxy()
-    {
-        executeNet(format("CREATE ROLE %s WITH login = true AND password = '%s'", CREATOR, PASSWORD));
-        executeNet(format("GRANT CREATE ON ALL ROLES TO %s", CREATOR));
-
-        useUser(CREATOR, PASSWORD);
-        executeNet(format("CREATE ROLE %s WITH login = true AND password = '%s'", CHILD, PASSWORD));
-        executeNet(format("GRANT ALL PERMISSIONS ON ROLE %s TO %s", CHILD, PROXY));
-
-        useSuperUser();
-        executeNet(format("GRANT PROXY ON ROLE %s TO %s", CHILD, PROXY));
-
-        // CREATOR has ALTER/DROP/AUTHORIZE/DESCRIBE on CHILD (no PROXY):
-        // REVOKE ALL succeeds, revokes the non-PROXY permissions, and preserves superuser-granted PROXY
-        useUser(CREATOR, PASSWORD);
-        executeNet(format("REVOKE ALL PERMISSIONS ON ROLE %s FROM %s", CHILD, PROXY));
-
-        // explicit REVOKE PROXY still requires PROXY permission
-        assertThatThrownBy(() -> executeNet(format("REVOKE PROXY ON ROLE %s FROM %s", CHILD, PROXY)))
-        .isInstanceOf(UnauthorizedException.class)
-        .hasMessageContaining("has no PROXY permission");
-
-        useSuperUser();
-        assertRowsNet(executeNet(format("LIST ALL PERMISSIONS OF %s", PROXY)),
-                      row(PROXY, PROXY, format("<role %s>", CHILD), "PROXY"));
-    }
-
-    @Test
-    public void testRevokeAllByDelegatedRoleWithProxyRevokesProxy()
-    {
-        executeNet(format("CREATE ROLE %s WITH login = true AND password = '%s'", CREATOR, PASSWORD));
-        executeNet(format("GRANT ALL PERMISSIONS ON ROLE %s TO %s", TARGET, CREATOR));
-        executeNet(format("GRANT PROXY ON ROLE %s TO %s", TARGET, CREATOR));
-        executeNet(format("GRANT ALL PERMISSIONS ON ROLE %s TO %s", TARGET, PROXY));
-        executeNet(format("GRANT PROXY ON ROLE %s TO %s", TARGET, PROXY));
-
-        useUser(CREATOR, PASSWORD);
-        executeNet(format("REVOKE ALL PERMISSIONS ON ROLE %s FROM %s", TARGET, PROXY));
-
-        useSuperUser();
-        assertRowsNet(executeNet(format("LIST ALL PERMISSIONS OF %s", PROXY)));
     }
 
     @Test
@@ -236,22 +141,6 @@ public class ProxyPermissionTest extends CQLTester
         assertEquals(EnumSet.allOf(Permission.class), Permission.ALL);
         assertEquals(Permission.ALL, Sets.union(Permission.ALL_FOR_GRANT, Permission.EXPLICIT_GRANT_ONLY));
         assertTrue(Collections.disjoint(Permission.ALL_FOR_GRANT, Permission.EXPLICIT_GRANT_ONLY));
-    }
-
-    @Test
-    public void testListShowsProxyOnlyWhenRequested()
-    {
-        executeNet(format("GRANT PROXY ON ROLE %s TO %s", TARGET, PROXY));
-        executeNet(format("GRANT DESCRIBE ON ROLE %s TO %s", TARGET, PROXY));
-
-        // unfiltered listing also includes PROXY grants
-        assertTrue(executeNet("LIST ALL PERMISSIONS").all().stream().anyMatch(r -> r.getString("role").equals(PROXY)
-                                                                                   && r.getString("permission").equals("PROXY")));
-        assertRowsNet(executeNet(format("LIST ALL PERMISSIONS OF %s", PROXY)),
-                      row(PROXY, PROXY, "<role target>", "DESCRIBE"),
-                      row(PROXY, PROXY, "<role target>", "PROXY"));
-        assertRowsNet(executeNet(format("LIST DESCRIBE OF %s", PROXY)),
-                      row(PROXY, PROXY, "<role target>", "DESCRIBE"));
     }
 
     @Test

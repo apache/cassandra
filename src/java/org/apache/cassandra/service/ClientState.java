@@ -117,6 +117,8 @@ public class ClientState
     private volatile AuthenticatedUser user;
     // Role that sent this request when it executes on behalf of user (proxy execution), null otherwise
     private volatile AuthenticatedUser proxiedBy;
+    // End-user address validated against CIDR rules when proxied, null otherwise
+    private volatile InetSocketAddress proxiedRemoteAddress;
     // Memoized outcome of the last superuser status check
     private volatile SuperuserStatus superuserStatus;
     private volatile String keyspace;
@@ -151,9 +153,6 @@ public class ClientState
 
     // The remote address of the client - null for internal clients.
     private final InetSocketAddress remoteAddress;
-
-    // The address validated against CIDR rules (Differs from remoteAddress for proxied request)
-    private volatile InetSocketAddress cidrAddress;
 
     // Driver String for the client
     private volatile String driverName;
@@ -204,14 +203,12 @@ public class ClientState
     {
         this.isInternal = true;
         this.remoteAddress = null;
-        this.cidrAddress = null;
     }
 
     protected ClientState(InetSocketAddress remoteAddress)
     {
         this.isInternal = false;
         this.remoteAddress = remoteAddress;
-        this.cidrAddress = remoteAddress;
         if (!DatabaseDescriptor.isAuthenticationRequired())
             this.user = AuthenticatedUser.ANONYMOUS_USER;
     }
@@ -220,9 +217,9 @@ public class ClientState
     {
         this.isInternal = source.isInternal;
         this.remoteAddress = source.remoteAddress;
-        this.cidrAddress = source.cidrAddress;
         this.user = source.user;
         this.proxiedBy = source.proxiedBy;
+        this.proxiedRemoteAddress = source.proxiedRemoteAddress;
         this.superuserStatus = source.superuserStatus;
         this.keyspace = source.keyspace;
         this.driverName = source.driverName;
@@ -285,9 +282,9 @@ public class ClientState
         ClientState state = new ClientState(this);
         state.user = target;
         state.proxiedBy = currentUser;
+        state.proxiedRemoteAddress = clientAddress;
         state.superuserStatus = null;
         state.keyspace = null;
-        state.cidrAddress = clientAddress;
         return state;
     }
 
@@ -408,11 +405,6 @@ public class ClientState
     public InetSocketAddress getRemoteAddress()
     {
         return remoteAddress;
-    }
-
-    public InetSocketAddress getCidrAddress()
-    {
-        return cidrAddress;
     }
 
     InetAddress getClientAddress()
@@ -645,10 +637,10 @@ public class ClientState
 
     public void validateLogin()
     {
-        validateLogin(user, cidrAddress);
+        validateLogin(user, proxiedRemoteAddress != null ? proxiedRemoteAddress : remoteAddress);
     }
 
-    public static void validateLogin(AuthenticatedUser user, InetSocketAddress cidrAddress)
+    public static void validateLogin(AuthenticatedUser user, InetSocketAddress remoteAddress)
     {
         if (user == null)
         {
@@ -660,8 +652,8 @@ public class ClientState
         }
         else
         {
-            if (cidrAddress != null && !user.hasAccessFromIp(cidrAddress))
-                throw new UnauthorizedException("You do not have access from this IP " + cidrAddress.getHostString());
+            if (remoteAddress != null && !user.hasAccessFromIp(remoteAddress))
+                throw new UnauthorizedException("You do not have access from this IP " + remoteAddress.getHostString());
         }
     }
 
@@ -798,6 +790,14 @@ public class ClientState
     public AuthenticatedUser getProxiedBy()
     {
         return proxiedBy;
+    }
+
+    /**
+     * @return the end-user address when executing a proxied request, null otherwise
+     */
+    public InetSocketAddress getProxiedRemoteAddress()
+    {
+        return proxiedRemoteAddress;
     }
 
     public boolean isProxied()
