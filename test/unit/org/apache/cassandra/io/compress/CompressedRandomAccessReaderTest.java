@@ -46,6 +46,7 @@ import org.apache.cassandra.utils.SyncUtil;
 
 import static org.apache.cassandra.config.Config.DiskAccessMode;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertSame;
@@ -167,6 +168,74 @@ public class CompressedRandomAccessReaderTest
             Throwable thrown = Assertions.catchThrowable(() -> metadata.chunkFor(midPosition));
             assertThat(thrown).isInstanceOf(CorruptSSTableException.class)
                               .hasCauseInstanceOf(EOFException.class);
+        }
+        finally
+        {
+            if (file.exists())
+                assertTrue(file.tryDelete());
+            File metadata = new File(filename + ".metadata");
+            if (metadata.exists())
+                metadata.tryDelete();
+        }
+    }
+
+    @Test
+    public void testSeekToEndWhenLengthIsMultipleOfChunkLength() throws IOException
+    {
+        testSeekToEndWhenLengthIsMultipleOfChunkLength(DiskAccessMode.standard);
+        testSeekToEndWhenLengthIsMultipleOfChunkLength(DiskAccessMode.mmap);
+    }
+
+    private static void testSeekToEndWhenLengthIsMultipleOfChunkLength(DiskAccessMode diskAccessMode) throws IOException
+    {
+        File file = FileUtils.createTempFile("seek_to_end", "1");
+        String filename = file.absolutePath();
+        int chunkLength = 4096;
+        byte[] data = new byte[2 * chunkLength];
+        new Random(42).nextBytes(data);
+
+        try
+        {
+            MetadataCollector sstableMetadataCollector = new MetadataCollector(new ClusteringComparator(BytesType.instance));
+            try (CompressedSequentialWriter writer = new CompressedSequentialWriter(file, new File(filename + ".metadata"),
+                                                                                    null, SequentialWriterOption.DEFAULT,
+                                                                                    CompressionParams.lz4(chunkLength),
+                                                                                    sstableMetadataCollector))
+            {
+                writer.write(data);
+                writer.finish();
+            }
+
+            try (CompressionMetadata compressionMetadata = CompressionMetadata.open(new File(filename + ".metadata"), file.length(), true);
+                 FileHandle fh = new FileHandle.Builder(file)
+                                 .withCompressionMetadata(compressionMetadata)
+                                 .withDiskAccessMode(diskAccessMode)
+                                 .complete();
+                 RandomAccessReader reader = fh.createReader())
+            {
+                String mode = diskAccessMode.name();
+                assertEquals(mode, data.length, reader.length());
+
+                // Seek to the end from a position outside the last chunk.
+                reader.seek(reader.length());
+                assertTrue(mode, reader.isEOF());
+                assertEquals(mode, reader.length(), reader.getFilePointer());
+                assertEquals(mode, -1, reader.read());
+
+                // Seek back to the last byte and read it.
+                reader.seek(reader.length() - 1);
+                assertEquals(mode, data[data.length - 1] & 0xff, reader.read());
+                assertTrue(mode, reader.isEOF());
+
+                // Seek back and read everything, then seek to the end again.
+                reader.seek(0);
+                byte[] read = new byte[data.length];
+                reader.readFully(read);
+                assertArrayEquals(mode, data, read);
+                reader.seek(reader.length());
+                assertTrue(mode, reader.isEOF());
+                assertEquals(mode, -1, reader.read());
+            }
         }
         finally
         {
