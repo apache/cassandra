@@ -39,6 +39,7 @@ Merged from 4.1:
  * Fix races deleting CDC files and commit log segments (CASSANDRA-19039)
  * PreV5Handlers.toFlushItem may leak memory on disconnected channel (CASSANDRA-21766)
 Merged from 4.0:
+ * Clear references in pooled BTree.Updater on reset to avoid retaining the last UpdateFunction (CASSANDRA-21925)
  * Release error frame payload once in PostV5 exception handler (CASSANDRA-21929)
  * Verify that the decompressed length matches the frame header in FrameDecoderLZ4 (CASSANDRA-21921)
  * Do not reset load time for hot reloaded certificates until they have been successfully loaded (CASSANDRA-21490)

@@ -3629,6 +3629,8 @@ public class BTree
         {
             super.reset();
             insert.reset();
+            comparator = null;
+            updateF = null;
         }
     }
 
