@@ -125,6 +125,13 @@ public class UDFSchemaLoadTest extends TestBaseImpl
                                                                                  "RETURNS double LANGUAGE java AS '" + BYTECODE_REJECTED_BODY + "'"), ALL))
             .hasMessageContaining("Java UDF validation failed");
 
+            // IF NOT EXISTS does nothing for an existing function, and OR REPLACE compiles the new body
+            cluster.coordinator(2).execute(withKeyspace("CREATE FUNCTION IF NOT EXISTS %s.f(v double) CALLED ON NULL INPUT " +
+                                                        "RETURNS double LANGUAGE java AS '" + BYTECODE_REJECTED_BODY + "'"), ALL);
+            assertThatThrownBy(() -> cluster.coordinator(2).execute(withKeyspace("CREATE OR REPLACE FUNCTION %s.f(v double) CALLED ON NULL INPUT " +
+                                                                                 "RETURNS double LANGUAGE java AS '" + BYTECODE_REJECTED_BODY + "'"), ALL))
+            .hasMessageContaining("Java UDF validation failed");
+
             // An aggregate over a function that is broken on node 2 can be created
             cluster.schemaChange(withKeyspace("CREATE FUNCTION %s.state(s double, v double) CALLED ON NULL INPUT RETURNS double " +
                                               "LANGUAGE java AS 'return s + v + Object.class.getModule().getDescriptor().packages().size();'"),

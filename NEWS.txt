@@ -117,6 +117,9 @@ Upgrading
     - With JMX authorization on Java 24 and later, subscribing to the notifications of an MBean requires DESCRIBE on
       that MBean. For example, nodetool repair run by a role that is not a superuser needs DESCRIBE on
       org.apache.cassandra.db:type=StorageService. (CASSANDRA-21670)
+    - CREATE FUNCTION looks for an existing function before it compiles the body. With IF NOT EXISTS it does nothing
+      when the function exists, and without IF NOT EXISTS or OR REPLACE it reports that the function exists, even if
+      the new body does not compile. (CASSANDRA-21670)
     - native_transport_max_message_size_in_bytes, the 4.0 name of native_transport_max_message_size, is accepted as a
       deprecated name and read in bytes. (CASSANDRA-21956)
     - Do not set the UnifiedCompactionStrategy table option max_sstables_per_shard_factor until every node runs

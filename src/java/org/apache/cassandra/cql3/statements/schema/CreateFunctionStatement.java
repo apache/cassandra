@@ -134,13 +134,8 @@ public final class CreateFunctionStatement extends AlterSchemaStatement
                             .collect(toList());
         AbstractType<?> returnType = rawReturnType.prepare(keyspaceName, keyspace.types).getType().udfType();
 
-        // keep following the metadata log if this node cannot compile a committed function
         FunctionName name = new FunctionName(keyspaceName, functionName);
-        UDFunction function = executingCommitted
-                              ? UDFunction.tryCreate(name, argumentNames, argumentTypes, returnType, calledOnNullInput, language, body)
-                              : UDFunction.create(name, argumentNames, argumentTypes, returnType, calledOnNullInput, language, body);
-
-        UserFunction existingFunction = keyspace.userFunctions.find(function.name(), argumentTypes).orElse(null);
+        UserFunction existingFunction = keyspace.userFunctions.find(name, argumentTypes).orElse(null);
         if (null != existingFunction)
         {
             if (existingFunction.isAggregate())
@@ -169,6 +164,11 @@ public final class CreateFunctionStatement extends AlterSchemaStatement
 
             // TODO: update dependent aggregates
         }
+
+        // keep following the metadata log if this node cannot compile a committed function
+        UDFunction function = executingCommitted
+                              ? UDFunction.tryCreate(name, argumentNames, argumentTypes, returnType, calledOnNullInput, language, body)
+                              : UDFunction.create(name, argumentNames, argumentTypes, returnType, calledOnNullInput, language, body);
 
         return schema.withAddedOrUpdated(keyspace.withSwapped(keyspace.userFunctions.withAddedOrUpdated(function)));
     }
