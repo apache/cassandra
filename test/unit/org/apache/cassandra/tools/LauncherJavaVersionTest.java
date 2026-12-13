@@ -24,6 +24,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,7 +42,7 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * Sources the launcher includes with fake {@code java} executables and checks the JVM options they assemble. Java 24
- * and later refuse to start with {@code -Djava.security.manager=allow}, which the jvm21 options contain.
+ * and later refuse to start with {@code -Djava.security.manager=allow}, which the jvm17 and jvm21 options contain.
  */
 public class LauncherJavaVersionTest
 {
@@ -49,6 +50,8 @@ public class LauncherJavaVersionTest
     private static final String JVM21_ONLY = "-XX:+UseZGC";
     private static final List<String> INCLUDES = Arrays.asList("bin/cassandra.in.sh", "tools/bin/cassandra.in.sh",
                                                                "redhat/cassandra.in.sh");
+    // the launch scripts are #!/bin/sh, which is not bash on every system; on Red Hat it is
+    private static final List<String> SHELLS = Arrays.asList("sh", "bash");
 
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
@@ -79,6 +82,7 @@ public class LauncherJavaVersionTest
             Result jdk17 = source(include, "17.0.19", null, true);
             assertEquals(include, "17", jdk17.javaVersion);
             assertFalse(include, jdk17.jvmOpts.contains(JVM21_ONLY));
+            assertTrue(include, jdk17.jvmOpts.contains(SM_ALLOW));
         }
     }
 
@@ -107,6 +111,7 @@ public class LauncherJavaVersionTest
             Result garbage = sourceBanner(include, true, "no version here");
             assertEquals(include, 1, garbage.exitCode);
             assertTrue(garbage.output, garbage.output.contains("Unable to determine the Java version of"));
+            assertTrue(garbage.output, garbage.output.contains("no version here"));
         }
     }
 
@@ -166,13 +171,27 @@ public class LauncherJavaVersionTest
         env.put("jvmoptions_variant", "-server");
         for (String unset : new String[]{ "CLASSPATH", "EXTRA_CLASSPATH", "JAVA", "JAVA_AGENT", "JAVA_OPTS", "JVM_OPTS" })
             env.put(unset, "");
-        try (ToolRunner.ObservableTool tool = ToolRunner.invokeAsync(env, "bash", "-c",
-                                                                     ". \"" + script + "\"; printf 'VERSION=%s\nOPTS=%s\n' \"$JAVA_VERSION\" \"$JVM_OPTS\""))
+        Result first = null;
+        for (String shell : include.startsWith("redhat/") ? Collections.singletonList("bash") : SHELLS)
         {
-            await().atMost(60, TimeUnit.SECONDS).until(tool::isDone);
-            ToolRunner.ToolResult result = tool.waitComplete();
-            return new Result(result.getExitCode(), result.getStdout() + result.getStderr());
+            try (ToolRunner.ObservableTool tool = ToolRunner.invokeAsync(env, shell, "-c",
+                                                                         ". \"" + script + "\"; printf 'VERSION=%s\nOPTS=%s\n' \"$JAVA_VERSION\" \"$JVM_OPTS\""))
+            {
+                await().atMost(60, TimeUnit.SECONDS).until(tool::isDone);
+                ToolRunner.ToolResult result = tool.waitComplete();
+                Result current = new Result(result.getExitCode(), result.getStdout() + result.getStderr());
+                if (first == null)
+                {
+                    first = current;
+                }
+                else
+                {
+                    assertEquals(include + ' ' + shell, first.exitCode, current.exitCode);
+                    assertEquals(include + ' ' + shell, first.output, current.output);
+                }
+            }
         }
+        return first;
     }
 
     private Path fakeJdk(String name, String... banner) throws IOException

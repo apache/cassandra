@@ -127,12 +127,14 @@ java_versions_supported=(11 17 21)
 java_version_string=$(IFS=" "; echo "${java_versions_supported[*]}")
 
 # Determine the major version of the selected JVM
-JAVA_VERSION=$("$JAVA" -version 2>&1 \
+JAVA_VERSION_OUTPUT=$("$JAVA" -version 2>&1)
+JAVA_VERSION=$(printf '%s\n' "$JAVA_VERSION_OUTPUT" \
                | grep -E '^(openjdk|java) version "' | head -n 1 \
                | cut -d '"' -f2 | sed -e 's/^1\.//' -e 's/[^0-9].*$//')
 case "$JAVA_VERSION" in
   ''|*[!0-9]*)
-    echo "Unable to determine the Java version of $JAVA" >&2
+    echo "Unable to determine the Java version of $JAVA from the output of $JAVA -version:" >&2
+    printf '%s\n' "$JAVA_VERSION_OUTPUT" >&2
     exit 1
     ;;
 esac

@@ -616,7 +616,7 @@ The JVM system property `cassandra.udf.security_mechanism`, set in `jvm-server.o
 
 Any other value fails startup.
 Java 24 removed the Security Manager, so `securitymanager` also fails startup on Java 24 and later.
-On Java 18 to 23 the Security Manager needs `-Djava.security.manager=allow`, which `jvm21-server.options` sets.
+On Java 18 to 23 the Security Manager needs `-Djava.security.manager=allow`, which `jvm17-server.options` and `jvm21-server.options` set.
 Without it, startup fails with a message that explains the fix.
 The launch scripts leave this option out on Java 24 and later, where the JVM refuses to start with it.
 
