@@ -144,17 +144,12 @@ public final class ThreadAwareSecurityManager extends SecurityManager
     {
     }
 
-    private static boolean isSecuredThread()
-    {
-        return SecurityThreadGroup.isSecuredThread();
-    }
-
     public void checkAccess(Thread t)
     {
         // need to override since the default implementation only checks the permission if the current thread's
         // in the root-thread-group
 
-        if (isSecuredThread())
+        if (SecurityThreadGroup.initializeSecuredThread())
             throw new AccessControlException("access denied: " + MODIFY_THREAD_PERMISSION, MODIFY_THREAD_PERMISSION);
         super.checkAccess(t);
     }
@@ -164,7 +159,7 @@ public final class ThreadAwareSecurityManager extends SecurityManager
         // need to override since the default implementation only checks the permission if the current thread's
         // in the root-thread-group
 
-        if (isSecuredThread())
+        if (SecurityThreadGroup.initializeSecuredThread())
             throw new AccessControlException("access denied: " + MODIFY_THREADGROUP_PERMISSION, MODIFY_THREADGROUP_PERMISSION);
         super.checkAccess(g);
     }
@@ -174,7 +169,7 @@ public final class ThreadAwareSecurityManager extends SecurityManager
         if (!DatabaseDescriptor.enableUserDefinedFunctionsThreads() && !DatabaseDescriptor.allowExtraInsecureUDFs() && SET_SECURITY_MANAGER_PERMISSION.equals(perm))
             throw new AccessControlException("Access denied");
 
-        if (!isSecuredThread())
+        if (!SecurityThreadGroup.initializeSecuredThread())
             return;
 
         // required by JavaDriver 2.2.0-rc3 and 3.0.0-a2 or newer
@@ -198,13 +193,13 @@ public final class ThreadAwareSecurityManager extends SecurityManager
 
     public void checkPermission(Permission perm, Object context)
     {
-        if (isSecuredThread())
+        if (SecurityThreadGroup.initializeSecuredThread())
             super.checkPermission(perm, context);
     }
 
     public void checkPackageAccess(String pkg)
     {
-        if (!isSecuredThread())
+        if (!SecurityThreadGroup.initializeSecuredThread())
             return;
 
         if (!((SecurityThreadGroup) Thread.currentThread().getThreadGroup()).isPackageAllowed(pkg))

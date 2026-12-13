@@ -46,10 +46,12 @@ public final class SecurityThreadGroup extends ThreadGroup
     }
 
     /**
-     * @return true if the current thread is an initialized thread of a {@code SecurityThreadGroup}. The first call on
-     * such a thread runs the group's {@link ThreadInitializer}. Calls made while it runs return false.
+     * Runs the group's {@link ThreadInitializer} on the first call on a thread of a {@code SecurityThreadGroup}.
+     *
+     * @return true if the current thread is an initialized thread of a {@code SecurityThreadGroup}. Calls made while
+     * the initializer runs return false.
      */
-    public static boolean isSecuredThread()
+    public static boolean initializeSecuredThread()
     {
         ThreadGroup tg = Thread.currentThread().getThreadGroup();
         if (!(tg instanceof SecurityThreadGroup))
