@@ -179,6 +179,30 @@ public abstract class CBUtil
     }
 
     /**
+     * Returns {@code str} if its UTF-8 encoding takes at most {@code maxLength} bytes, otherwise a prefix of it, cut
+     * at a character boundary, that does.
+     */
+    public static String truncateString(String str, int maxLength)
+    {
+        // a char takes at most 3 bytes in UTF-8
+        if (str.length() <= maxLength / 3 || encodedUTF8Length(str) <= maxLength)
+            return str;
+
+        int bytes = 0;
+        int end = 0;
+        while (end < str.length())
+        {
+            int codePoint = str.codePointAt(end);
+            int length = codePoint < 0x80 ? 1 : codePoint < 0x800 ? 2 : codePoint < 0x10000 ? 3 : 4;
+            if (bytes + length > maxLength)
+                break;
+            bytes += length;
+            end += Character.charCount(codePoint);
+        }
+        return str.substring(0, end);
+    }
+
+    /**
      * Java uses a Modified UTF-8, whereas Netty uses UTF-8 proper... this means that the encoded UTF8 lengths
      * do not match, and you must be careful to use the correct length method...
      *
