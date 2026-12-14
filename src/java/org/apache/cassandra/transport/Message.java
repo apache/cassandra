@@ -111,7 +111,7 @@ public abstract class Message
 
         public static Type fromOpcode(int opcode, Direction direction)
         {
-            if (opcode >= opcodeIdx.length)
+            if (opcode < 0 || opcode >= opcodeIdx.length)
                 throw new ProtocolException(String.format("Unknown opcode %d", opcode));
             Type t = opcodeIdx[opcode];
             if (t == null)

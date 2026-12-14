@@ -214,6 +214,9 @@ public class InboundMessageHandler extends AbstractMessageHandler
         long currentTimeNanos = approxTime.now();
         Header header = serializer.extractHeader(buf, peer, currentTimeNanos, version);
         int size = serializer.inferMessageSize(buf, buf.position(), buf.limit(), version);
+        // the frames of a large message hold only that message
+        if (size < buf.remaining())
+            throw new InvalidSerializedSizeException(header.verb, size, buf.remaining());
 
         boolean expired = approxTime.isAfter(currentTimeNanos, header.expiresAtNanos);
         if (!expired && !acquireCapacity(endpointReserve, globalReserve, size, currentTimeNanos, header.expiresAtNanos))
@@ -221,9 +224,15 @@ public class InboundMessageHandler extends AbstractMessageHandler
 
         callbacks.onHeaderArrived(size, header, currentTimeNanos - header.createdAtNanos, NANOSECONDS);
         receivedBytes += buf.remaining();
-        largeMessage = new LargeMessage(size, header, expired);
-        largeMessage.supply(frame);
+        supplyFirstFrameOfLargeMessage(new LargeMessage(size, header, expired), frame);
         return true;
+    }
+
+    @Override
+    protected void processFrameBeyondLargeMessage(Frame frame)
+    {
+        Header header = (Header) largeMessage.header;
+        fatalExceptionCaught(new InvalidSerializedSizeException(header.verb, largeMessage.size, largeMessage.received + frame.frameSize));
     }
 
     protected void processCorruptFrame(CorruptFrame frame) throws Crc.InvalidCrc
@@ -248,7 +257,8 @@ public class InboundMessageHandler extends AbstractMessageHandler
         }
         else // subsequent frame of a large message
         {
-            processSubsequentFrameOfLargeMessage(frame);
+            if (!processSubsequentFrameOfLargeMessage(frame))
+                return; // the frame ran past the end of the message, which failed the connection
             corruptFramesRecovered++;
             noSpamLogger.warn("{} invalid, recoverable CRC mismatch detected while reading a large message", id());
         }

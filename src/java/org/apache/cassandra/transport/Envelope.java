@@ -24,7 +24,6 @@ import java.util.EnumSet;
 import java.util.List;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.base.Preconditions;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -195,6 +194,7 @@ public class Envelope
         private long tooLongTotalLength;
         private long bytesToDiscard;
         private int tooLongStreamId;
+        private boolean discardingAfterInvalidHeader;
 
         /**
          * Used by protocol V5 and later to extract a CQL message header from the buffer containing
@@ -215,17 +215,19 @@ public class Envelope
          */
         HeaderExtractionResult extractHeader(ByteBuffer buffer)
         {
-            Preconditions.checkArgument(buffer.remaining() >= Header.LENGTH,
-                                        "Undersized buffer supplied. Expected %s, actual %s",
-                                        Header.LENGTH,
-                                        buffer.remaining());
+            // with no body length to skip, the caller treats this as a fatal error
+            if (buffer.remaining() < Header.LENGTH)
+                return new HeaderExtractionResult.Error(new ProtocolException(String.format("Incomplete envelope header: %d of %d bytes",
+                                                                                            buffer.remaining(), Header.LENGTH)),
+                                                        0, -1);
+
             int idx = buffer.position();
             int firstByte = buffer.get(idx++);
             int versionNum = firstByte & PROTOCOL_VERSION_MASK;
             int flags = buffer.get(idx++);
             int streamId = buffer.getShort(idx);
             idx += 2;
-            int opcode = buffer.get(idx++);
+            int opcode = buffer.get(idx++) & 0xFF;
             long bodyLength = buffer.getInt(idx);
 
             // if a negative length is read, return error but report length as 0 so we don't attempt to skip
@@ -342,6 +344,12 @@ public class Envelope
                 return null;
             }
 
+            if (discardingAfterInvalidHeader)
+            {
+                buffer.skipBytes(buffer.readableBytes());
+                return null;
+            }
+
             int readableBytes = buffer.readableBytes();
             if (readableBytes == 0)
                 return null;
@@ -353,14 +361,30 @@ public class Envelope
             int firstByte = buffer.getByte(idx++);
             Message.Direction direction = Message.Direction.extractFromVersion(firstByte);
             int versionNum = firstByte & PROTOCOL_VERSION_MASK;
-            ProtocolVersion version = ProtocolVersion.decode(versionNum, DatabaseDescriptor.getNativeTransportAllowOlderProtocols());
+            ProtocolVersion version;
+            try
+            {
+                version = ProtocolVersion.decode(versionNum, DatabaseDescriptor.getNativeTransportAllowOlderProtocols());
+            }
+            catch (ProtocolException e)
+            {
+                throw invalidHeader(buffer, e);
+            }
 
             // Wait until we have the complete header
             if (readableBytes < Header.LENGTH)
                 return null;
 
             int flags = buffer.getByte(idx++);
-            EnumSet<Header.Flag> decodedFlags = decodeFlags(version, flags);
+            EnumSet<Header.Flag> decodedFlags;
+            try
+            {
+                decodedFlags = decodeFlags(version, flags);
+            }
+            catch (ProtocolException e)
+            {
+                throw invalidHeader(buffer, e);
+            }
 
             int streamId = buffer.getShort(idx);
             idx += 2;
@@ -369,11 +393,11 @@ public class Envelope
             Message.Type type;
             try
             {
-                type = Message.Type.fromOpcode(buffer.getByte(idx++), direction);
+                type = Message.Type.fromOpcode(buffer.getUnsignedByte(idx++), direction);
             }
             catch (ProtocolException e)
             {
-                throw ErrorMessage.wrap(e, streamId);
+                throw ErrorMessage.wrap(invalidHeader(buffer, e), streamId);
             }
 
             long bodyLength = buffer.getUnsignedInt(idx);
@@ -406,6 +430,31 @@ public class Envelope
             buffer.readerIndex(idx);
 
             return new Envelope(new Header(version, decodedFlags, streamId, type, bodyLength), body);
+        }
+
+        // Nothing after a header that can't be decoded is processed: the input is dropped and the error is fatal,
+        // so the connection is closed once the error has been sent. A silent error (a DSE version) stays silent.
+        private ProtocolException invalidHeader(ByteBuf buffer, ProtocolException e)
+        {
+            discardingAfterInvalidHeader = true;
+            buffer.skipBytes(buffer.readableBytes());
+            if (!e.isSilent())
+                return ProtocolException.toFatalException(e);
+
+            return new ProtocolException(e.getMessage(), e.getForcedProtocolVersion())
+            {
+                @Override
+                public boolean isFatal()
+                {
+                    return true;
+                }
+
+                @Override
+                public boolean isSilent()
+                {
+                    return true;
+                }
+            };
         }
 
         private EnumSet<Header.Flag> decodeFlags(ProtocolVersion version, int flags)

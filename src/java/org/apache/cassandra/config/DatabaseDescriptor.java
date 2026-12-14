@@ -132,6 +132,9 @@ public class DatabaseDescriptor
     private static long counterCacheSizeInMB;
     private static long indexSummaryCapacityInMB;
 
+    private static volatile long nativeTransportMaxMessageSizeInBytes;
+    private static volatile boolean nativeTransportMaxMessageSizeConfiguredExplicitly;
+
     private static String localDC;
     private static Comparator<Replica> localComparator;
     private static EncryptionContext encryptionContext;
@@ -787,6 +790,26 @@ public class DatabaseDescriptor
             conf.max_mutation_size_in_kb = conf.commitlog_segment_size_in_mb * 1024 / 2;
         else if (conf.commitlog_segment_size_in_mb * 1024 < 2 * conf.max_mutation_size_in_kb)
             throw new ConfigurationException("commitlog_segment_size_in_mb must be at least twice the size of max_mutation_size_in_kb / 1024", false);
+
+        if (conf.native_transport_max_message_size_in_bytes == null)
+        {
+            conf.native_transport_max_message_size_in_bytes = calculateDefaultNativeTransportMaxMessageSizeInBytes();
+        }
+        else
+        {
+            nativeTransportMaxMessageSizeConfiguredExplicitly = true;
+            long maxCqlMessageSize = conf.native_transport_max_message_size_in_bytes;
+            if (maxCqlMessageSize < 0)
+                throw new ConfigurationException("native_transport_max_message_size_in_bytes must not be negative", false);
+
+            if (maxCqlMessageSize > conf.native_transport_max_concurrent_requests_in_bytes)
+                throw new ConfigurationException("native_transport_max_message_size_in_bytes must not exceed native_transport_max_concurrent_requests_in_bytes", false);
+
+            if (maxCqlMessageSize > conf.native_transport_max_concurrent_requests_in_bytes_per_ip)
+                throw new ConfigurationException("native_transport_max_message_size_in_bytes must not exceed native_transport_max_concurrent_requests_in_bytes_per_ip", false);
+
+        }
+        nativeTransportMaxMessageSizeInBytes = conf.native_transport_max_message_size_in_bytes;
 
         // native transport encryption options
         if (conf.client_encryption_options != null)
@@ -2344,6 +2367,10 @@ public class DatabaseDescriptor
     public static void setNativeTransportMaxConcurrentRequestsInBytesPerIp(long maxConcurrentRequestsInBytes)
     {
         conf.native_transport_max_concurrent_requests_in_bytes_per_ip = maxConcurrentRequestsInBytes;
+        long newNativeTransportMaxMessageSizeInBytes = nativeTransportMaxMessageSizeConfiguredExplicitly
+                                                       ? Math.min(maxConcurrentRequestsInBytes, getNativeTransportMaxMessageSizeInBytes())
+                                                       : calculateDefaultNativeTransportMaxMessageSizeInBytes();
+        setNativeTransportMaxMessageSizeInBytes(newNativeTransportMaxMessageSizeInBytes);
     }
 
     public static long getNativeTransportMaxConcurrentRequestsInBytes()
@@ -2354,6 +2381,34 @@ public class DatabaseDescriptor
     public static void setNativeTransportMaxConcurrentRequestsInBytes(long maxConcurrentRequestsInBytes)
     {
         conf.native_transport_max_concurrent_requests_in_bytes = maxConcurrentRequestsInBytes;
+        long newNativeTransportMaxMessageSizeInBytes = nativeTransportMaxMessageSizeConfiguredExplicitly
+                                                       ? Math.min(maxConcurrentRequestsInBytes, getNativeTransportMaxMessageSizeInBytes())
+                                                       : calculateDefaultNativeTransportMaxMessageSizeInBytes();
+        setNativeTransportMaxMessageSizeInBytes(newNativeTransportMaxMessageSizeInBytes);
+    }
+
+    public static long getNativeTransportMaxMessageSizeInBytes()
+    {
+        // the value of native_transport_max_message_size_in_bytes is cached
+        // to avoid an unboxing during a parsing of each incoming CQL message
+        return nativeTransportMaxMessageSizeInBytes;
+    }
+
+    @VisibleForTesting
+    public static void setNativeTransportMaxMessageSizeInBytes(long maxMessageSizeInBytes)
+    {
+        conf.native_transport_max_message_size_in_bytes = maxMessageSizeInBytes;
+        nativeTransportMaxMessageSizeInBytes = maxMessageSizeInBytes;
+    }
+
+    private static long calculateDefaultNativeTransportMaxMessageSizeInBytes()
+    {
+        return Math.min(getMaxMutationSize(),
+                   Math.min(
+                   conf.native_transport_max_concurrent_requests_in_bytes,
+                   conf.native_transport_max_concurrent_requests_in_bytes_per_ip
+                   )
+        );
     }
 
     public static int getCommitLogSyncPeriod()

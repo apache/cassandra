@@ -134,13 +134,11 @@ public class UnableToParseClientMessageTest extends TestBaseImpl
             client.connect(false, true);
 
             // this should return a failed response
-            // in pre-v5 the connection isn't closed, so use `false` to avoid waiting
             Message.Response response = client.execute(request, false);
             Assert.assertEquals(Message.Type.ERROR, response.type);
             Assert.assertTrue(response.toString(), response.toString().contains(expectedError));
 
             node.runOnInstance(() -> {
-                // channelRead throws then channelInactive throws after trying to read remaining bytes
                 // using spinAssertEquals as the metric is updated AFTER replying back to the client
                 // so there is a race where we check the metric before it gets updated
                 Util.spinAssertEquals(currentCount + 1L,

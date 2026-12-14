@@ -18,17 +18,27 @@
 
 package org.apache.cassandra.transport;
 
+import java.io.DataInputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.SocketAddress;
+import java.net.SocketException;
 import java.nio.ByteBuffer;
 import java.security.SecureRandom;
 import java.util.*;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.*;
@@ -43,6 +53,7 @@ import org.slf4j.LoggerFactory;
 
 import io.netty.bootstrap.Bootstrap;
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.*;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -54,12 +65,16 @@ import org.apache.cassandra.auth.AllowAllNetworkAuthorizer;
 import org.apache.cassandra.concurrent.NamedThreadFactory;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.QueryProcessor;
+import org.apache.cassandra.exceptions.ExceptionCode;
+import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.exceptions.OverloadedException;
 import org.apache.cassandra.metrics.ClientMetrics;
 import org.apache.cassandra.net.*;
 import org.apache.cassandra.net.proxy.InboundProxyHandler;
 import org.apache.cassandra.service.NativeTransportService;
 import org.apache.cassandra.transport.CQLMessageHandler.MessageConsumer;
 import org.apache.cassandra.transport.messages.*;
+import org.apache.cassandra.utils.FailingConsumer;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.concurrent.SimpleCondition;
 
@@ -70,12 +85,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class CQLConnectionTest
 {
     private static final Logger logger = LoggerFactory.getLogger(CQLConnectionTest.class);
+
+    private static final int HELD_REQUEST_SIZE = 1000;
+    private static final int LARGE_MESSAGE_SIZE = MAX_FRAMED_PAYLOAD_SIZE * 3 / 2;
 
     private Random random;
     private InetAddress address;
@@ -217,6 +236,255 @@ public class CQLConnectionTest
     }
 
     @Test
+    public void releasesStartupAllocationWhenStartupIsRejected() throws Throwable
+    {
+        Server server = server(ServerConfigurator.builder().build());
+        server.start();
+        ClientResourceLimits.Allocator allocator = ClientResourceLimits.getAllocatorForEndpoint(address);
+        try
+        {
+            try (Socket socket = new Socket(address, port))
+            {
+                socket.setSoTimeout((int) TimeUnit.SECONDS.toMillis(10));
+                Map<String, String> options = new HashMap<>();
+                options.put(StartupMessage.CQL_VERSION, QueryProcessor.CQL_VERSION.toString());
+                options.put(StartupMessage.COMPRESSION, "unknown");
+                socket.getOutputStream().write(startupV5(options));
+                byte[] header = new byte[Envelope.Header.LENGTH];
+                new DataInputStream(socket.getInputStream()).readFully(header);
+                assertEquals(Message.Type.ERROR.opcode, header[4]);
+            }
+            awaitReleased(allocator);
+        }
+        finally
+        {
+            allocator.release();
+            server.stop();
+        }
+    }
+
+    @Test
+    public void releasesStartupAllocationWhenResponseWriteFails() throws Exception
+    {
+        // processing the STARTUP records client metrics
+        ClientMetrics.instance.init(Collections.emptyList());
+        // no other test connects from this address
+        InetAddress peer = InetAddress.getByName("127.0.0.2");
+        EmbeddedChannel channel = new EmbeddedChannel()
+        {
+            @Override
+            protected SocketAddress remoteAddress0()
+            {
+                return new InetSocketAddress(peer, 9042);
+            }
+        };
+        FailingOutboundHandler failing = new FailingOutboundHandler();
+        channel.pipeline().addLast(failing);
+        channel.pipeline().addLast(new InitialConnectionHandler(new Envelope.Decoder(),
+                                                                (ch, version) -> new ServerConnection(ch, version, (c, connection) -> {}),
+                                                                ServerConfigurator.builder().build()));
+
+        // held across the STARTUP, so the connection allocates from this instance
+        ClientResourceLimits.Allocator allocator = ClientResourceLimits.getAllocatorForEndpoint(peer);
+        Map<String, String> options = new HashMap<>();
+        options.put(StartupMessage.CQL_VERSION, QueryProcessor.CQL_VERSION.toString());
+        Envelope startup = new StartupMessage(options).encode(ProtocolVersion.V5);
+        channel.writeInbound(Unpooled.wrappedBuffer(startup.encodeHeader(), startup.body));
+
+        assertEquals(Message.Type.READY, failing.written.get(0));
+        assertFalse(channel.isOpen());
+        assertEquals(0, allocator.endpointUsing());
+
+        // releasing the last reference removes the allocator, so the next lookup creates a new one
+        allocator.release();
+        ClientResourceLimits.Allocator next = ClientResourceLimits.getAllocatorForEndpoint(peer);
+        next.release();
+        assertNotSame(allocator, next);
+    }
+
+    @Test
+    public void releasesStartupAllocationWhenClientResetsConnection() throws Throwable
+    {
+        int connections = 128;
+        CountDownLatch closed = new CountDownLatch(connections);
+        AtomicInteger failedWrites = new AtomicInteger();
+        CountDownLatch active = new CountDownLatch(connections);
+        CountDownLatch readyToWrite = new CountDownLatch(connections);
+        ServerConfigurator configurator = new ServerConfigurator(ServerConfigurator.builder())
+        {
+            @Override
+            protected void onInitialPipelineReady(ChannelPipeline pipeline)
+            {
+                // next to the initial handler, so that it sees the READY envelope and its promise
+                ChannelHandlerContext initial = pipeline.context(InitialConnectionHandler.class);
+                pipeline.addBefore(initial.name(), null, new ChannelDuplexHandler()
+                {
+                    private Object pendingReady;
+                    private ChannelPromise pendingPromise;
+
+                    @Override
+                    public void channelActive(ChannelHandlerContext ctx)
+                    {
+                        active.countDown();
+                        ctx.fireChannelActive();
+                    }
+
+                    @Override
+                    public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise)
+                    {
+                        if (msg instanceof Envelope && ((Envelope) msg).header.type == Message.Type.READY)
+                        {
+                            promise.addListener(future -> {
+                                if (!future.isSuccess())
+                                    failedWrites.incrementAndGet();
+                            });
+                            // hold READY until the client has reset the connection, so that writing it fails
+                            pendingReady = msg;
+                            pendingPromise = promise;
+                            readyToWrite.countDown();
+                            return;
+                        }
+                        ctx.write(msg, promise);
+                    }
+
+                    @Override
+                    public void channelInactive(ChannelHandlerContext ctx)
+                    {
+                        flushPendingReady(ctx);
+                        closed.countDown();
+                        ctx.fireChannelInactive();
+                    }
+
+                    private void flushPendingReady(ChannelHandlerContext ctx)
+                    {
+                        Object msg = pendingReady;
+                        if (msg != null)
+                        {
+                            ChannelPromise promise = pendingPromise;
+                            pendingReady = null;
+                            pendingPromise = null;
+                            ctx.writeAndFlush(msg, promise);
+                        }
+                    }
+                });
+            }
+        };
+        Server server = server(configurator);
+        server.start();
+        ClientResourceLimits.Allocator allocator = ClientResourceLimits.getAllocatorForEndpoint(address);
+        ExecutorService pool = Executors.newFixedThreadPool(connections);
+        try
+        {
+            CountDownLatch start = new CountDownLatch(connections);
+            byte[] startup = startupV5(Collections.singletonMap(StartupMessage.CQL_VERSION, QueryProcessor.CQL_VERSION.toString()));
+
+            List<Future<?>> clients = new ArrayList<>();
+            for (int i = 0; i < connections; i++)
+            {
+                clients.add(pool.submit(() -> {
+                    start.countDown();
+                    start.await();
+
+                    try (Socket socket = new Socket())
+                    {
+                        socket.connect(new InetSocketAddress(address, port), 10000);
+                        // wait until the server has accepted and registered every channel before sending a reset: on
+                        // macOS with NIO, an earlier reset makes setting TCP_NODELAY on the accepted socket fail, and
+                        // Netty drops the channel without registering it
+                        assertThat(active.await(10, TimeUnit.SECONDS)).isTrue();
+                        socket.setSoLinger(true, 0);
+                        socket.getOutputStream().write(startup);
+                        // wait until every server is about to write READY, then close with a reset
+                        assertThat(readyToWrite.await(10, TimeUnit.SECONDS)).isTrue();
+                    }
+                    return null;
+                }));
+            }
+
+            for (Future<?> client : clients)
+                client.get(1, TimeUnit.MINUTES);
+            assertThat(closed.await(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(failedWrites.get()).isEqualTo(connections);
+            awaitReleased(allocator);
+        }
+        finally
+        {
+            pool.shutdownNow();
+            allocator.release();
+            server.stop();
+        }
+    }
+
+    private static byte[] startupV5(Map<String, String> options)
+    {
+        Envelope startup = new StartupMessage(options).encode(ProtocolVersion.V5);
+        ByteBuf buffer = Unpooled.wrappedBuffer(startup.encodeHeader(), startup.body);
+        byte[] bytes = ByteBufUtil.getBytes(buffer);
+        buffer.release();
+        return bytes;
+    }
+
+    private static void awaitReleased(ClientResourceLimits.Allocator allocator)
+    {
+        Awaitility.await()
+                  .atMost(10, TimeUnit.SECONDS)
+                  .untilAsserted(() -> {
+                      assertEquals(0, allocator.endpointUsing());
+                      assertEquals(0, allocator.globallyUsing());
+                  });
+    }
+
+    @Test
+    public void testCloseWhilePausedWithQueuedFrames() throws Throwable
+    {
+        // A held request leaves too little endpoint capacity for a large message, so the connection pauses at the
+        // message's first frame with its second frame queued behind it; the rest never arrives, and the connection
+        // closes before the held request is released.
+        HoldingConsumer consumer = new HoldingConsumer();
+        AllocationObserver observer = new AllocationObserver(false);
+        InboundProxyHandler.Controller controller = new InboundProxyHandler.Controller();
+        ServerConfigurator configurator = ServerConfigurator.builder()
+                                                            .withConsumer(consumer)
+                                                            .withAllocationObserver(observer)
+                                                            .withProxyController(controller)
+                                                            .withDecoder(new FixedDecoder())
+                                                            .build();
+        Server server = server(configurator);
+        Client client = new Client(Codec.crc(alloc), 0);
+        server.start();
+        int largeMessageSize = MAX_FRAMED_PAYLOAD_SIZE * 4;
+        long endpointLimit = -1;
+        try
+        {
+            client.connect(address, port);
+            client.send(randomEnvelope(1, Message.Type.OPTIONS, HELD_REQUEST_SIZE, HELD_REQUEST_SIZE));
+            Flusher.FlushItem.Framed held = consumer.nextDispatched();
+            endpointLimit = observer.endpoint.limit();
+            observer.endpoint.setLimit(largeMessageSize + HELD_REQUEST_SIZE / 2);
+
+            controller.withPayloadTransform(closeAt(2 * (MAX_FRAMED_PAYLOAD_SIZE + FrameEncoderCrc.HEADER_AND_TRAILER_LENGTH) + 1000, consumer));
+            client.send(randomEnvelope(2, Message.Type.OPTIONS, largeMessageSize, largeMessageSize));
+            assertTrue(client.channel.closeFuture().await(10, TimeUnit.SECONDS));
+            assertThat(observer.endpointAllocationTotal()).isEqualTo(HELD_REQUEST_SIZE + largeMessageSize);
+            assertThat(observer.endpoint.using()).isEqualTo(HELD_REQUEST_SIZE);
+
+            // the large message gets its capacity and its queued frames are delivered
+            consumer.release(held);
+            assertTrue(observer.handlerClosed.await(10, TimeUnit.SECONDS));
+            assertThat(observer.endpoint.using()).isEqualTo(0);
+            assertThat(consumer.dispatched).isEmpty();
+        }
+        finally
+        {
+            if (endpointLimit >= 0)
+                observer.endpoint.setLimit(endpointLimit);
+            consumer.releaseAll();
+            client.stop();
+            server.stop();
+        }
+    }
+
+    @Test
     public void errorFramePayloadIsHandedOffAndNotReleasedByHandler()
     {
         AtomicReference<FrameEncoder.Payload> captured = new AtomicReference<>();
@@ -341,6 +609,57 @@ public class CQLConnectionTest
     }
 
     @Test
+    public void testUnrecoverableEnvelopeDecodingErrorInLargeMessage()
+    {
+        // An error while decoding the Envelope header of a large message
+        // is fatal, as its subsequent frames can't be skipped. Little data
+        // follows the first frame, so the client reads the error before the
+        // server closes the connection.
+        int totalBytesPerEnvelope = MAX_FRAMED_PAYLOAD_SIZE + 1024;
+        IntFunction<Envelope> envelopeProvider = mutatedEnvelopeProvider(i -> i == 0, b -> b.put(4, (byte)99),
+                                                                         totalBytesPerEnvelope, totalBytesPerEnvelope);
+        Predicate<ErrorMessage> errorCheck = error -> error.error.getMessage().contains("Unknown opcode 99");
+        testFrameCorruption(1, Codec.crc(alloc), envelopeProvider, Function.identity(), 0, errorCheck);
+    }
+
+    @Test
+    public void testNoProcessingAfterCorruptFrame()
+    {
+        // Each message is in a frame of its own and both frames are written at once, so the server
+        // reads them together. The second isn't processed once the corrupt first frame has failed
+        // the connection.
+        IntFunction<Envelope> envelopeProvider = i -> i == 0 ? randomEnvelope(i, Message.Type.OPTIONS, 200, 200)
+                                                             : randomEnvelope(i, Message.Type.OPTIONS, 100, 100);
+        Function<ByteBuf, ByteBuf> corruptor = new Function<ByteBuf, ByteBuf>()
+        {
+            boolean corrupted = false;
+            public ByteBuf apply(ByteBuf msg)
+            {
+                if (!corrupted)
+                {
+                    flipBit(msg, msg.readerIndex() + 100);
+                    corrupted = true;
+                }
+                return msg;
+            }
+        };
+        AtomicInteger decoded = new AtomicInteger();
+        FixedDecoder decoder = new FixedDecoder()
+        {
+            @Override
+            Message.Request decode(Channel channel, Envelope source)
+            {
+                decoded.incrementAndGet();
+                return super.decode(channel, source);
+            }
+        };
+        Predicate<ErrorMessage> errorCheck =
+            error -> error.error.getMessage().contains("unrecoverable CRC mismatch detected in frame body");
+        testFrameCorruption(2, 1, Codec.crc(alloc), envelopeProvider, corruptor, 0, decoder, Client::sendFramePerEnvelopeInOneWrite, errorCheck);
+        assertEquals(0, decoded.get());
+    }
+
+    @Test
     public void testNegativeEnvelopeBodySize()
     {
         // A negative value for the body length of an envelope is essentially a
@@ -352,6 +671,97 @@ public class CQLConnectionTest
         IntFunction<Envelope> envelopeProvider = mutatedEnvelopeProvider(shouldError, b -> b.putInt(5, -10));
         Predicate<ErrorMessage> errorCheck = error ->
             error.error.getMessage().contains("Invalid value for envelope header body length field: -10");
+        testFrameCorruption(1, Codec.crc(alloc), envelopeProvider, Function.identity(), 0, errorCheck);
+    }
+
+    @Test
+    public void testEnvelopeBodyLongerThanFrame()
+    {
+        // the body length of the envelope is one byte more than its frame holds
+        IntFunction<Envelope> envelopeProvider = mutatedEnvelopeProvider(i -> true, b -> b.putInt(5, b.getInt(5) + 1));
+        Predicate<ErrorMessage> errorCheck = error ->
+            error.error.getMessage().contains("Invalid value for envelope header body length field");
+        testFrameCorruption(1, Codec.crc(alloc), envelopeProvider, Function.identity(), 0, errorCheck);
+    }
+
+    @Test
+    public void testInvalidEnvelopeHeaderWithBodyLongerThanFrame()
+    {
+        IntFunction<Envelope> envelopeProvider = mutatedEnvelopeProvider(i -> true, b -> {
+            b.put(4, (byte) 99);
+            b.putInt(5, Integer.MAX_VALUE);
+        });
+        Predicate<ErrorMessage> errorCheck = error -> error.error.getMessage().contains("Unknown opcode 99");
+        testFrameCorruption(1, Codec.crc(alloc), envelopeProvider, Function.identity(), 0, errorCheck);
+    }
+
+    @Test
+    public void testUnknownOpcodeWithHighBitSet()
+    {
+        int maxErrorCount = DatabaseDescriptor.getConsecutiveMessageErrorsThreshold();
+        IntFunction<Envelope> envelopeProvider = mutatedEnvelopeProvider(ignored -> true, b -> b.put(4, (byte) 0x80));
+        Predicate<ErrorMessage> errorCheck = error -> error.error.getMessage().contains("Unknown opcode");
+        testFrameCorruption(maxErrorCount + 1, maxErrorCount + 1, Codec.crc(alloc), envelopeProvider, Function.identity(), 0,
+                            new FixedDecoder(), Client::sendInOneFrame, errorCheck);
+    }
+
+    @Test
+    public void testIncompleteEnvelopeHeader()
+    {
+        IntFunction<Envelope> envelopeProvider = incompleteHeaderEnvelopeProvider(100);
+        Predicate<ErrorMessage> errorCheck = error -> error.error.getMessage().contains("Incomplete envelope header");
+        testFrameCorruption(1, Codec.crc(alloc), envelopeProvider, Function.identity(), 0, errorCheck);
+    }
+
+    @Test
+    public void testIncompleteEnvelopeHeaderInLargeMessage()
+    {
+        IntFunction<Envelope> envelopeProvider = incompleteHeaderEnvelopeProvider(MAX_FRAMED_PAYLOAD_SIZE + 1024);
+        Predicate<ErrorMessage> errorCheck = error -> error.error.getMessage().contains("Incomplete envelope header");
+        testFrameCorruption(1, Codec.crc(alloc), envelopeProvider, Function.identity(), 0, errorCheck);
+    }
+
+    @Test
+    public void testWholeEnvelopeInFirstFrameOfLargeMessage()
+    {
+        // two envelopes that each make up the whole of a frame that isn't self-contained, then a large message
+        TestConsumer consumer = new TestConsumer(new ResultMessage.Void(), Codec.crc(alloc).encoder);
+        AllocationObserver observer = new AllocationObserver();
+        ServerConfigurator configurator = ServerConfigurator.builder()
+                                                            .withConsumer(consumer)
+                                                            .withAllocationObserver(observer)
+                                                            .withDecoder(new FixedDecoder())
+                                                            .build();
+        int largeBodySize = MAX_FRAMED_PAYLOAD_SIZE + 1024;
+        IntFunction<Envelope> envelopeProvider = i -> i < 2 ? randomEnvelope(i, Message.Type.OPTIONS)
+                                                            : randomEnvelope(i, Message.Type.OPTIONS, largeBodySize, largeBodySize);
+        BiConsumer<Client, List<Envelope>> sender = (client, envelopes) -> {
+            client.sendFramePerEnvelopeInOneWrite(envelopes.subList(0, 2), false);
+            client.sendThroughFlusher(envelopes.subList(2, 3));
+        };
+        runTest(configurator, Codec.crc(alloc), 3, envelopeProvider, sender, h -> h.type == Message.Type.RESULT, observer.verifier());
+    }
+
+    @Test
+    public void testEnvelopeBodyShorterThanFirstFrameOfLargeMessage()
+    {
+        // the envelope ends within the first of its two frames
+        int bodySize = MAX_FRAMED_PAYLOAD_SIZE + 1024;
+        IntFunction<Envelope> envelopeProvider = mutatedEnvelopeProvider(i -> true, b -> b.putInt(5, 100), bodySize, bodySize);
+        Predicate<ErrorMessage> errorCheck = error ->
+            error.error.getMessage().contains("its first frame holds");
+        testFrameCorruption(1, Codec.crc(alloc), envelopeProvider, Function.identity(), 0, errorCheck);
+    }
+
+    @Test
+    public void testEnvelopeBodyShorterThanFramesOfLargeMessage()
+    {
+        // the envelope ends one byte before the end of its second and last frame
+        int bodySize = MAX_FRAMED_PAYLOAD_SIZE + 1024;
+        IntFunction<Envelope> envelopeProvider = mutatedEnvelopeProvider(i -> true, b -> b.putInt(5, b.getInt(5) - 1),
+                                                                         bodySize, bodySize);
+        Predicate<ErrorMessage> errorCheck = error ->
+            error.error.getMessage().contains("Invalid frame of a multi-frame envelope");
         testFrameCorruption(1, Codec.crc(alloc), envelopeProvider, Function.identity(), 0, errorCheck);
     }
 
@@ -421,10 +831,438 @@ public class CQLConnectionTest
         testFrameCorruption(maxErrorCount + 1, Codec.crc(alloc), envelopeProvider, frameTransform, 0, decoder, errorCheck);
     }
 
+    @Test
+    public void testLargeMessageWaitsForCapacityWithoutThrowOnOverload() throws Throwable
+    {
+        HoldingConsumer consumer = new HoldingConsumer();
+        AllocationObserver observer = new AllocationObserver(false);
+        InboundProxyHandler.Controller controller = new InboundProxyHandler.Controller();
+        ServerConfigurator configurator = ServerConfigurator.builder()
+                                                            .withConsumer(consumer)
+                                                            .withAllocationObserver(observer)
+                                                            .withProxyController(controller)
+                                                            .withDecoder(new FixedDecoder())
+                                                            .build();
+        Server server = server(configurator);
+        Client client = new Client(Codec.crc(alloc), 0);
+        server.start();
+        long endpointLimit = -1;
+        try
+        {
+            client.connect(address, port);
+            client.send(randomEnvelope(1, Message.Type.OPTIONS, HELD_REQUEST_SIZE, HELD_REQUEST_SIZE));
+            Flusher.FlushItem.Framed held = consumer.nextDispatched();
+            endpointLimit = observer.endpoint.limit();
+
+            // the large request fits within the endpoint limit only once the held request is released
+            observer.endpoint.setLimit(LARGE_MESSAGE_SIZE + HELD_REQUEST_SIZE / 2);
+            CountDownLatch received = new CountDownLatch(1);
+            controller.withPayloadTransform(countBytes(wireSize(LARGE_MESSAGE_SIZE), received));
+            client.send(randomEnvelope(2, Message.Type.OPTIONS, LARGE_MESSAGE_SIZE, LARGE_MESSAGE_SIZE));
+            assertTrue(received.await(10, TimeUnit.SECONDS));
+            // the large request has tried to acquire its capacity while the held request is in flight
+            Awaitility.await()
+                      .atMost(10, TimeUnit.SECONDS)
+                      .until(() -> observer.endpointAllocationTotal() == HELD_REQUEST_SIZE + LARGE_MESSAGE_SIZE);
+            // the server has processed every frame of the large request once a task submitted now has run
+            consumer.channel.eventLoop().submit(() -> {}).get(10, TimeUnit.SECONDS);
+            assertThat(consumer.dispatched).isEmpty();
+            assertThat(observer.endpoint.using()).isEqualTo(HELD_REQUEST_SIZE);
+
+            consumer.release(held);
+            Flusher.FlushItem.Framed large = consumer.nextDispatched();
+            assertThat(large.request.header.streamId).isEqualTo(2);
+            assertThat(observer.endpoint.using()).isEqualTo(LARGE_MESSAGE_SIZE);
+            consumer.release(large);
+            assertThat(observer.endpoint.using()).isEqualTo(0);
+        }
+        finally
+        {
+            if (endpointLimit >= 0)
+                observer.endpoint.setLimit(endpointLimit);
+            consumer.releaseAll();
+            client.stop();
+            server.stop();
+        }
+    }
+
+    @Test
+    public void testLargeMessageOverloadedOnBytesInFlightReleasesNoCapacity() throws Throwable
+    {
+        Consumer<AllocationObserver> overload = observer -> observer.endpoint.setLimit(HELD_REQUEST_SIZE + 1);
+
+        List<ErrorMessage> errors = sendLargeMessageWhileHoldingRequest(new HoldingConsumer(), true, overload, null);
+        assertThat(errors).hasSize(1);
+        assertThat(errors.get(0).error).isInstanceOf(OverloadedException.class);
+
+        // the last frame is corrupt
+        errors = sendLargeMessageWhileHoldingRequest(new HoldingConsumer(), true, overload, corruptByteAt(MAX_FRAMED_PAYLOAD_SIZE + 1000));
+        assertCrcErrorOnly(errors);
+
+        // the connection closes before the last frame
+        HoldingConsumer consumer = new HoldingConsumer();
+        sendLargeMessageWhileHoldingRequest(consumer, true, overload, closeAt(MAX_FRAMED_PAYLOAD_SIZE + 1000, consumer));
+    }
+
+    @Test
+    public void testTooBigLargeMessageIsRejected() throws Throwable
+    {
+        long maxMessageSize = DatabaseDescriptor.getNativeTransportMaxMessageSizeInBytes();
+        try
+        {
+            DatabaseDescriptor.setNativeTransportMaxMessageSizeInBytes(LARGE_MESSAGE_SIZE - 1);
+
+            List<ErrorMessage> errors = sendLargeMessageWhileHoldingRequest(new HoldingConsumer(), false, observer -> {}, null);
+            assertThat(errors).hasSize(1);
+            assertThat(errors.get(0).error).isInstanceOf(InvalidRequestException.class);
+            assertThat(errors.get(0).error.getMessage()).contains("exceeds allowed maximum of " + (LARGE_MESSAGE_SIZE - 1));
+
+            // the last frame is corrupt
+            errors = sendLargeMessageWhileHoldingRequest(new HoldingConsumer(), false, observer -> {}, corruptByteAt(MAX_FRAMED_PAYLOAD_SIZE + 1000));
+            assertCrcErrorOnly(errors);
+
+            // the connection closes before the last frame
+            HoldingConsumer consumer = new HoldingConsumer();
+            sendLargeMessageWhileHoldingRequest(consumer, false, observer -> {}, closeAt(MAX_FRAMED_PAYLOAD_SIZE + 1000, consumer));
+        }
+        finally
+        {
+            DatabaseDescriptor.setNativeTransportMaxMessageSizeInBytes(maxMessageSize);
+        }
+    }
+
+    @Test
+    public void testLargeMessageReleasesBodySizeOnCorruptFrameOrClose() throws Throwable
+    {
+        // a later frame is corrupt
+        List<ErrorMessage> errors = sendLargeMessageWhileHoldingRequest(new HoldingConsumer(), false, observer -> {}, corruptByteAt(MAX_FRAMED_PAYLOAD_SIZE + 1000));
+        assertCrcErrorOnly(errors);
+
+        // the connection closes before the last frame
+        HoldingConsumer consumer = new HoldingConsumer();
+        sendLargeMessageWhileHoldingRequest(consumer, false, observer -> {}, closeAt(MAX_FRAMED_PAYLOAD_SIZE + 1000, consumer));
+    }
+
+    @Test
+    public void testLargeMessageCompletedByFirstFrameReleasesCapacityOnce() throws Throwable
+    {
+        // a frame not marked self-contained holds a whole request; once the request has been processed, closing the
+        // connection must not release the request's capacity again
+        HoldingConsumer consumer = new HoldingConsumer();
+        List<ErrorMessage> errors = sendWhileHoldingRequest(consumer, false, observer -> {}, Function.identity(), client -> {
+            sendInUncontainedFrame(client, randomEnvelope(2, Message.Type.OPTIONS, 500, 500));
+            // release the request's capacity, as flushing its response would, then close the server's side
+            consumer.release(consumer.nextDispatched());
+            consumer.channel.eventLoop().execute(consumer.channel::close);
+        });
+        assertThat(errors).isEmpty();
+    }
+
+    // Sends the whole envelope in a single frame that is not marked self-contained, as a misbehaving client may
+    private static void sendInUncontainedFrame(Client client, Envelope envelope)
+    {
+        FrameEncoder.Payload payload = client.codec.encoder.allocator().allocate(false, CQLMessageHandler.envelopeSize(envelope.header));
+        envelope.encodeInto(payload.buffer);
+        envelope.release();
+        payload.finish();
+        client.channel.writeAndFlush(payload).syncUninterruptibly();
+    }
+
+    /**
+     * Sends a request whose capacity stays acquired, then a large request whose bytes the server receives through
+     * the given transform, or intact if it is null. Once the server has answered the large request or closed the
+     * connection, checks that the endpoint reserve holds exactly the first request's bytes, and returns the errors
+     * the client received.
+     */
+    private List<ErrorMessage> sendLargeMessageWhileHoldingRequest(HoldingConsumer consumer,
+                                                                    boolean throwOnOverload,
+                                                                    Consumer<AllocationObserver> beforeLargeMessage,
+                                                                    Function<ByteBuf, ByteBuf> transform) throws Exception
+    {
+        return sendWhileHoldingRequest(consumer, throwOnOverload, beforeLargeMessage, transform,
+                                       client -> client.send(randomEnvelope(2, Message.Type.OPTIONS, LARGE_MESSAGE_SIZE, LARGE_MESSAGE_SIZE)));
+    }
+
+    /**
+     * Sends a request whose capacity stays acquired, then sends with the given sender, the bytes of which the server
+     * receives through the given transform, or intact if it is null. Once the server has answered or closed the
+     * connection, checks that the endpoint reserve holds exactly the first request's bytes, and returns the errors
+     * the client received.
+     */
+    private List<ErrorMessage> sendWhileHoldingRequest(HoldingConsumer consumer,
+                                                       boolean throwOnOverload,
+                                                       Consumer<AllocationObserver> beforeSend,
+                                                       Function<ByteBuf, ByteBuf> transform,
+                                                       FailingConsumer<Client> sender) throws Exception
+    {
+        AllocationObserver observer = new AllocationObserver(false);
+        InboundProxyHandler.Controller controller = new InboundProxyHandler.Controller();
+        ServerConfigurator configurator = ServerConfigurator.builder()
+                                                            .withConsumer(consumer)
+                                                            .withAllocationObserver(observer)
+                                                            .withProxyController(controller)
+                                                            .withDecoder(new FixedDecoder())
+                                                            .build();
+        Server server = server(configurator);
+        Client client = new Client(Codec.crc(alloc), 1);
+        client.throwOnOverload = throwOnOverload;
+        server.start();
+        long endpointLimit = -1;
+        try
+        {
+            client.connect(address, port);
+            client.send(randomEnvelope(1, Message.Type.OPTIONS, HELD_REQUEST_SIZE, HELD_REQUEST_SIZE));
+            consumer.nextDispatched();
+            endpointLimit = observer.endpoint.limit();
+            assertThat(observer.endpoint.using()).isEqualTo(HELD_REQUEST_SIZE);
+
+            beforeSend.accept(observer);
+            if (transform != null)
+                controller.withPayloadTransform(transform);
+            sender.accept(client);
+            if (transform == null)
+            {
+                client.awaitResponses();
+            }
+            else
+            {
+                assertTrue(observer.handlerClosed.await(10, TimeUnit.SECONDS));
+                assertTrue(client.channel.closeFuture().await(10, TimeUnit.SECONDS));
+            }
+            assertThat(observer.endpoint.using()).isEqualTo(HELD_REQUEST_SIZE);
+            assertThat(consumer.dispatched).isEmpty();
+
+            List<ErrorMessage> errors = new ArrayList<>();
+            Envelope received;
+            while ((received = client.pollResponses()) != null)
+            {
+                errors.add((ErrorMessage) Message.responseDecoder().decode(client.channel, received));
+                received.release();
+            }
+            return errors;
+        }
+        finally
+        {
+            if (endpointLimit >= 0)
+                observer.endpoint.setLimit(endpointLimit);
+            consumer.releaseAll();
+            client.stop();
+            server.stop();
+        }
+    }
+
+    private static void assertCrcErrorOnly(List<ErrorMessage> errors)
+    {
+        assertThat(errors).hasSize(1);
+        assertThat(errors.get(0).error.getMessage()).contains("unrecoverable CRC mismatch detected in frame body");
+    }
+
+    // The number of bytes the server receives for a request of the given body size
+    private static long wireSize(int bodySize)
+    {
+        int envelopeSize = Envelope.Header.LENGTH + bodySize;
+        int frames = (envelopeSize + MAX_FRAMED_PAYLOAD_SIZE - 1) / MAX_FRAMED_PAYLOAD_SIZE;
+        return envelopeSize + (long) frames * FrameEncoderCrc.HEADER_AND_TRAILER_LENGTH;
+    }
+
+    // Counts down the latch once the server has received the given number of bytes
+    private static Function<ByteBuf, ByteBuf> countBytes(long bytes, CountDownLatch received)
+    {
+        return new Function<ByteBuf, ByteBuf>()
+        {
+            long seenBytes = 0;
+
+            public ByteBuf apply(ByteBuf msg)
+            {
+                seenBytes += msg.readableBytes();
+                if (seenBytes >= bytes)
+                    received.countDown();
+                return msg;
+            }
+        };
+    }
+
+    // Flips a bit of the byte at the given offset of what the server receives
+    private Function<ByteBuf, ByteBuf> corruptByteAt(long offset)
+    {
+        return new Function<ByteBuf, ByteBuf>()
+        {
+            long seenBytes = 0;
+
+            public ByteBuf apply(ByteBuf msg)
+            {
+                if (seenBytes <= offset && offset < seenBytes + msg.readableBytes())
+                    flipBit(msg, msg.readerIndex() + (int) (offset - seenBytes));
+                seenBytes += msg.readableBytes();
+                return msg;
+            }
+        };
+    }
+
+    // Passes on what the server receives up to the given offset, then closes the server's side of the connection
+    private static Function<ByteBuf, ByteBuf> closeAt(long offset, HoldingConsumer consumer)
+    {
+        return new Function<ByteBuf, ByteBuf>()
+        {
+            long seenBytes = 0;
+
+            public ByteBuf apply(ByteBuf msg)
+            {
+                long remaining = offset - seenBytes;
+                seenBytes += msg.readableBytes();
+                if (remaining < msg.readableBytes())
+                {
+                    msg.writerIndex(msg.readerIndex() + (int) Math.max(0, remaining));
+                    consumer.channel.eventLoop().execute(consumer.channel::close);
+                }
+                return msg;
+            }
+        };
+    }
+
+    @Test
+    public void testUnknownOpcodeClosesConnection() throws Throwable
+    {
+        testInvalidHeaderClosesConnection(0x04,                    // request, version 4
+                                          0x00,                    // flags
+                                          0x00, 0x01,              // stream id
+                                          0x63,                    // opcode 0x63, not defined
+                                          0x00, 0x00, 0x00, 0x00); // body length
+        testInvalidHeaderClosesConnection(0x04,                    // request, version 4
+                                          0x00,                    // flags
+                                          0x00, 0x01,              // stream id
+                                          0xFF,                    // opcode 0xFF, not defined
+                                          0x00, 0x00, 0x00, 0x00); // body length
+    }
+
+    @Test
+    public void testResponseOpcodeInRequestClosesConnection() throws Throwable
+    {
+        testInvalidHeaderClosesConnection(0x84,                    // version 4 marked as a response
+                                          0x00,                    // flags
+                                          0x00, 0x01,              // stream id
+                                          0x05,                    // opcode OPTIONS, request only
+                                          0x00, 0x00, 0x00, 0x00); // body length
+    }
+
+    @Test
+    public void testUnsupportedVersionClosesConnection() throws Throwable
+    {
+        testInvalidHeaderClosesConnection(0x63,                    // request, version 99, not supported
+                                          0x00,                    // flags
+                                          0x00, 0x01,              // stream id
+                                          0x05,                    // opcode OPTIONS
+                                          0x00, 0x00, 0x00, 0x00); // body length
+        testInvalidHeaderClosesConnection(ProtocolVersion.V2,
+                                          0x02,                    // request, version 2, not supported
+                                          0x00,                    // flags
+                                          0x01,                    // stream id, one byte in versions 1 and 2
+                                          0x05,                    // opcode OPTIONS
+                                          0x00, 0x00, 0x00, 0x00); // body length
+    }
+
+    @Test
+    public void testBetaVersionWithoutFlagClosesConnection() throws Throwable
+    {
+        testInvalidHeaderClosesConnection(ProtocolVersion.V6,
+                                          0x06,                    // request, version 6 (beta)
+                                          0x00,                    // flags, without USE_BETA
+                                          0x00, 0x01,              // stream id
+                                          0x05,                    // opcode OPTIONS
+                                          0x00, 0x00, 0x00, 0x00); // body length
+    }
+
+    private void testInvalidHeaderClosesConnection(int... header) throws Throwable
+    {
+        testInvalidHeaderClosesConnection(null, header);
+    }
+
+    // a null responseVersion is the connection's version: the current version before STARTUP, v4 after it
+    private void testInvalidHeaderClosesConnection(ProtocolVersion responseVersion, int... header) throws Throwable
+    {
+        Server server = server(ServerConfigurator.builder().build());
+        server.start();
+        try
+        {
+            testInvalidHeaderClosesConnection(false, responseVersion, header);
+            testInvalidHeaderClosesConnection(true, responseVersion, header);
+        }
+        finally
+        {
+            server.stop();
+        }
+    }
+
+    private void testInvalidHeaderClosesConnection(boolean afterStartup, ProtocolVersion responseVersion, int... header) throws Throwable
+    {
+        try (Socket socket = new Socket(address, port))
+        {
+            socket.setSoTimeout(10000);
+            OutputStream out = socket.getOutputStream();
+            DataInputStream in = new DataInputStream(socket.getInputStream());
+            if (afterStartup)
+            {
+                Map<String, String> options = Collections.singletonMap(StartupMessage.CQL_VERSION, QueryProcessor.CQL_VERSION.toString());
+                out.write(toBytes(new StartupMessage(options).encode(ProtocolVersion.V4)));
+                byte[] ready = new byte[Envelope.Header.LENGTH];
+                in.readFully(ready);
+                assertEquals(Message.Type.READY.opcode, ready[4]);
+            }
+
+            byte[] invalid = new byte[header.length];
+            for (int i = 0; i < header.length; i++)
+                invalid[i] = (byte) header[i];
+            out.write(invalid);
+
+            if (responseVersion == null)
+                responseVersion = afterStartup ? ProtocolVersion.V4 : ProtocolVersion.CURRENT;
+            assertEquals(Message.Direction.RESPONSE.addToVersion(responseVersion.asInt()), in.read());
+            // the rest of the response header, a byte shorter for v1 and v2
+            byte[] response = new byte[responseVersion.isSmallerThan(ProtocolVersion.V3) ? 7 : Envelope.Header.LENGTH - 1];
+            in.readFully(response);
+            assertEquals(Message.Type.ERROR.opcode, response[response.length - 5]);
+            byte[] body = new byte[ByteBuffer.wrap(response, response.length - 4, 4).getInt()];
+            in.readFully(body);
+            assertEquals(ExceptionCode.PROTOCOL_ERROR.value, ByteBuffer.wrap(body).getInt());
+            try
+            {
+                assertEquals(-1, in.read());
+            }
+            catch (SocketException e)
+            {
+                // the server closes connections with SO_LINGER 0
+            }
+        }
+    }
+
+    private static byte[] toBytes(Envelope envelope)
+    {
+        ByteBuf buf = Unpooled.wrappedBuffer(envelope.encodeHeader(), envelope.body);
+        try
+        {
+            return ByteBufUtil.getBytes(buf);
+        }
+        finally
+        {
+            buf.release();
+        }
+    }
+
     private void runTest(ServerConfigurator configurator,
                          Codec codec,
                          int messageCount,
                          IntFunction<Envelope> envelopeProvider,
+                         Predicate<Envelope.Header> responseMatcher,
+                         LongConsumer allocationVerifier)
+    {
+        runTest(configurator, codec, messageCount, envelopeProvider, Client::sendThroughFlusher, responseMatcher, allocationVerifier);
+    }
+
+    private void runTest(ServerConfigurator configurator,
+                         Codec codec,
+                         int messageCount,
+                         IntFunction<Envelope> envelopeProvider,
+                         BiConsumer<Client, List<Envelope>> sender,
                          Predicate<Envelope.Header> responseMatcher,
                          LongConsumer allocationVerifier)
     {
@@ -436,9 +1274,10 @@ public class CQLConnectionTest
             client.connect(address, port);
             assertTrue(configurator.waitUntilReady());
 
+            List<Envelope> envelopes = new ArrayList<>();
             for (int i = 0; i < messageCount; i++)
-                client.send(envelopeProvider.apply(i));
-            client.awaitFlushed();
+                envelopes.add(envelopeProvider.apply(i));
+            sender.accept(client, envelopes);
 
             long totalBytes = client.sendSize;
 
@@ -484,6 +1323,20 @@ public class CQLConnectionTest
                                      FixedDecoder requestDecoder,
                                      Predicate<ErrorMessage> errorPredicate)
     {
+        testFrameCorruption(messageCount, messageCount, codec, envelopeProvider, transform, expectedBytesAllocated, requestDecoder,
+                            Client::sendThroughFlusher, errorPredicate);
+    }
+
+    private void testFrameCorruption(int messageCount,
+                                     int expectedResponses,
+                                     Codec codec,
+                                     IntFunction<Envelope> envelopeProvider,
+                                     Function<ByteBuf, ByteBuf> transform,
+                                     long expectedBytesAllocated,
+                                     FixedDecoder requestDecoder,
+                                     BiConsumer<Client, List<Envelope>> sender,
+                                     Predicate<ErrorMessage> errorPredicate)
+    {
         AllocationObserver observer = new AllocationObserver(false);
         InboundProxyHandler.Controller controller = new InboundProxyHandler.Controller();
 
@@ -493,7 +1346,7 @@ public class CQLConnectionTest
                                                             .withDecoder(requestDecoder)
                                                             .build();
         Server server = server(configurator);
-        Client client = new Client(codec, messageCount);
+        Client client = new Client(codec, expectedResponses);
         server.start();
         try
         {
@@ -503,13 +1356,14 @@ public class CQLConnectionTest
             // Only install the transform after protocol negotiation is complete
             controller.withPayloadTransform(transform);
 
+            List<Envelope> envelopes = new ArrayList<>();
             for (int i = 0; i < messageCount; i++)
-                client.send(envelopeProvider.apply(i));
-            client.awaitFlushed();
+                envelopes.add(envelopeProvider.apply(i));
+            sender.accept(client, envelopes);
 
             client.awaitResponses();
             // Client has disconnected
-            client.awaitState(false);
+            assertTrue(client.channel.closeFuture().await(10, TimeUnit.SECONDS));
             // But before it did, it sent an error response
             Envelope received = client.inboundMessages.poll();
             assertNotNull(received);
@@ -517,6 +1371,8 @@ public class CQLConnectionTest
             assertEquals(Message.Type.ERROR, response.type);
             assertTrue(errorPredicate.test((ErrorMessage) response));
 
+            // the server closed the connection and released its resources
+            assertTrue(observer.handlerClosed.await(10, TimeUnit.SECONDS));
             observer.verifier().accept(expectedBytesAllocated);
         }
         catch (Exception e)
@@ -557,11 +1413,16 @@ public class CQLConnectionTest
 
     private IntFunction<Envelope> mutatedEnvelopeProvider(IntPredicate streamIdMatcher, Consumer<ByteBuffer> headerMutator)
     {
+        return mutatedEnvelopeProvider(streamIdMatcher, headerMutator, 100, 1024);
+    }
+
+    private IntFunction<Envelope> mutatedEnvelopeProvider(IntPredicate streamIdMatcher, Consumer<ByteBuffer> headerMutator, int minSize, int maxSize)
+    {
         // enables tests to mutate Envelope headers as they're serialized into a Frame
         // payload. For instance, a test may modify the header length or set the opcode
         // to something invalid to simulate a buggy client. Frame level CRCs will remain
         // valid, so this can be used to exercise the CQL encoding layer.
-        return (i) -> new MutableEnvelope(randomEnvelope(i, Message.Type.OPTIONS))
+        return (i) -> new MutableEnvelope(randomEnvelope(i, Message.Type.OPTIONS, minSize, maxSize))
         {
             @Override
             Consumer<ByteBuffer> headerTransform()
@@ -574,9 +1435,39 @@ public class CQLConnectionTest
         };
     }
 
+    private IntFunction<Envelope> incompleteHeaderEnvelopeProvider(int bodySize)
+    {
+        // the frame of the envelope ends 4 bytes into its header
+        return (i) -> new MutableEnvelope(randomEnvelope(i, Message.Type.OPTIONS, bodySize, bodySize))
+        {
+            @Override
+            public void encodeHeaderInto(ByteBuffer buf)
+            {
+                ByteBuffer header = ByteBuffer.allocate(Envelope.Header.LENGTH);
+                super.encodeHeaderInto(header);
+                buf.put(header.array(), 0, 4);
+                body.skipBytes(body.readableBytes());
+            }
+        };
+    }
+
     private void flipBit(ByteBuf buf, int index)
     {
         buf.setByte(index, buf.getByte(index) ^ (1 << 4));
+    }
+
+    private static class FailingOutboundHandler extends ChannelOutboundHandlerAdapter
+    {
+        final List<Message.Type> written = new ArrayList<>();
+
+        @Override
+        public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise)
+        {
+            Envelope envelope = (Envelope) msg;
+            written.add(envelope.header.type);
+            envelope.release();
+            promise.setFailure(new IOException("write failed"));
+        }
     }
 
     private static class StallingOutboundHandler extends ChannelOutboundHandlerAdapter
@@ -691,6 +1582,41 @@ public class CQLConnectionTest
             // this simulates the release of the allocated resources that a real flusher would do
             Flusher.FlushItem.Framed item = (Flusher.FlushItem.Framed)toFlushItem.toFlushItem(channel, message, fixedResponse);
             item.release();
+        }
+    }
+
+    // Keeps the capacity of the requests it dispatches acquired until the test releases their flush items
+    static class HoldingConsumer implements MessageConsumer<Message.Request>
+    {
+        final BlockingQueue<Flusher.FlushItem.Framed> dispatched = new LinkedBlockingQueue<>();
+        final Set<Flusher.FlushItem.Framed> held = ConcurrentHashMap.newKeySet();
+        volatile Channel channel;
+
+        public void accept(Channel channel, Message.Request message, Dispatcher.FlushItemConverter toFlushItem)
+        {
+            this.channel = channel;
+            Flusher.FlushItem.Framed item = (Flusher.FlushItem.Framed) toFlushItem.toFlushItem(channel, message, new ResultMessage.Void());
+            held.add(item);
+            dispatched.add(item);
+        }
+
+        Flusher.FlushItem.Framed nextDispatched() throws InterruptedException
+        {
+            Flusher.FlushItem.Framed item = dispatched.poll(10, TimeUnit.SECONDS);
+            assertNotNull(item);
+            return item;
+        }
+
+        void release(Flusher.FlushItem.Framed item) throws Exception
+        {
+            if (held.remove(item))
+                channel.eventLoop().submit(item::release).get(10, TimeUnit.SECONDS);
+        }
+
+        void releaseAll() throws Exception
+        {
+            for (Flusher.FlushItem.Framed item : held)
+                release(item);
         }
     }
 
@@ -810,6 +1736,7 @@ public class CQLConnectionTest
                 public void release()
                 {
                     delegate.release();
+                    allocationObserver.handlerClosed.countDown();
                 }
             };
         }
@@ -824,6 +1751,7 @@ public class CQLConnectionTest
     {
         volatile InstrumentedLimit endpoint;
         volatile InstrumentedLimit global;
+        final CountDownLatch handlerClosed = new CountDownLatch(1);
 
         final boolean strict;
 
@@ -997,6 +1925,7 @@ public class CQLConnectionTest
         SimpleClient.SimpleFlusher flusher;
         ErrorMessage connectionError;
         Throwable disconnectionError;
+        boolean throwOnOverload;
 
         Client(Codec codec, int expectedResponses)
         {
@@ -1012,7 +1941,10 @@ public class CQLConnectionTest
             Bootstrap bootstrap = new Bootstrap()
                                     .group(new NioEventLoopGroup(0, new NamedThreadFactory("TEST-CLIENT")))
                                     .channel(io.netty.channel.socket.nio.NioSocketChannel.class)
-                                    .option(ChannelOption.TCP_NODELAY, true);
+                                    .option(ChannelOption.TCP_NODELAY, true)
+                                    // a write failing after the server closed the connection doesn't close the
+                                    // channel before it reads the responses sent before the close
+                                    .option(ChannelOption.AUTO_CLOSE, false);
             bootstrap.handler(new ChannelInitializer<Channel>()
             {
                 protected void initChannel(Channel channel) throws Exception
@@ -1119,6 +2051,8 @@ public class CQLConnectionTest
             options.put(StartupMessage.CQL_VERSION, QueryProcessor.CQL_VERSION.toString());
             if (codec.encoder instanceof FrameEncoderLZ4)
                 options.put(StartupMessage.COMPRESSION, "LZ4");
+            if (throwOnOverload)
+                options.put(StartupMessage.THROW_ON_OVERLOAD, "1");
             Connection connection = new Connection(channel, ProtocolVersion.V5, (ch, connection1) -> {});
             channel.attr(Connection.attributeKey).set(connection);
             channel.writeAndFlush(new StartupMessage(options)).sync();
@@ -1133,16 +2067,50 @@ public class CQLConnectionTest
             sendSize += request.header.bodySizeInBytes;
         }
 
+        void sendThroughFlusher(List<Envelope> requests)
+        {
+            requests.forEach(this::send);
+            awaitFlushed();
+        }
+
+        void sendInOneFrame(List<Envelope> requests)
+        {
+            int size = 0;
+            for (Envelope request : requests)
+                size += CQLMessageHandler.envelopeSize(request.header);
+            FrameEncoder.Payload payload = codec.encoder.allocator().allocate(true, size);
+            for (Envelope request : requests)
+            {
+                request.encodeInto(payload.buffer);
+                request.release();
+                sendSize += request.header.bodySizeInBytes;
+            }
+            payload.finish();
+            channel.writeAndFlush(payload);
+        }
+
+        void sendFramePerEnvelopeInOneWrite(List<Envelope> requests)
+        {
+            sendFramePerEnvelopeInOneWrite(requests, true);
+        }
+
+        void sendFramePerEnvelopeInOneWrite(List<Envelope> requests, boolean selfContained)
+        {
+            for (Envelope request : requests)
+            {
+                FrameEncoder.Payload payload = codec.encoder.allocator().allocate(selfContained, CQLMessageHandler.envelopeSize(request.header));
+                request.encodeInto(payload.buffer);
+                payload.finish();
+                request.release();
+                channel.write(payload);
+                sendSize += request.header.bodySizeInBytes;
+            }
+            channel.flush();
+        }
+
         private void awaitResponses() throws InterruptedException
         {
             assertTrue(responsesReceived.await(10, TimeUnit.SECONDS));
-        }
-
-        private void awaitState(boolean connected)
-        {
-            Awaitility.await()
-                      .atMost(10, TimeUnit.SECONDS)
-                      .until(() -> this.connected == connected);
         }
 
         private void awaitFlushed()

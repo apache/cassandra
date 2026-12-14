@@ -106,14 +106,28 @@ public class InitialConnectionHandler extends ByteToMessageDecoder
 
                     StartupMessage startup = (StartupMessage) Message.Decoder.decodeMessage(ctx.channel(), inbound);
                     InetAddress remoteAddress = ((InetSocketAddress) ctx.channel().remoteAddress()).getAddress();
-                    final ClientResourceLimits.Allocator allocator = ClientResourceLimits.getAllocatorForEndpoint(remoteAddress);
 
-                    ChannelPromise promise;
+                    ChannelPromise promise = null;
+                    if (inbound.header.version.isSmallerThan(ProtocolVersion.V5))
+                    {
+                        // no need to configure the pipeline asynchronously in this case
+                        // the capacity obtained from allocator for the STARTUP message
+                        // is released when flushed by the legacy dispatcher/flusher so
+                        // there's no need to explicitly release that here either.
+                        configurator.configureLegacyPipeline(ctx, ClientResourceLimits.getAllocatorForEndpoint(remoteAddress));
+                        promise = new VoidChannelPromise(ctx.channel(), false);
+                    }
+
+                    final Message.Response response = Dispatcher.processRequest((ServerConnection) connection, startup);
+                    outbound = response.encode(inbound.header.version);
+
                     if (inbound.header.version.isGreaterOrEqualTo(ProtocolVersion.V5))
                     {
                         // in this case we need to defer configuring the pipeline until after the response
                         // has been sent, as the frame encoding specified in v5 should not be applied to
-                        // the STARTUP response.
+                        // the STARTUP response. The pipeline releases the allocator's reference when the channel
+                        // closes; if the response can't be written, no pipeline is configured, so release it here.
+                        ClientResourceLimits.Allocator allocator = ClientResourceLimits.getAllocatorForEndpoint(remoteAddress);
                         allocator.allocate(inbound.header.bodySizeInBytes);
                         promise = AsyncChannelPromise.withListener(ctx, future -> {
                             if (future.isSuccess())
@@ -127,28 +141,19 @@ public class InitialConnectionHandler extends ByteToMessageDecoder
                                 Throwable cause = future.cause();
                                 if (null == cause)
                                     cause = new ServerError("Unexpected error establishing connection");
+                                allocator.release(inbound.header.bodySizeInBytes);
+                                allocator.release();
                                 logger.warn("Writing response to STARTUP failed, unable to configure pipeline", cause);
                                 ErrorMessage error = ErrorMessage.fromException(cause);
-                                Envelope response = error.encode(inbound.header.version);
+                                Envelope errorEnvelope = error.encode(inbound.header.version);
                                 ChannelPromise closeChannel = AsyncChannelPromise.withListener(ctx, f -> ctx.close());
-                                ctx.writeAndFlush(response, closeChannel);
+                                ctx.writeAndFlush(errorEnvelope, closeChannel);
                                 if (ctx.channel().isOpen())
                                     ctx.channel().close();
                             }
                         });
                     }
-                    else
-                    {
-                        // no need to configure the pipeline asynchronously in this case
-                        // the capacity obtained from allocator for the STARTUP message
-                        // is released when flushed by the legacy dispatcher/flusher so
-                        // there's no need to explicitly release that here either.
-                        configurator.configureLegacyPipeline(ctx, allocator);
-                        promise = new VoidChannelPromise(ctx.channel(), false);
-                    }
 
-                    final Message.Response response = Dispatcher.processRequest((ServerConnection) connection, startup);
-                    outbound = response.encode(inbound.header.version);
                     ctx.writeAndFlush(outbound, promise);
                     logger.trace("Configured pipeline: {}", ctx.pipeline());
                     break;

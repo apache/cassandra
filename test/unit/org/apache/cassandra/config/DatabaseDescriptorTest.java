@@ -456,6 +456,29 @@ public class DatabaseDescriptorTest
     }
 
     @Test
+    public void testNativeTransportMaxMessageSizeFollowsInFlightLimits()
+    {
+        long endpointLimit = DatabaseDescriptor.getNativeTransportMaxConcurrentRequestsInBytesPerIp();
+        long globalLimit = DatabaseDescriptor.getNativeTransportMaxConcurrentRequestsInBytes();
+        try
+        {
+            assertEquals(Math.min(DatabaseDescriptor.getMaxMutationSize(), Math.min(endpointLimit, globalLimit)),
+                         DatabaseDescriptor.getNativeTransportMaxMessageSizeInBytes());
+
+            DatabaseDescriptor.setNativeTransportMaxConcurrentRequestsInBytesPerIp(1000);
+            assertEquals(1000, DatabaseDescriptor.getNativeTransportMaxMessageSizeInBytes());
+
+            DatabaseDescriptor.setNativeTransportMaxConcurrentRequestsInBytes(500);
+            assertEquals(500, DatabaseDescriptor.getNativeTransportMaxMessageSizeInBytes());
+        }
+        finally
+        {
+            DatabaseDescriptor.setNativeTransportMaxConcurrentRequestsInBytesPerIp(endpointLimit);
+            DatabaseDescriptor.setNativeTransportMaxConcurrentRequestsInBytes(globalLimit);
+        }
+    }
+
+    @Test
     public void testCalculateDefaultSpaceInMB()
     {
         // check prefered size is used for a small storage volume

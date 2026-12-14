@@ -59,6 +59,14 @@ Upgrading
     - The hostname column in system_views.clients will no longer perform a reverse DNS lookup and will instead
       return the same value as the address column. This avoids the risk of client connections overwhelming
       DNS. (CASSANDRA-21539)
+    - Native protocol V5 requests that span several frames are refused when their body is larger than the new
+      native_transport_max_message_size_in_bytes. It defaults to the smallest of max_mutation_size_in_kb (in bytes),
+      native_transport_max_concurrent_requests_in_bytes and native_transport_max_concurrent_requests_in_bytes_per_ip,
+      and may not be set above either of the latter two. To accept larger requests, both in-flight limits must cover
+      the request body; the default follows them up to max_mutation_size_in_kb. Above that, raise
+      max_mutation_size_in_kb or set native_transport_max_message_size_in_bytes; a value set explicitly must also
+      cover the request body. Without THROW_ON_OVERLOAD, a multi-frame request within that size now waits until its
+      bytes fit within the in-flight limits, as single-frame requests do. (CASSANDRA-21956)
 
 4.0.20
 ======
