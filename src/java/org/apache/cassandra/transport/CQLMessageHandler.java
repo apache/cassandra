@@ -548,12 +548,18 @@ public class CQLMessageHandler<M extends Message> extends AbstractMessageHandler
 
         protected void onComplete()
         {
-            if (overloaded)
-                handleErrorAndRelease(new OverloadedException("Server is in overloaded state. " +
-                                                              "Cannot accept more requests at this point"), header);
-            else if (!isCorrupt)
-                processRequest(assembleFrame());
-
+            try
+            {
+                if (overloaded)
+                    handleErrorAndRelease(new OverloadedException("Server is in overloaded state. " +
+                                                                  "Cannot accept more requests at this point"), header);
+                else if (!isCorrupt)
+                    processRequest(assembleFrame());
+            }
+            finally
+            {
+                releaseBuffers();
+            }
         }
 
         protected void abort()
