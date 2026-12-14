@@ -22,7 +22,8 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -228,6 +229,8 @@ public class NativeTransportAuthenticationTimeoutTest extends TestBaseImpl
             Auth.waitForExistingRoles(cluster.get(1));
             InetSocketHost host = hostAndPort(cluster);
             List<SimpleClient> clients = new ArrayList<>();
+            // SimpleClient.execute blocks until a response or its timeout, so each client needs its own thread
+            ExecutorService executor = Executors.newFixedThreadPool(queued + 1);
             try
             {
                 for (int i = 0; i <= queued; i++)
@@ -242,7 +245,7 @@ public class NativeTransportAuthenticationTimeoutTest extends TestBaseImpl
                 cluster.get(1).runOnInstance(() -> SlowCheckpw.enabled = true);
                 for (SimpleClient client : clients)
                 {
-                    CompletableFuture.runAsync(() -> client.execute(new AuthResponse(getToken("cassandra", "cassandra"))));
+                    executor.submit(() -> client.execute(new AuthResponse(getToken("cassandra", "cassandra"))));
                     TimeUnit.MILLISECONDS.sleep(100);
                 }
 
@@ -257,6 +260,8 @@ public class NativeTransportAuthenticationTimeoutTest extends TestBaseImpl
             }
             finally
             {
+                executor.shutdownNow();
+                executor.awaitTermination(10, TimeUnit.SECONDS);
                 clients.forEach(SimpleClient::close);
             }
         }
