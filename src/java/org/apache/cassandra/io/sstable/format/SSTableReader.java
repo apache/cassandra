@@ -1577,10 +1577,7 @@ public abstract class SSTableReader extends SSTable implements UnfilteredSource,
      * or when no informative Bloom filter is available. When the Bloom filter proves the key is absent, notifies
      * {@code listener} (updating Bloom filter statistics and emitting skip trace events) and returns {@code false}.
      */
-    public boolean checkBloomFilterOrNotifySkipped(DecoratedKey key, SSTableReadsListener listener)
-    {
-        return true;
-    }
+    public abstract boolean checkBloomFilterOrNotifySkipped(DecoratedKey key, SSTableReadsListener listener);
 
     /**
      * Returns a row iterator, optionally skipping the Bloom filter check when the caller has already performed it.
