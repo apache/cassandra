@@ -52,6 +52,7 @@ import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.io.sstable.SSTableReadsListener;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.SSTableReaderWithFilter;
+import org.apache.cassandra.metrics.ClearableHistogram;
 import org.apache.cassandra.schema.KeyspaceParams;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -61,6 +62,7 @@ import org.apache.cassandra.utils.IFilter;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 public class UnfilteredRowIteratorWithLowerBoundTest
 {
@@ -247,15 +249,26 @@ public class UnfilteredRowIteratorWithLowerBoundTest
         Mockito.when(filter.isPresent(Mockito.any())).thenReturn(false);
         SSTableReaderWithFilter reader = replaceFilter(cfs, sstable, filter);
         long trueNegatives = reader.getFilterTracker().getTrueNegativeCount();
+        ((ClearableHistogram) cfs.metric.sstablesPerReadHistogram.cf).clear();
 
+        ColumnFamilyStore.ViewFragment missView = cfs.select(View.select(SSTableSet.LIVE, command.partitionKey()));
         try (ReadExecutionController controller = command.executionController();
-             UnfilteredRowIterator ignored = command.queryMemtableAndDisk(cfs, controller))
+             UnfilteredRowIterator ignored = command.queryMemtableAndDisk(cfs,
+                                                                          missView,
+                                                                          id -> {
+                                                                              // The transformer is applied only after a lower-bound iterator is constructed.
+                                                                              fail("Bloom-missed SSTable should not construct a lower-bound iterator: " + id);
+                                                                              return null;
+                                                                          },
+                                                                          controller))
         {
             // Do not consume the iterator: the Bloom filter must have been checked before the lazy lower-bound
             // iterator could be initialized.
             assertEquals(trueNegatives + 1, reader.getFilterTracker().getTrueNegativeCount());
         }
         Mockito.verify(filter).isPresent(command.partitionKey());
+        assertEquals(1, cfs.metric.sstablesPerReadHistogram.cf.getCount());
+        assertEquals(0, cfs.metric.sstablesPerReadHistogram.cf.getSnapshot().getMax(), 0.1);
 
         Mockito.clearInvocations(filter);
         Mockito.when(filter.isPresent(Mockito.any())).thenReturn(true);

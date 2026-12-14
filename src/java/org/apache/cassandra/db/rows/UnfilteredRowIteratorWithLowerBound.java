@@ -56,8 +56,8 @@ public class UnfilteredRowIteratorWithLowerBound extends LazilyInitializedUnfilt
     private final Slices slices;
     private final boolean isReverseOrder;
     private final ColumnFilter selectedColumns;
-    private boolean skipBloomFilterCheck;
     private final SSTableReadsListener listener;
+    private final boolean skipBloomFilterCheck;
     private boolean lowerBoundComputed;
     private Unfiltered lowerBoundMarker;
     private boolean firstItemRetrieved;
@@ -68,12 +68,23 @@ public class UnfilteredRowIteratorWithLowerBound extends LazilyInitializedUnfilt
                                                ColumnFilter selectedColumns,
                                                SSTableReadsListener listener)
     {
+        this(partitionKey, sstable, filter, selectedColumns, listener, false);
+    }
+
+    public UnfilteredRowIteratorWithLowerBound(DecoratedKey partitionKey,
+                                               SSTableReader sstable,
+                                               ClusteringIndexFilter filter,
+                                               ColumnFilter selectedColumns,
+                                               SSTableReadsListener listener,
+                                               boolean skipBloomFilterCheck)
+    {
         this(partitionKey,
              sstable,
              filter.getSlices(sstable.metadata()),
              filter.isReversed(),
              selectedColumns,
-             listener);
+             listener,
+             skipBloomFilterCheck);
     }
 
     @VisibleForTesting
@@ -84,23 +95,26 @@ public class UnfilteredRowIteratorWithLowerBound extends LazilyInitializedUnfilt
                                                ColumnFilter selectedColumns,
                                                SSTableReadsListener listener)
     {
+        this(partitionKey, sstable, slices, isReverseOrder, selectedColumns, listener, false);
+    }
+
+    @VisibleForTesting
+    public UnfilteredRowIteratorWithLowerBound(DecoratedKey partitionKey,
+                                               SSTableReader sstable,
+                                               Slices slices,
+                                               boolean isReverseOrder,
+                                               ColumnFilter selectedColumns,
+                                               SSTableReadsListener listener,
+                                               boolean skipBloomFilterCheck)
+    {
         super(partitionKey);
         this.sstable = sstable;
         this.slices = slices;
         this.isReverseOrder = isReverseOrder;
         this.selectedColumns = selectedColumns;
         this.listener = listener;
+        this.skipBloomFilterCheck = skipBloomFilterCheck;
         this.firstItemRetrieved = false;
-    }
-
-    /**
-     * Skip the Bloom filter check when initializing the underlying SSTable iterator. The caller must have already
-     * checked the Bloom filter for this iterator's partition key.
-     */
-    public UnfilteredRowIteratorWithLowerBound skipBloomFilterCheck()
-    {
-        skipBloomFilterCheck = true;
-        return this;
     }
 
     public Unfiltered lowerBound()

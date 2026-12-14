@@ -821,6 +821,7 @@ public class SinglePartitionReadCommand extends ReadCommand implements SinglePar
             */
             view.sstables.sort(SSTableReader.maxTimestampDescending);
             int nonIntersectingSSTables = 0;
+            int bloomFilterSkippedSSTables = 0;
             int includedDueToTombstones = 0;
 
             if (controller.isTrackingRepairedStatus())
@@ -852,7 +853,10 @@ public class SinglePartitionReadCommand extends ReadCommand implements SinglePar
                 // Avoid constructing a lower-bound iterator and adding its synthetic bound to the merge when the
                 // Bloom filter can already prove that this partition is absent.
                 if (intersects && !sstable.bloomFilterMightContain(partitionKey(), metricsCollector))
+                {
+                    bloomFilterSkippedSSTables++;
                     continue;
+                }
 
                 if (intersects || hasRequiredStatics)
                 {
@@ -861,8 +865,7 @@ public class SinglePartitionReadCommand extends ReadCommand implements SinglePar
 
                     // 'iter' is added to iterators which is closed on exception, or through the closing of the final merged iterator
                     UnfilteredRowIterator iter = intersects
-                                                 ? makeRowIteratorWithLowerBound(cfs, sstable, metricsCollector)
-                                                   .skipBloomFilterCheck()
+                                                 ? makeRowIteratorWithLowerBound(cfs, sstable, metricsCollector, true)
                                                  : makeRowIteratorWithSkippedNonStaticContent(cfs, sstable, metricsCollector);
 
                     if (rowTransformer != null)
@@ -907,11 +910,16 @@ public class SinglePartitionReadCommand extends ReadCommand implements SinglePar
             }
 
             if (Tracing.isTracing())
-                Tracing.trace("Skipped {}/{} non-slice-intersecting sstables, included {} due to tombstones",
-                               nonIntersectingSSTables, view.sstables.size(), includedDueToTombstones);
+                Tracing.trace("Skipped {}/{} non-slice-intersecting sstables, {} by bloom filter, included {} due to tombstones",
+                              nonIntersectingSSTables, view.sstables.size(), bloomFilterSkippedSSTables, includedDueToTombstones);
 
             if (inputCollector.isEmpty())
+            {
+                // Record a zero sample when every candidate was filtered out, including Bloom misses.
+                // Otherwise miss-heavy workloads stop contributing to SSTablesPerReadHistogram.
+                cfs.metric.updateSSTableIterated(metricsCollector.getMergedSSTables());
                 return EmptyIterators.unfilteredRow(cfs.metadata(), partitionKey(), filter.isReversed());
+            }
 
             StorageHook.instance.reportRead(cfs.metadata().id, partitionKey());
 
@@ -946,14 +954,16 @@ public class SinglePartitionReadCommand extends ReadCommand implements SinglePar
 
     private UnfilteredRowIteratorWithLowerBound makeRowIteratorWithLowerBound(ColumnFamilyStore cfs,
                                                                               SSTableReader sstable,
-                                                                              SSTableReadsListener listener)
+                                                                              SSTableReadsListener listener,
+                                                                              boolean skipBloomFilterCheck)
     {
         return StorageHook.instance.makeRowIteratorWithLowerBound(cfs,
                                                                   sstable,
                                                                   partitionKey(),
                                                                   clusteringIndexFilter(),
                                                                   columnFilter(),
-                                                                  listener);
+                                                                  listener,
+                                                                  skipBloomFilterCheck);
     }
 
     private UnfilteredRowIterator makeRowIterator(ColumnFamilyStore cfs,

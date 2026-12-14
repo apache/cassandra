@@ -42,6 +42,18 @@ public interface StorageHook
                                                                              ClusteringIndexFilter filter,
                                                                              ColumnFilter selectedColumns,
                                                                              SSTableReadsListener listener);
+
+    default UnfilteredRowIteratorWithLowerBound makeRowIteratorWithLowerBound(ColumnFamilyStore cfs,
+                                                                              SSTableReader sstable,
+                                                                              DecoratedKey partitionKey,
+                                                                              ClusteringIndexFilter filter,
+                                                                              ColumnFilter selectedColumns,
+                                                                              SSTableReadsListener listener,
+                                                                              boolean skipBloomFilterCheck)
+    {
+        return makeRowIteratorWithLowerBound(cfs, sstable, partitionKey, filter, selectedColumns, listener);
+    }
+
     public UnfilteredRowIterator makeRowIterator(ColumnFamilyStore cfs,
                                                  SSTableReader sstable,
                                                  DecoratedKey key,
@@ -65,16 +77,29 @@ public interface StorageHook
             public void reportRead(TableId tableId, DecoratedKey key) {}
 
             public UnfilteredRowIteratorWithLowerBound makeRowIteratorWithLowerBound(ColumnFamilyStore cfs,
-                                                                                     SSTableReader sstable, DecoratedKey partitionKey,
+                                                                                     SSTableReader sstable,
+                                                                                     DecoratedKey partitionKey,
                                                                                      ClusteringIndexFilter filter,
                                                                                      ColumnFilter selectedColumns,
                                                                                      SSTableReadsListener listener)
+            {
+                return makeRowIteratorWithLowerBound(cfs, sstable, partitionKey, filter, selectedColumns, listener, false);
+            }
+
+            public UnfilteredRowIteratorWithLowerBound makeRowIteratorWithLowerBound(ColumnFamilyStore cfs,
+                                                                                     SSTableReader sstable,
+                                                                                     DecoratedKey partitionKey,
+                                                                                     ClusteringIndexFilter filter,
+                                                                                     ColumnFilter selectedColumns,
+                                                                                     SSTableReadsListener listener,
+                                                                                     boolean skipBloomFilterCheck)
             {
                 return new UnfilteredRowIteratorWithLowerBound(partitionKey,
                                                                sstable,
                                                                filter,
                                                                selectedColumns,
-                                                               listener);
+                                                               listener,
+                                                               skipBloomFilterCheck);
             }
 
             public UnfilteredRowIterator makeRowIterator(ColumnFamilyStore cfs,
