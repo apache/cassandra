@@ -114,7 +114,7 @@ public class Dispatcher implements CQLMessageHandler.MessageConsumer<Message.Req
             Message.Response response = ErrorMessage.fromTransportException(new OverloadedException("Server is shutting down"));
             response.setWarnings(ClientWarn.instance.getWarnings());
             response.attach(request.connection);
-            FlushItem<?> toFlush = forFlusher.toFlushItem(param, channel, request, response);
+            FlushItem<?> toFlush = toFlushItem(forFlusher, param, channel, request, response);
             flush(toFlush);
             return;
         }
@@ -481,9 +481,29 @@ public class Dispatcher implements CQLMessageHandler.MessageConsumer<Message.Req
     <P> void processRequest(Channel channel, Message.Request request, FlushItemConverter<P> forFlusher, P param, Overload backpressure, RequestTime requestTime)
     {
         Message.Response response = processRequest(channel, request, backpressure, requestTime);
-        FlushItem<?> toFlush = forFlusher.toFlushItem(param, channel, request, response);
+        FlushItem<?> toFlush = toFlushItem(forFlusher, param, channel, request, response);
         Message.logger.trace("Responding: {}, v={}", response, request.connection().getVersion());
         flush(toFlush);
+    }
+
+    /**
+     * Answers the request with a server error if its response can't be encoded, as the flush item is what releases
+     * the request. The fallback encodes only a fixed error code and message.
+     */
+    private static <P> FlushItem<?> toFlushItem(FlushItemConverter<P> forFlusher, P param, Channel channel, Message.Request request, Message.Response response)
+    {
+        try
+        {
+            return forFlusher.toFlushItem(param, channel, request, response);
+        }
+        catch (Throwable t)
+        {
+            JVMStabilityInspector.inspectThrowable(t);
+            NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, 1, TimeUnit.MINUTES, "Failed to encode the response to a {} request", request.type, t);
+            ErrorMessage error = ErrorMessage.fromTransportException(new ServerError("Failed to encode the response"));
+            error.attach(request.connection());
+            return forFlusher.toFlushItem(param, channel, request, error);
+        }
     }
 
     private void flush(FlushItem<?> item)

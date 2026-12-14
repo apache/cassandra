@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.transport;
 
+import java.net.InetAddress;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
@@ -44,6 +45,7 @@ import org.apache.cassandra.db.virtual.VirtualKeyspace;
 import org.apache.cassandra.db.virtual.VirtualKeyspaceRegistry;
 import org.apache.cassandra.db.virtual.VirtualTable;
 import org.apache.cassandra.exceptions.OverloadedException;
+import org.apache.cassandra.net.ResourceLimits;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.transport.messages.QueryMessage;
@@ -51,6 +53,7 @@ import org.apache.cassandra.utils.FBUtilities;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -111,7 +114,8 @@ public class ClientResourceLimitsTest extends NativeProtocolLimitsTestBase
     {
         // Bump the per-endpoint limit to make sure we exhaust the global
         ClientResourceLimits.setEndpointLimit(HIGH_LIMIT);
-        backPressureTest(() -> ClientResourceLimits.setGlobalLimit(HIGH_LIMIT),
+        backPressureTest(() -> client(false),
+                         () -> ClientResourceLimits.setGlobalLimit(HIGH_LIMIT),
                          (provider) -> provider.globalWaitQueue().signal());
     }
 
@@ -120,17 +124,121 @@ public class ClientResourceLimitsTest extends NativeProtocolLimitsTestBase
     {
         // Make sure we can only exceed the per-endpoint limit
         ClientResourceLimits.setGlobalLimit(HIGH_LIMIT);
-        backPressureTest(() -> ClientResourceLimits.setEndpointLimit(HIGH_LIMIT),
+        backPressureTest(() -> client(false),
+                         () -> ClientResourceLimits.setEndpointLimit(HIGH_LIMIT),
                          (provider) -> provider.endpointWaitQueue().signal());
     }
 
-    private void backPressureTest(Runnable limitLifter, Consumer<ClientResourceLimits.ResourceProvider> signaller) throws Throwable
+    @Test
+    public void testBackPressureWhenEndpointLimitExceededByMultiFrameMessage() throws Throwable
+    {
+        // Make sure we can only exceed the per-endpoint limit
+        ClientResourceLimits.setGlobalLimit(HIGH_LIMIT);
+        backPressureTest(() -> client(false, Ints.checkedCast(LOW_LIMIT / 2)),
+                         () -> ClientResourceLimits.setEndpointLimit(HIGH_LIMIT),
+                         (provider) -> provider.endpointWaitQueue().signal());
+    }
+
+    @Test
+    public void testWaitingRequestResumesWhenPreV5RequestReleasesItsBytes() throws Throwable
+    {
+        // the request waits for global capacity
+        ClientResourceLimits.setEndpointLimit(HIGH_LIMIT);
+        preV5ReleaseTest();
+
+        // the request waits for endpoint capacity
+        ClientResourceLimits.setEndpointLimit(LOW_LIMIT);
+        ClientResourceLimits.setGlobalLimit(HIGH_LIMIT);
+        preV5ReleaseTest();
+    }
+
+    private void preV5ReleaseTest() throws Throwable
+    {
+        // bytes in flight held and released through the endpoint's allocator, as a V4 request holds them
+        ClientResourceLimits.Allocator allocator = ClientResourceLimits.getAllocatorForEndpoint(FBUtilities.getJustLocalAddress());
+        long held = 0;
+        try (SimpleClient client = client(false, Ints.checkedCast(LOW_LIMIT / 2)))
+        {
+            createTable(client);
+            int pausedConnections = getPausedConnectionsGauge().getValue();
+            held = LOW_LIMIT * 2 / 3;
+            allocator.allocate(held);
+
+            AtomicReference<Message.Response> response = new AtomicReference<>();
+            Thread t = new Thread(() -> response.set(client.execute(queryMessage())));
+            t.start();
+            Awaitility.await()
+                      .atMost(10, TimeUnit.SECONDS)
+                      .untilAsserted(() -> assertEquals(pausedConnections + 1, getPausedConnectionsGauge().getValue().intValue()));
+            t.join(TimeUnit.SECONDS.toMillis(1));
+            assertNull(response.get());
+
+            allocator.release(held);
+            held = 0;
+            t.join(TimeUnit.SECONDS.toMillis(SimpleClient.TIMEOUT_SECONDS + 1));
+            assertNotNull(response.get());
+        }
+        finally
+        {
+            if (held > 0)
+                allocator.release(held);
+            allocator.release();
+        }
+    }
+
+    @Test
+    public void testWaitingRequestResumesWhenPreV5AllocationFailsOnEndpoint() throws Throwable
+    {
+        // a V5 request waits for global capacity that another endpoint's pre-V5 request holds until its own endpoint
+        // limit refuses it
+        ClientResourceLimits.setGlobalLimit(LOW_LIMIT * 2);
+        ClientResourceLimits.Allocator other = ClientResourceLimits.getAllocatorForEndpoint(InetAddress.getByName("127.0.0.2"));
+        ResourceLimits.Limit global = new ClientResourceLimits.ResourceProvider.Default(other).globalLimit();
+        long otherHeld = 0;
+        long held = 0;
+        try (SimpleClient client = client(false, Ints.checkedCast(LOW_LIMIT / 2)))
+        {
+            createTable(client);
+            int pausedConnections = getPausedConnectionsGauge().getValue();
+            otherHeld = LOW_LIMIT;
+            other.allocate(otherHeld);
+            held = LOW_LIMIT * 2 / 3;
+            global.allocate(held);
+
+            AtomicReference<Message.Response> response = new AtomicReference<>();
+            Thread t = new Thread(() -> response.set(client.execute(queryMessage())));
+            t.start();
+            Awaitility.await()
+                      .atMost(10, TimeUnit.SECONDS)
+                      .untilAsserted(() -> assertEquals(pausedConnections + 1, getPausedConnectionsGauge().getValue().intValue()));
+            t.join(TimeUnit.SECONDS.toMillis(1));
+            assertNull(response.get());
+
+            global.release(held);
+            held = 0;
+            assertEquals(ResourceLimits.Outcome.INSUFFICIENT_ENDPOINT, other.tryAllocate(1));
+            t.join(TimeUnit.SECONDS.toMillis(SimpleClient.TIMEOUT_SECONDS + 1));
+            assertNotNull(response.get());
+        }
+        finally
+        {
+            if (held > 0)
+                global.release(held);
+            if (otherHeld > 0)
+                other.release(otherHeld);
+            other.release();
+        }
+    }
+
+    private void backPressureTest(Supplier<SimpleClient> clientSupplier,
+                                  Runnable limitLifter,
+                                  Consumer<ClientResourceLimits.ResourceProvider> signaller) throws Throwable
     {
         final AtomicReference<Exception> error = new AtomicReference<>();
         final CountDownLatch started = new CountDownLatch(1);
         final CountDownLatch complete = new CountDownLatch(1);
         
-        try (SimpleClient client = client(false))
+        try (SimpleClient client = clientSupplier.get())
         {
             // The first query does not trigger backpressure/pause the connection:
             QueryMessage queryMessage = 
@@ -138,13 +246,9 @@ public class ClientResourceLimitsTest extends NativeProtocolLimitsTestBase
             Message.Response belowThresholdResponse = client.execute(queryMessage);
             assertEquals(0, getPausedConnectionsGauge().getValue().intValue());
             assertNoWarningContains(belowThresholdResponse, "bytes in flight");
-            
-            // A second query triggers backpressure but is allowed to complete...
-            Message.Response aboveThresholdResponse = client.execute(queryMessage());
-            assertEquals(1, getPausedConnectionsGauge().getValue().intValue());
-            assertWarningsContain(aboveThresholdResponse, "bytes in flight");
 
-            // ...and a third request is paused.
+            // test message + emulated concurrent message = 4/3 x > x set as the limit, so the request waits
+            emulateInFlightConcurrentMessage(LOW_LIMIT * 2 / 3);
             final AtomicReference<Message.Response> response = new AtomicReference<>();
             
             Thread t = new Thread(() -> {
@@ -162,6 +266,10 @@ public class ClientResourceLimitsTest extends NativeProtocolLimitsTestBase
                 }
             });
             t.start();
+
+            Awaitility.await()
+                      .atMost(10, TimeUnit.SECONDS)
+                      .untilAsserted(() -> assertEquals(1, getPausedConnectionsGauge().getValue().intValue()));
 
             // verify the request hasn't completed
             assertFalse(complete.await(1, TimeUnit.SECONDS));
@@ -190,7 +298,8 @@ public class ClientResourceLimitsTest extends NativeProtocolLimitsTestBase
     {
         // Bump the per-endpoint limit to make sure we exhaust the global
         ClientResourceLimits.setEndpointLimit(HIGH_LIMIT);
-        testOverloadedException(() -> client(true));
+        emulateInFlightConcurrentMessage(LOW_LIMIT * 2 / 3);
+        testOverloadedException(() -> client(true), LOW_LIMIT * 2 / 3);
     }
 
     @Test
@@ -198,7 +307,8 @@ public class ClientResourceLimitsTest extends NativeProtocolLimitsTestBase
     {
         // Make sure we can only exceed the per-endpoint limit
         ClientResourceLimits.setGlobalLimit(HIGH_LIMIT);
-        testOverloadedException(() -> client(true));
+        emulateInFlightConcurrentMessage(LOW_LIMIT * 2 / 3);
+        testOverloadedException(() -> client(true), LOW_LIMIT * 2 / 3);
     }
 
     @Test
@@ -225,11 +335,6 @@ public class ClientResourceLimitsTest extends NativeProtocolLimitsTestBase
         testOverloadedException(() -> client(true, Ints.checkedCast(LOW_LIMIT / 2)), LOW_LIMIT * 2 / 3);
     }
 
-    private void testOverloadedException(Supplier<SimpleClient> clientSupplier)
-    {
-        testOverloadedException(clientSupplier, LOW_LIMIT * 2);
-    }
-
     private void testOverloadedException(Supplier<SimpleClient> clientSupplier, long limit)
     {
         try (SimpleClient client = clientSupplier.get())
@@ -251,7 +356,7 @@ public class ClientResourceLimitsTest extends NativeProtocolLimitsTestBase
 
     private QueryMessage queryMessage()
     {
-        return queryMessage(LOW_LIMIT * 2);
+        return queryMessage(LOW_LIMIT * 2 / 3);
     }
 
     @Test
@@ -322,6 +427,8 @@ public class ClientResourceLimitsTest extends NativeProtocolLimitsTestBase
                                                          queryOptions());
             client.execute(smallMessage);
             createTable(client);
+            // test message + emulated concurrent message = 4/3 x > x set as both limits
+            emulateInFlightConcurrentMessage(LOW_LIMIT * 2 / 3);
             try
             {
                 client.execute(queryMessage());
@@ -373,9 +480,9 @@ public class ClientResourceLimitsTest extends NativeProtocolLimitsTestBase
             }
 
             // lower the endpoint limit and ensure existing clients also have requests that fail
-            ClientResourceLimits.setEndpointLimit(60);
-            Assert.assertEquals("new endpoint limit not returned by EndpointPayloadTrackers", 60, ClientResourceLimits.getEndpointLimit());
-            Assert.assertEquals("new endpoint limit not returned by DatabaseDescriptor", 60, DatabaseDescriptor.getNativeTransportMaxRequestDataInFlightPerIpInBytes());
+            ClientResourceLimits.setEndpointLimit(LOW_LIMIT / 3);
+            Assert.assertEquals("new endpoint limit not returned by EndpointPayloadTrackers", LOW_LIMIT / 3, ClientResourceLimits.getEndpointLimit());
+            Assert.assertEquals("new endpoint limit not returned by DatabaseDescriptor", LOW_LIMIT / 3, DatabaseDescriptor.getNativeTransportMaxRequestDataInFlightPerIpInBytes());
             try
             {
                 client.execute(smallMessage);

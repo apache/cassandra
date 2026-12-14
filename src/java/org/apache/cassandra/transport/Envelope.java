@@ -23,7 +23,6 @@ import java.nio.ByteBuffer;
 import java.util.List;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.base.Preconditions;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.exceptions.InvalidRequestException;
@@ -220,6 +219,7 @@ public class Envelope
         private Message.Type tooLongType;
         private long bytesToDiscard;
         private int tooLongStreamId;
+        private boolean discardingAfterInvalidHeader;
 
         public Decoder()
         {
@@ -256,17 +256,19 @@ public class Envelope
          */
         HeaderExtractionResult extractHeader(ByteBuffer buffer)
         {
-            Preconditions.checkArgument(buffer.remaining() >= Header.LENGTH,
-                                        "Undersized buffer supplied. Expected %s, actual %s",
-                                        Header.LENGTH,
-                                        buffer.remaining());
+            // with no body length to skip, the caller treats this as a fatal error
+            if (buffer.remaining() < Header.LENGTH)
+                return new HeaderExtractionResult.Error(new ProtocolException(String.format("Incomplete envelope header: %d of %d bytes",
+                                                                                            buffer.remaining(), Header.LENGTH)),
+                                                        Message.UNSET_STREAM_ID, -1);
+
             int idx = buffer.position();
             int firstByte = buffer.get(idx++);
             int versionNum = firstByte & PROTOCOL_VERSION_MASK;
             int flags = buffer.get(idx++);
             int streamId = buffer.getShort(idx);
             idx += 2;
-            int opcode = buffer.get(idx++);
+            int opcode = buffer.get(idx++) & 0xFF;
             long bodyLength = buffer.getInt(idx);
 
             // if a negative length is read, return error but report length as 0 so we don't attempt to skip
@@ -395,6 +397,12 @@ public class Envelope
                 return null;
             }
 
+            if (discardingAfterInvalidHeader)
+            {
+                buffer.skipBytes(buffer.readableBytes());
+                return null;
+            }
+
             int readableBytes = buffer.readableBytes();
             if (readableBytes == 0)
                 return null;
@@ -451,7 +459,14 @@ public class Envelope
                 throw ErrorMessage.wrap(protocolException, recoveredStreamId);
             }
 
-            validateFlags(version, flags, streamId);
+            try
+            {
+                validateFlags(version, flags, streamId);
+            }
+            catch (ErrorMessage.WrappedException e)
+            {
+                throw ErrorMessage.wrap(invalidHeader(buffer, (ProtocolException) e.getCause()), streamId);
+            }
 
             idx += 2;
 
@@ -459,11 +474,11 @@ public class Envelope
             Message.Type type;
             try
             {
-                type = Message.Type.fromOpcode(buffer.getByte(idx++), direction);
+                type = Message.Type.fromOpcode(buffer.getUnsignedByte(idx++), direction);
             }
             catch (ProtocolException e)
             {
-                throw ErrorMessage.wrap(e, streamId);
+                throw ErrorMessage.wrap(invalidHeader(buffer, e), streamId);
             }
 
             long bodyLength = buffer.getUnsignedInt(idx);
@@ -499,6 +514,15 @@ public class Envelope
             buffer.readerIndex(idx);
 
             return new Envelope(new Header(version, flags, streamId, type, bodyLength), body);
+        }
+
+        // Nothing after a header that can't be decoded is processed: the input is dropped and the error is fatal,
+        // so the connection is closed once the error has been sent.
+        private ProtocolException invalidHeader(ByteBuf buffer, ProtocolException e)
+        {
+            discardingAfterInvalidHeader = true;
+            buffer.skipBytes(buffer.readableBytes());
+            return ProtocolException.toFatalException(e);
         }
 
         private void validateFlags(ProtocolVersion version, int flags, int streamId)

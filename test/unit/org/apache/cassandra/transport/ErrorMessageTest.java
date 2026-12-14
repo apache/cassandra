@@ -22,6 +22,8 @@ import java.net.UnknownHostException;
 import java.util.HashMap;
 import java.util.Map;
 
+import com.google.common.base.Strings;
+
 import org.junit.BeforeClass;
 import org.junit.Test;
 
@@ -31,6 +33,7 @@ import org.apache.cassandra.exceptions.CasWriteTimeoutException;
 import org.apache.cassandra.exceptions.CasWriteUnknownResultException;
 import org.apache.cassandra.exceptions.ReadFailureException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
+import org.apache.cassandra.exceptions.SyntaxException;
 import org.apache.cassandra.exceptions.WriteFailureException;
 import org.apache.cassandra.exceptions.WriteTimeoutException;
 import org.apache.cassandra.locator.InetAddressAndPort;
@@ -168,6 +171,18 @@ public class ErrorMessageTest extends EncodeAndDecodeTestBase<ErrorMessage>
         assertEquals(consistencyLevel, deserializedEx.consistency);
         assertEquals(receivedBlockFor, deserializedEx.received);
         assertEquals(receivedBlockFor, deserializedEx.blockFor);
+    }
+
+    @Test
+    public void testMessageOverMaxStringLength()
+    {
+        // one 1-byte character, then 4-byte characters (surrogate pairs)
+        String message = "a" + Strings.repeat("\uD83D\uDE00", 10000);
+        ErrorMessage error = ErrorMessage.fromTransportException(new SyntaxException(message));
+
+        assertEquals(4 + 2 + 1 + 4 * 8191, getCodec().encodedSize(error, ProtocolVersion.V5));
+        ErrorMessage deserialized = encodeThenDecode(error, ProtocolVersion.V5);
+        assertEquals(message.substring(0, 1 + 2 * 8191), deserialized.error.getMessage());
     }
 
     /**
