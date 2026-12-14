@@ -4829,14 +4829,13 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     @Deprecated(since = "7.0")
     public int getSSTablesPerReadLogThreshold()
     {
-        return DatabaseDescriptor.getSSTablesPerReadLogThreshold();
+        return Guardrails.instance.getSSTablesPerReadWarnThreshold();
     }
 
     @Deprecated(since = "7.0")
     public void setSSTablesPerReadLogThreshold(int threshold)
     {
-        DatabaseDescriptor.setSSTablesPerReadLogThreshold(threshold);
-        logger.info("updated sstables_per_read_log_threshold to {}", threshold);
+        Guardrails.instance.setSSTablesPerReadThreshold(threshold, Guardrails.instance.getSSTablesPerReadFailThreshold());
     }
 
     public int getTombstoneWarnThreshold()

@@ -42,6 +42,7 @@ public class RequestFailureReasonTest
     { 10, "COORDINATOR_BEHIND" },
     { 11, "RETRY_ON_DIFFERENT_TRANSACTION_SYSTEM" },
     { 12, "TRUNCATE_FAILED" },
+    { 13, "READ_TOO_MANY_SSTABLES" },
     { 503, "INDEX_BUILD_IN_PROGRESS" },
     };
 

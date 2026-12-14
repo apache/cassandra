@@ -89,7 +89,6 @@ import org.apache.cassandra.tcm.Epoch;
 import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.FBUtilities;
-import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.btree.BTreeSet;
 
 /**
@@ -97,7 +96,6 @@ import org.apache.cassandra.utils.btree.BTreeSet;
  */
 public class SinglePartitionReadCommand extends ReadCommand implements SinglePartitionReadQuery
 {
-    private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1L, TimeUnit.SECONDS);
     protected static final SelectionDeserializer selectionDeserializer = new Deserializer();
     protected static final Function<Seekable, SelectionDeserializer> accordSelectionDeserializer = AccordDeserializer::new;
 
@@ -638,7 +636,10 @@ public class SinglePartitionReadCommand extends ReadCommand implements SinglePar
                 final int rowsToCache = metadata().params.caching.rowsPerPartitionToCache();
                 final boolean enforceStrictLiveness = metadata().enforceStrictLiveness();
 
-                UnfilteredRowIterator iter = fullPartitionRead(metadata(), nowInSec(), partitionKey()).queryMemtableAndDisk(cfs, executionController);
+                SinglePartitionReadCommand cacheCommand = fullPartitionRead(metadata(), nowInSec(), partitionKey());
+                if (isTrackingWarnings())
+                    cacheCommand.trackWarnings();
+                UnfilteredRowIterator iter = cacheCommand.queryMemtableAndDisk(cfs, executionController);
                 try
                 {
                     // Use a custom iterator instead of DataLimits to avoid stopping the original iterator
@@ -785,7 +786,8 @@ public class SinglePartitionReadCommand extends ReadCommand implements SinglePar
         InputCollector<UnfilteredRowIterator> inputCollector = iteratorsForPartition(view, controller);
         try
         {
-            SSTableReadMetricsCollector metricsCollector = new SSTableReadMetricsCollector();
+            SSTablesPerReadGuardrail sstablesPerReadGuardrail = new SSTablesPerReadGuardrail();
+            SSTableReadMetricsCollector metricsCollector = new SSTableReadMetricsCollector(sstablesPerReadGuardrail);
 
             for (Memtable memtable : view.memtables)
             {
@@ -910,7 +912,7 @@ public class SinglePartitionReadCommand extends ReadCommand implements SinglePar
 
             List<UnfilteredRowIterator> iterators = inputCollector.finalizeIterators(cfs, nowInSec(), controller.oldestUnrepairedTombstone());
 
-            return withSSTablesIterated(iterators, cfs.metric, metricsCollector);
+            return withSSTablesIterated(iterators, cfs.metric, metricsCollector, sstablesPerReadGuardrail);
         }
         catch (RuntimeException | Error e)
         {
@@ -979,7 +981,8 @@ public class SinglePartitionReadCommand extends ReadCommand implements SinglePar
      */
     private UnfilteredRowIterator withSSTablesIterated(List<UnfilteredRowIterator> iterators,
                                                        TableMetrics metrics,
-                                                       SSTableReadMetricsCollector metricsCollector)
+                                                       SSTableReadMetricsCollector metricsCollector,
+                                                       SSTablesPerReadGuardrail sstablesPerReadGuardrail)
     {
         UnfilteredRowIterator merged = UnfilteredRowIterators.merge(iterators);
 
@@ -997,8 +1000,7 @@ public class SinglePartitionReadCommand extends ReadCommand implements SinglePar
                int mergedSSTablesIterated = metricsCollector.getMergedSSTables();
                metrics.updateSSTableIterated(mergedSSTablesIterated);
                Tracing.trace("Merged data from memtables and {} sstables", mergedSSTablesIterated);
-               metricsCollector.maybeLogSSTablesRead();
-               metricsCollector.guardrail.warnIf(mergedSSTablesIterated);
+               sstablesPerReadGuardrail.warnIfTooMany(mergedSSTablesIterated);
            }
         }
         return Transformation.apply(merged, new UpdateSstablesIterated());
@@ -1026,7 +1028,8 @@ public class SinglePartitionReadCommand extends ReadCommand implements SinglePar
     private UnfilteredRowIterator queryMemtableAndSSTablesInTimestampOrder(ColumnFamilyStore cfs, ColumnFamilyStore.ViewFragment view, Function<CellSourceIdentifier, Transformation<BaseRowIterator<?>>> rowTransformer, ClusteringIndexNamesFilter filter, ReadExecutionController controller)
     {
         ImmutableBTreePartition result = null;
-        SSTableReadMetricsCollector metricsCollector = new SSTableReadMetricsCollector();
+        SSTablesPerReadGuardrail sstablesPerReadGuardrail = new SSTablesPerReadGuardrail();
+        SSTableReadMetricsCollector metricsCollector = new SSTableReadMetricsCollector(sstablesPerReadGuardrail);
 
         Tracing.trace("Merging memtable contents");
         for (Memtable memtable : view.memtables)
@@ -1123,8 +1126,7 @@ public class SinglePartitionReadCommand extends ReadCommand implements SinglePar
 
         cfs.metric.updateSSTableIterated(metricsCollector.getMergedSSTables());
 
-        metricsCollector.maybeLogSSTablesRead();
-        metricsCollector.guardrail.warnIf(metricsCollector.getMergedSSTables());
+        sstablesPerReadGuardrail.warnIfTooMany(metricsCollector.getMergedSSTables());
 
         if (result == null || result.isEmpty())
             return EmptyIterators.unfilteredRow(metadata(), partitionKey(), false);
@@ -1514,7 +1516,7 @@ public class SinglePartitionReadCommand extends ReadCommand implements SinglePar
     /**
      * {@code SSTableReaderListener} used to collect metrics about SSTable read access.
      */
-    private final class SSTableReadMetricsCollector implements SSTableReadsListener
+    private static final class SSTableReadMetricsCollector implements SSTableReadsListener
     {
         /**
          * The number of SSTables that need to be merged. This counter is only updated for single partition queries
@@ -1522,23 +1524,19 @@ public class SinglePartitionReadCommand extends ReadCommand implements SinglePar
          */
         private int mergedSSTables;
 
-        /** Ensures the diagnostic "has read N SSTables" log is emitted at most once per local read. */
-        private boolean logged;
+        private final SSTablesPerReadGuardrail sstablesPerReadGuardrail;
 
-        private final SSTablesPerReadGuardrail guardrail = sstablesPerReadGuardrail();
+        SSTableReadMetricsCollector(SSTablesPerReadGuardrail sstablesPerReadGuardrail)
+        {
+            this.sstablesPerReadGuardrail = sstablesPerReadGuardrail;
+        }
 
         @Override
         public void onSSTableSelected(SSTableReader sstable, SelectionReason reason)
         {
             sstable.incrementReadCount();
             mergedSSTables++;
-
-            // log once before aborting, so a failing read still records how many SSTables it touched
-            if (guardrail.fails(mergedSSTables))
-            {
-                maybeLogSSTablesRead();
-                guardrail.failIf(mergedSSTables);
-            }
+            sstablesPerReadGuardrail.failIfTooMany(mergedSSTables);
         }
 
         /**
@@ -1548,19 +1546,6 @@ public class SinglePartitionReadCommand extends ReadCommand implements SinglePar
         public int getMergedSSTables()
         {
             return mergedSSTables;
-        }
-
-        /**
-         * Emits the diagnostic {@code sstables_per_read} log at most once per local read.
-         */
-        void maybeLogSSTablesRead()
-        {
-            if (!logged && mergedSSTables > DatabaseDescriptor.getSSTablesPerReadLogThreshold())
-            {
-                logged = true;
-                noSpamLogger.info("The following query '{}' has read {} SSTables.",
-                                  SinglePartitionReadCommand.this.toCQLString(), mergedSSTables);
-            }
         }
     }
 

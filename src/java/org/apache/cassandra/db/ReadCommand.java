@@ -131,6 +131,7 @@ public abstract class ReadCommand extends AbstractReadQuery
     private static final int TEST_ITERATION_DELAY_MILLIS = CassandraRelevantProperties.TEST_READ_ITERATION_DELAY_MS.getInt();
 
     protected static final Logger logger = LoggerFactory.getLogger(ReadCommand.class);
+    private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1L, TimeUnit.SECONDS);
     public static final Serializer serializer = new Serializer();
 
     public enum PotentialTxnConflicts
@@ -776,39 +777,29 @@ public abstract class ReadCommand extends AbstractReadQuery
                && !(warnThresholdBytes == null && abortThresholdBytes == null);
     }
 
-    protected SSTablesPerReadGuardrail sstablesPerReadGuardrail()
-    {
-        return new SSTablesPerReadGuardrail();
-    }
-
     /**
-     * Per-read snapshot of the {@code sstables_per_read} guardrail. The warn/fail thresholds and the
-     * client-read gate are captured once, so a threshold change during the read is ignored until the
-     * next read (matching {@code local_read_size}). Limited to client reads on user tables, like
-     * {@link #shouldTrackSize}.
+     * Per-read instance of the {@code sstables_per_read} guardrail. Limited to client reads on user
+     * tables, like {@link #shouldTrackSize}. Also tracks whether the diagnostic "has read N SSTables"
+     * log has already fired for this read, so {@link #failIfTooMany} and {@link #warnIfTooMany} can
+     * each trigger it without double-logging.
      */
     protected final class SSTablesPerReadGuardrail
     {
         private final boolean applies = trackWarnings && !SchemaConstants.isSystemKeyspace(metadata().keyspace);
-        private final int warnThreshold = Guardrails.CONFIG_PROVIDER.getOrCreate(null).getSSTablesPerReadWarnThreshold();
-        private final int failThreshold = Guardrails.CONFIG_PROVIDER.getOrCreate(null).getSSTablesPerReadFailThreshold();
-
-        boolean fails(int sstables)
-        {
-            return applies && failThreshold > 0 && sstables > failThreshold;
-        }
+        private boolean logged;
 
         /**
          * Aborts the local read on the replica when a client read exceeds the fail threshold, reporting
          * the abort to the coordinator via {@link MessageParams}.
          */
-        void failIf(int sstables)
+        void failIfTooMany(int sstables)
         {
             if (fails(sstables))
             {
+                maybeLog(sstables);
                 String msg = String.format("Query %s attempted to read from %d SSTables in a single local read, " +
                                            "but max allowed is %s; query aborted (see sstables_per_read_fail_threshold)",
-                                           toCQLString(), sstables, failThreshold);
+                                           toCQLString(), sstables, Guardrails.CONFIG_PROVIDER.getOrCreate(null).getSSTablesPerReadFailThreshold());
                 Tracing.trace(msg);
                 MessageParams.remove(ParamType.TOO_MANY_SSTABLES_WARN);
                 MessageParams.add(ParamType.TOO_MANY_SSTABLES_FAIL, sstables);
@@ -816,10 +807,25 @@ public abstract class ReadCommand extends AbstractReadQuery
             }
         }
 
-        void warnIf(int sstables)
+        void warnIfTooMany(int sstables)
         {
-            if (applies && warnThreshold > 0 && sstables > warnThreshold && !fails(sstables))
+            maybeLog(sstables);
+            if (applies && Guardrails.sstablesPerRead.warnsOn(sstables, null) && !fails(sstables))
                 MessageParams.add(ParamType.TOO_MANY_SSTABLES_WARN, sstables);
+        }
+
+        private boolean fails(int sstables)
+        {
+            return applies && Guardrails.sstablesPerRead.failsOn(sstables, null);
+        }
+
+        private void maybeLog(int sstables)
+        {
+            if (!logged && Guardrails.sstablesPerRead.warnsOn(sstables, null))
+            {
+                logged = true;
+                noSpamLogger.info("The following query '{}' has read {} SSTables.", toCQLString(), sstables);
+            }
         }
     }
 

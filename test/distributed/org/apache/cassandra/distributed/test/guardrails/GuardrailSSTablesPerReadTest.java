@@ -35,6 +35,7 @@ import org.apache.cassandra.distributed.api.Feature;
 import org.apache.cassandra.distributed.api.IIsolatedExecutor;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.exceptions.TooManySSTablesReadAbortException;
+import org.apache.cassandra.service.CacheService;
 import org.apache.cassandra.service.ClientWarn;
 import org.apache.cassandra.service.QueryState;
 import org.apache.cassandra.service.reads.thresholds.CoordinatorWarnings;
@@ -50,8 +51,6 @@ import static org.junit.Assert.assertNull;
  * Distributed test for the {@code sstables_per_read} guardrail (CASSANDRA-21478): a single local read
  * that touches more than the warn/fail number of SSTables warns the client (warn) or aborts the read
  * on the replica and rejects it to the client (fail). Internal reads are never aborted.
- *
- * The keyspace is recreated before each test so the per-keyspace warn/abort metrics are isolated.
  */
 public class GuardrailSSTablesPerReadTest extends TestBaseImpl
 {
@@ -64,7 +63,8 @@ public class GuardrailSSTablesPerReadTest extends TestBaseImpl
     {
         cluster = Cluster.build(2)
                          .withConfig(c -> c.with(Feature.GOSSIP, Feature.NATIVE_PROTOCOL)
-                                           .set("read_thresholds_enabled", "true"))
+                                           .set("read_thresholds_enabled", "true")
+                                           .set("row_cache_size", "16MiB"))
                          .start();
     }
 
@@ -81,8 +81,7 @@ public class GuardrailSSTablesPerReadTest extends TestBaseImpl
         cluster.schemaChange("DROP KEYSPACE IF EXISTS " + KEYSPACE);
         init(cluster);
         cluster.schemaChange(format("CREATE TABLE %s.%s (k int, c int, v int, PRIMARY KEY (k, c))", KEYSPACE, TABLE));
-        cluster.forEach(i -> i.acceptsOnInstance((IIsolatedExecutor.SerializableBiConsumer<String, String>) (ks, tb) ->
-            Keyspace.open(ks).getColumnFamilyStore(tb).disableAutoCompaction()).accept(KEYSPACE, TABLE));
+        disableCompaction(cluster, KEYSPACE, TABLE);
     }
 
     @Test
@@ -119,6 +118,24 @@ public class GuardrailSSTablesPerReadTest extends TestBaseImpl
                                 .contains("sstables_per_read_fail_threshold");
         // a failing read must not also emit a warning
         assertWarnAborts(0, 1);
+    }
+
+    @Test
+    public void testRowCachePopulationFailThreshold()
+    {
+        // A row cache miss reads the whole partition with an internal command to populate the cache.
+        cluster.schemaChange(format("ALTER TABLE %s.%s WITH caching = {'keys': 'ALL', 'rows_per_partition': 'ALL'}",
+                                    KEYSPACE, TABLE));
+        setThresholds(2, 5);
+
+        // 6 SSTables for partition 0 -> above fail (5)
+        flushPartition(0, 6);
+        String abortMessage = clientReadAbortMessage(format("SELECT * FROM %s.%s WHERE k = 0", KEYSPACE, TABLE));
+        assertNotNull("expected the read to be aborted", abortMessage);
+        assertThat(abortMessage).contains("SSTables in a single local read")
+                                .contains("sstables_per_read_fail_threshold");
+        assertWarnAborts(0, 1);
+        cluster.forEach(i -> assertEquals(0, (int) i.callOnInstance(() -> CacheService.instance.rowCache.size())));
     }
 
     @Test
