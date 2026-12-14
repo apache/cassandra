@@ -88,6 +88,9 @@ Upgrading
       that validates the whole table definition, such as ALTER TABLE ... ADD, it rejects the change for any table
       that sets the option. Before downgrading, remove the option from those tables with ALTER TABLE ... WITH
       compaction = {...} listing the other options only. (CASSANDRA-21615)
+    - ADD IDENTITY now requires ALTER permission on the target role, in addition to CREATE on ALL ROLES, unless
+      the target is the caller's own role. Creators of a role are granted ALTER on it automatically. Roles that
+      bind identities to other existing roles must be granted ALTER on those roles. (CASSANDRA-21969)
 
 5.0.9
 =====
