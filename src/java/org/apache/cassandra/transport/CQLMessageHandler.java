@@ -821,17 +821,24 @@ public class CQLMessageHandler<M extends Message> extends AbstractMessageHandler
         @Override
         protected void onComplete()
         {
-            if (tooBig)
-                // we haven't accuired a capacity for too big messages to release it
-                handleError(buildOversizedCQLMessageException(header.bodySizeInBytes), header);
-            else if (overload != Overload.NONE)
-                if (overload == Overload.BYTES_IN_FLIGHT)
-                    // we haven't accuired a capacity successfully to release it
-                    handleError(buildOverloadedException(endpointReserveCapacity, globalReserveCapacity, requestRateLimiter, overload), header);
-                else
-                    handleErrorAndRelease(buildOverloadedException(endpointReserveCapacity, globalReserveCapacity, requestRateLimiter, overload), header);
-            else if (!isCorrupt)
-                processRequest(assembleFrame(), backpressure);
+            try
+            {
+                if (tooBig)
+                    // we haven't accuired a capacity for too big messages to release it
+                    handleError(buildOversizedCQLMessageException(header.bodySizeInBytes), header);
+                else if (overload != Overload.NONE)
+                    if (overload == Overload.BYTES_IN_FLIGHT)
+                        // we haven't accuired a capacity successfully to release it
+                        handleError(buildOverloadedException(endpointReserveCapacity, globalReserveCapacity, requestRateLimiter, overload), header);
+                    else
+                        handleErrorAndRelease(buildOverloadedException(endpointReserveCapacity, globalReserveCapacity, requestRateLimiter, overload), header);
+                else if (!isCorrupt)
+                    processRequest(assembleFrame(), backpressure);
+            }
+            finally
+            {
+                releaseBuffers();
+            }
         }
 
         @Override
