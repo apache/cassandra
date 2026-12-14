@@ -1573,11 +1573,11 @@ public abstract class SSTableReader extends SSTable implements UnfilteredSource,
     public abstract boolean mayContainAssumingKeyIsInRange(DecoratedKey key);
 
     /**
-     * Returns {@code true} when the Bloom filter may contain the provided key or is not informative. A
-     * {@code false} result means this SSTable can be skipped. Implementations without an informative Bloom filter
-     * must return {@code true}.
+     * Checks whether the Bloom filter may contain the provided key. Returns {@code true} when the key may be present
+     * or when no informative Bloom filter is available. When the Bloom filter proves the key is absent, notifies
+     * {@code listener} (updating Bloom filter statistics and emitting skip trace events) and returns {@code false}.
      */
-    public boolean bloomFilterMightContain(DecoratedKey key, SSTableReadsListener listener)
+    public boolean checkBloomFilterOrNotifySkipped(DecoratedKey key, SSTableReadsListener listener)
     {
         return true;
     }

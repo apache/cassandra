@@ -75,9 +75,9 @@ public abstract class SSTableReaderWithFilter extends SSTableReader
     }
 
     @Override
-    public boolean bloomFilterMightContain(DecoratedKey key, SSTableReadsListener listener)
+    public boolean checkBloomFilterOrNotifySkipped(DecoratedKey key, SSTableReadsListener listener)
     {
-        if (!filter.isInformative() || filter.isPresent(key))
+        if (!filter.isInformative() || isPresentInFilter(key))
             return true;
 
         notifySkipped(SSTableReadsListener.SkippingReason.BLOOM_FILTER, listener, Operator.EQ, true);
