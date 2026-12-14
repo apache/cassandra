@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.Assert;
 import org.junit.BeforeClass;
@@ -280,6 +281,24 @@ public class SEPExecutorTest
             LocalAwareExecutorPlus executor = sharedPool.newExecutor(1, "TEST", "TEST");
             assertThat(executor).isInstanceOf(LocalAwareExecutorPlus.class);
             checkLocalStateIsPropagated(executor);
+        }
+        finally
+        {
+            sharedPool.shutdownAndWait(1, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    public void testMaybeExecuteImmediatelyCountsCompletedTask() throws InterruptedException, TimeoutException
+    {
+        SharedExecutorPool sharedPool = new SharedExecutorPool("TestPool");
+        try
+        {
+            LocalAwareExecutorPlus executor = sharedPool.newExecutor(1, "TEST", "TEST");
+            AtomicReference<Thread> ranOn = new AtomicReference<>();
+            executor.maybeExecuteImmediately(() -> ranOn.set(Thread.currentThread()));
+            assertThat(ranOn.get()).isSameAs(Thread.currentThread());
+            assertThat(executor.getCompletedTaskCount()).isEqualTo(1);
         }
         finally
         {

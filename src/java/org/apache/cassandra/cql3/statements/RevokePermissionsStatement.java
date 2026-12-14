@@ -50,7 +50,7 @@ public class RevokePermissionsStatement extends PermissionsManagementStatement
 
         // We want to warn the client if all the specified permissions have not been revoked and the client did
         // not specify ALL in the query.
-        if (!revoked.equals(permissions) && !permissions.equals(Permission.ALL))
+        if (!revoked.equals(permissions) && !permissions.equals(resource.applicablePermissions()))
         {
             String permissionsStr = permissions.stream()
                                                .filter(permission -> !revoked.contains(permission))

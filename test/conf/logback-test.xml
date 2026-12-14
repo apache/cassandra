@@ -47,8 +47,9 @@
     <encoder>
       <pattern>%-5level [%thread] %date{"yyyy-MM-dd'T'HH:mm:ss,SSS", UTC} %F:%L - %msg%n</pattern>
     </encoder>
+    <!-- DEBUG is only written to FILE; stdout is buffered in memory by ant and can OOM the test JVM -->
     <filter class="ch.qos.logback.classic.filter.ThresholdFilter">
-      <level>DEBUG</level>
+      <level>INFO</level>
     </filter>
   </appender>
 

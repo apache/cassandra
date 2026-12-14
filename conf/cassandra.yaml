@@ -1124,6 +1124,19 @@ native_transport_allow_older_protocols: true
 # Min unit: ms
 # native_transport_idle_timeout: 60000ms
 
+# Controls the maximum time allowed for a native transport connection to reach READY.
+# The timeout starts when the TCP connection is established, includes TLS negotiation
+# if enabled, and covers protocol startup and authentication. Connections that do not
+# reach READY within this period are closed, regardless of connection activity.
+# The connection is closed without an error being sent to the client, which sees only
+# a closed connection. Closed connections are counted in the AuthTimeout client metric.
+#
+# Authentication timeouts are enabled by default (15000ms). Set to 0ms to disable.
+# The timeout can be changed at runtime via JMX (StorageServiceMBean), the new value
+# applies to connections established after the change.
+# Min unit: ms
+# native_transport_auth_timeout: 15000ms
+
 # When enabled, limits the number of native transport requests dispatched for processing per second.
 # Behavior once the limit has been breached depends on the value of THROW_ON_OVERLOAD specified in
 # the STARTUP message sent by the client during connection establishment. (See section "4.1.1. STARTUP"
@@ -1434,6 +1447,15 @@ request_timeout: 10000ms
 # which picks up the OS default and configure the net.ipv4.tcp_retries2 sysctl to be ~8.
 # Min unit: ms
 # internode_tcp_user_timeout: 30000ms
+
+# Maximum number of outbound internode TCP connections this Cassandra instance will
+# initiate per second, across all peers (messaging and streaming). Every attempt counts,
+# including reconnects, SSL fallback attempts and messaging-version retries.
+# Connections over the limit are delayed, not rejected. The startup wait
+# (block_for_peers_timeout_in_secs) is extended automatically to account for the delay.
+# Can be changed at runtime via JMX (StorageService). Set to 0 or less to disable.
+# Default is 0 (disabled).
+# internode_max_outbound_connections_per_second: 0
 
 # The amount of time unacknowledged data is allowed on a streaming connection.
 # The default is 5 minutes. Increase it or set it to 0 in order to increase the timeout.

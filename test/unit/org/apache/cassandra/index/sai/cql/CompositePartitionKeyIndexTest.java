@@ -18,6 +18,10 @@
 package org.apache.cassandra.index.sai.cql;
 
 import java.math.BigInteger;
+import java.util.HashSet;
+import java.util.Set;
+
+import com.datastax.driver.core.Row;
 
 import org.junit.Test;
 
@@ -31,6 +35,8 @@ import org.apache.cassandra.db.marshal.UUIDType;
 import org.apache.cassandra.distributed.test.cql3.SingleNodeTableWalkTest;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.utils.ByteBufferUtil;
+
+import static org.junit.Assert.assertEquals;
 
 public class CompositePartitionKeyIndexTest extends SAITester
 {
@@ -282,6 +288,100 @@ public class CompositePartitionKeyIndexTest extends SAITester
 
             assertEmpty(execute("SELECT * FROM %s WHERE k2 = ? AND v CONTAINS ? ALLOW FILTERING", 1, 7));
         });
+    }
+
+    /**
+     * Originally discovered by {@link SingleNodeTableWalkTest}: a row that only exists through a dropped column is
+     * gone from storage, but its index key remains. With a page size of 1, SAI reads one key at a time, so that empty
+     * row starts the partition and the partition's column set is empty, failing serialization of the next live row
+     * with {@code IllegalStateException: [v0] is not a subset of []}.
+     */
+    @Test
+    public void testDroppedColumnOnlyRowWithPageSizeOne() throws Throwable
+    {
+        createTableWithV1OnlyRow(1);
+        alterTable("ALTER TABLE %s DROP v1");
+        beforeAndAfterFlush(() -> assertRowsNet(executeNetWithPaging("SELECT * FROM %s WHERE pk0 = 1", 1),
+                                                row(1, 1, 1, "a"), row(1, 1, 0, "a")));
+    }
+
+    @Test
+    public void testDroppedColumnOnlyRowWithPageSizeOneMultiplePartitions() throws Throwable
+    {
+        createTableWithV1OnlyRow(1, 2);
+        alterTable("ALTER TABLE %s DROP v1");
+
+        // partitions come back in token order, so compare ignoring order
+        beforeAndAfterFlush(() -> {
+            Set<String> rows = new HashSet<>();
+            for (Row row : executeNetWithPaging("SELECT pk1, ck, v0 FROM %s WHERE pk0 = 1", 1))
+                rows.add(row.getInt("pk1") + ":" + row.getInt("ck") + ':' + row.getString("v0"));
+            assertEquals(Set.of("1:1:a", "1:0:a", "2:1:a", "2:0:a"), rows);
+        });
+    }
+
+    @Test
+    public void testDroppedColumnOnlyRowWithLimitOne() throws Throwable
+    {
+        createTableWithV1OnlyRow(1);
+        alterTable("ALTER TABLE %s DROP v1");
+        beforeAndAfterFlush(() -> assertRowsNet(executeNetWithPaging("SELECT * FROM %s WHERE pk0 = 1 LIMIT 1", 100),
+                                                row(1, 1, 1, "a")));
+    }
+
+    @Test
+    public void testDroppedColumnOnlyRowWithPerPartitionLimit() throws Throwable
+    {
+        createTableWithV1OnlyRow(1);
+        alterTable("ALTER TABLE %s DROP v1");
+        beforeAndAfterFlush(() -> assertRowsNet(executeNetWithPaging("SELECT * FROM %s WHERE pk0 = 1 PER PARTITION LIMIT 963", 1),
+                                                row(1, 1, 1, "a"), row(1, 1, 0, "a")));
+    }
+
+    @Test
+    public void testDroppedColumnOnlyRowWithLargePageSize() throws Throwable
+    {
+        createTableWithV1OnlyRow(1);
+        alterTable("ALTER TABLE %s DROP v1");
+        beforeAndAfterFlush(() -> assertRowsNet(executeNetWithPaging("SELECT * FROM %s WHERE pk0 = 1", 100),
+                                                row(1, 1, 1, "a"), row(1, 1, 0, "a")));
+    }
+
+    @Test
+    public void testColumnOnlyRowWithPageSizeOneWithoutDrop() throws Throwable
+    {
+        createTableWithV1OnlyRow(1);
+        beforeAndAfterFlush(() -> assertRowsNet(executeNetWithPaging("SELECT * FROM %s WHERE pk0 = 1", 1),
+                                                row(1, 1, 1000, null, "x"), row(1, 1, 1, "a", "b"), row(1, 1, 0, "a", "b")));
+    }
+
+    @Test
+    public void testDroppedColumnOnlyRowWithRegularColumnIndexAndPageSizeOne() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk0 int, pk1 int, ck int, v0 text, v1 text, PRIMARY KEY ((pk0, pk1), ck)) WITH CLUSTERING ORDER BY (ck DESC)");
+        disableCompaction(KEYSPACE);
+        createIndex("CREATE INDEX ON %s(v0) USING 'sai'");
+        writeRowsWithV1OnlyRow(1);
+        alterTable("ALTER TABLE %s DROP v1");
+
+        beforeAndAfterFlush(() -> assertRowsNet(executeNetWithPaging("SELECT * FROM %s WHERE v0 = 'a'", 1),
+                                                row(1, 1, 1, "a"), row(1, 1, 0, "a")));
+    }
+
+    private void writeRowsWithV1OnlyRow(int pk1)
+    {
+        execute("INSERT INTO %s (pk0, pk1, ck, v0, v1) VALUES (1, ?, 0, 'a', 'b')", pk1);
+        execute("INSERT INTO %s (pk0, pk1, ck, v0, v1) VALUES (1, ?, 1, 'a', 'b')", pk1);
+        execute("UPDATE %s SET v1 = 'x' WHERE pk0 = 1 AND pk1 = ? AND ck = 1000", pk1);
+    }
+
+    private void createTableWithV1OnlyRow(int... pk1s)
+    {
+        createTable("CREATE TABLE %s (pk0 int, pk1 int, ck int, v0 text, v1 text, PRIMARY KEY ((pk0, pk1), ck)) WITH CLUSTERING ORDER BY (ck DESC)");
+        disableCompaction(KEYSPACE);
+        createIndex("CREATE INDEX ON %s(pk0) USING 'sai'");
+        for (int pk1 : pk1s)
+            writeRowsWithV1OnlyRow(pk1);
     }
 
     private Object[] expectedRow(int index)

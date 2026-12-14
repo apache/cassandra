@@ -95,6 +95,7 @@ public class ExceptionHandlers
 
                     Envelope response = errorMessage.encode(version, streamId);
                     FrameEncoder.Payload payload = allocator.allocate(true, CQLMessageHandler.envelopeSize(response.header));
+                    boolean writeInitiated = false;
                     try
                     {
                         response.encodeInto(payload.buffer);
@@ -115,11 +116,13 @@ public class ExceptionHandlers
                         //    correctly-decoded earlier.
                         if (isFatal)
                             promise.addListener(future -> ctx.close());
+                        writeInitiated = true;
                         ctx.writeAndFlush(payload, promise);
                     }
                     finally
                     {
-                        payload.release();
+                        if (!writeInitiated)
+                            payload.release();
                     }
                 }
                 finally

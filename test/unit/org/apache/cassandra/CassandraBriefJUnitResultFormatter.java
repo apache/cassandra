@@ -169,26 +169,17 @@ public class CassandraBriefJUnitResultFormatter implements JUnitResultFormatter,
         sb.append(StringUtils.LINE_SEP);
         sb.append(StringUtils.LINE_SEP);
 
-        // append the err and output streams to the log
-        if (!keepBriefBrief && systemOutput != null && systemOutput.length() > 0) {
-            sb.append("------------- Standard Output ---------------")
-                    .append(StringUtils.LINE_SEP)
-                    .append(systemOutput)
-                    .append("------------- ---------------- ---------------")
-                    .append(StringUtils.LINE_SEP);
-        }
-
-        if (!keepBriefBrief && systemError != null && systemError.length() > 0) {
-            sb.append("------------- Standard Error -----------------")
-                    .append(StringUtils.LINE_SEP)
-                    .append(systemError)
-                    .append("------------- ---------------- ---------------")
-                    .append(StringUtils.LINE_SEP);
-        }
-
         if (output != null) {
             try {
                 output.write(sb.toString());
+                // Stream stdout/stderr straight to the writer: copying them into sb first needs ~2x their size in heap
+                // and OOMs the forked JVM after the suite when a test logs tens of MB.
+                // see CASSANDRA-21932
+                if (!keepBriefBrief)
+                {
+                    writeStream("------------- Standard Output ---------------", systemOutput);
+                    writeStream("------------- Standard Error -----------------", systemError);
+                }
                 resultWriter.close();
                 output.write(results.toString());
             } catch (IOException ex) {
@@ -204,6 +195,18 @@ public class CassandraBriefJUnitResultFormatter implements JUnitResultFormatter,
                 }
             }
         }
+    }
+
+    private void writeStream(String header, String content) throws IOException
+    {
+        if (content == null || content.isEmpty())
+            return;
+
+        output.write(header);
+        output.write(StringUtils.LINE_SEP);
+        output.write(content);
+        output.write("------------- ---------------- ---------------");
+        output.write(StringUtils.LINE_SEP);
     }
 
     /**

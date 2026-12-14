@@ -1,5 +1,6 @@
 7.0
  * Reduce single-partition read allocations with an early Bloom filter check (CASSANDRA-21796)
+ * Fix incorrect client warnings on GRANT ALL/ REVOKE ALL; Add stateful test for authorization (CASSANDRA-21837)
  * Improve algorithmic complexity for finding intersecting SSTables for LCS compaction candidates (CASSANDRA-21605)
  * Clarify off-heap OOM error message in JVMStabilityInspector (CASSANDRA-19831)
  * FQLTool Replay support for full set of login options (CASSANDRA-17559)
@@ -16,6 +17,11 @@
  * Allow nodetool garbagecollect to take a user defined list of SSTables (CASSANDRA-16767)
  * Add a guardrail for misprepared statements (CASSANDRA-21139)
 Merged from 6.0:
+ * Shut down the Java UDF executor without initializing JavaBasedUDFunction (CASSANDRA-21955)
+ * Add configurable outbound internode TCP connection rate limiter (CASSANDRA-21849)
+ * Store the messaging version and ballot inside system.paxos proposal and most_recent_commit blobs (CASSANDRA-21893)
+ * Do not abort the Ref strong-reference leak detector on unreadable fields (CASSANDRA-21880)
+ * Evaluate constraints also on static columns (CASSANDRA-21915)
  * Fix equals and hashCode of column constraints and document removal of custom constraint providers with TCM (CASSANDRA-21879)
  * Move the metadata snapshot trigger task off nonPeriodicTasks (CASSANDRA-21855)
  * Accord: TTLs are zero-initialised and not set at execution time, so data is immediately expired (CASSANDRA-21728)
@@ -97,6 +103,11 @@ Merged from 6.0:
  * Avoid megamorphic calls when serializing and deserializing fixed-length values (CASSANDRA-21536)
  * Avoid megamorphic calls for Cell.timestamp/ttl/path/localDeletionTimeAsUnsignedInt methods (CASSANDRA-21526)
 Merged from 5.0:
+ * Republish local index status map when gossip is re-enabled (CASSANDRA-21950)
+ * Various fixes for local SAI query path post-filtering and SSTable reference bookkeeping (CASSANDRA-21926)
+ * ADD IDENTITY should check inherited superuser status of the target role (CASSANDRA-21922)
+ * Repair open range tombstones when blocking read repair stops before their end (CASSANDRA-21914)
+ * Add configurable authentication timeout for native transport connections (CASSANDRA-21756)
  * Assorted fixes for SAI replica reconciliation with multi-cell collections and range tombstones (CASSANDRA-21897)
  * Harden client STARTUP options (CASSANDRA-21755)
  * Assorted fixes for post-filtering on collection elements and inet columns (CASSANDRA-21863)
@@ -124,10 +135,14 @@ Merged from 5.0:
  * Fix ThreadLocalReadAheadBuffer#fill() to throw a CorruptBlockException if chunk metadata and file size are out of sync (CASSANDRA-21519)
  * Fix memtable on-heap accounting drift in BTree.update and BTreeRow.merge (CASSANDRA-21472)
 Merged from 4.1:
+ * Update dtest-api to 0.0.19 to fix signer mismatch for classes from signed jars in simulator tests (CASSANDRA-21801)
+ * Count tasks SEPExecutor.maybeExecuteImmediately runs on the calling thread as completed (CASSANDRA-21927)
  * Do not count hard links in disk usage guardrail (CASSANDRA-21883)
  * Fix races deleting CDC files and commit log segments (CASSANDRA-19039)
  * PreV5Handlers.toFlushItem may leak memory on disconnected channel (CASSANDRA-21766)
 Merged from 4.0:
+ * Release error frame payload once in PostV5 exception handler (CASSANDRA-21929)
+ * Verify that the decompressed length matches the frame header in FrameDecoderLZ4 (CASSANDRA-21921)
  * Do not reset load time for hot reloaded certificates until they have been successfully loaded (CASSANDRA-21490)
  * Prepared statement metadata no longer reports slice bind markers on a partition key as partition key bind indexes (CASSANDRA-21740)
  * Delete SSTable files in order of last-updated timestamp (CASSANDRA-21649)

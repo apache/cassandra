@@ -131,6 +131,11 @@ public class InstanceConfig implements IInstanceConfig
                 .set("index_summary_capacity", "50MiB")
                 .set("counter_cache_size", "50MiB")
                 .set("key_cache_size", "50MiB")
+                // buffer pools default to a fraction of maxMemory per instance, and all instances share the JVM's direct memory
+                .set("file_cache_size", "32MiB")
+                .set("networking_cache_size", "16MiB")
+                // read-ahead buffers are allocated per scan outside the pools
+                .set("compressed_read_ahead_buffer_size", "64KiB")
                 .set("commitlog_disk_access_mode", "legacy");
         if (CassandraRelevantProperties.DTEST_JVM_DTESTS_USE_LATEST.getBoolean())
         {
@@ -369,15 +374,22 @@ public class InstanceConfig implements IInstanceConfig
 
     public InstanceConfig forVersion(Semver version)
     {
-        // Versions before 4.0 need to set 'seed_provider' without specifying the port
-        // Versions before 5.0 need to set 'endpoint_snitch', not initial_location_provider + node_proximity
-        if (version.compareTo(UpgradeTestBase.v60) >= 0)
+        if (version.compareTo(UpgradeTestBase.v70) >= 0)
             return this;
 
         InstanceConfig config = new InstanceConfig(this);
-        config.remove("initial_location_provider");
-        config.remove("node_proximity");
-        config.set("endpoint_snitch", "org.apache.cassandra.distributed.impl.DistributedTestSnitch");
+        // Versions before 7.0 either don't have compressed_read_ahead_buffer_size or enforce a 256KiB minimum
+        if ("64KiB".equals(config.get("compressed_read_ahead_buffer_size")))
+            config.remove("compressed_read_ahead_buffer_size");
+
+        // Versions before 4.0 need to set 'seed_provider' without specifying the port
+        // Versions before 6.0 need to set 'endpoint_snitch', not initial_location_provider + node_proximity
+        if (version.compareTo(UpgradeTestBase.v60) < 0)
+        {
+            config.remove("initial_location_provider");
+            config.remove("node_proximity");
+            config.set("endpoint_snitch", "org.apache.cassandra.distributed.impl.DistributedTestSnitch");
+        }
 
         return config;
     }

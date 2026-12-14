@@ -96,7 +96,6 @@ import org.apache.cassandra.config.Config.PaxosStatePurging;
 import org.apache.cassandra.config.Converters;
 import org.apache.cassandra.config.DataStorageSpec;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.cql3.QueryHandler;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
@@ -224,7 +223,6 @@ import org.apache.cassandra.utils.ExecutorUtils;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.MBeanWrapper;
-import org.apache.cassandra.utils.MD5Digest;
 import org.apache.cassandra.utils.OutputHandler;
 import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.Throwables;
@@ -583,6 +581,9 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
             Gossiper.instance.forceNewerGeneration();
             Gossiper.instance.start((int) (currentTimeMillis() / 1000), true);
+
+            // Publish any index status changes made while gossip was disabled
+            IndexStatusManager.instance.republishLocalIndexStatus();
         }
     }
 
@@ -1264,6 +1265,19 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     public int getInternodeStreamingTcpUserTimeoutInMS()
     {
         return DatabaseDescriptor.getInternodeStreamingTcpUserTimeoutInMS();
+    }
+
+    public void setInternodeMaxOutboundConnectionsPerSecond(int value)
+    {
+        int existing = DatabaseDescriptor.getInternodeMaxOutboundConnectionsPerSecond();
+        MessagingService.instance().socketFactory.updateOutboundConnectionRateLimiter(value);
+        DatabaseDescriptor.setInternodeMaxOutboundConnectionsPerSecond(value);
+        logger.info("Set internode max outbound connections per second from {} to {}", existing, value);
+    }
+
+    public int getInternodeMaxOutboundConnectionsPerSecond()
+    {
+        return DatabaseDescriptor.getInternodeMaxOutboundConnectionsPerSecond();
     }
 
     public void setCounterWriteRpcTimeout(long value)
@@ -2823,14 +2837,6 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         }
         logger.info("Completed {} with status {}", OperationType.UPGRADE_SSTABLES, status);
         return status.statusCode;
-    }
-
-    public List<Pair<String, String>> getPreparedStatements()
-    {
-        List<Pair<String, String>> statements = new ArrayList<>();
-        for (Entry<MD5Digest, QueryHandler.Prepared> e : QueryProcessor.instance.getPreparedStatements().entrySet())
-            statements.add(Pair.create(e.getKey().toString(), e.getValue().rawCQLStatement));
-        return statements;
     }
 
     @Override
@@ -5811,6 +5817,20 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     public void setNativeTransportTimeoutMillis(long deadlineMillis)
     {
         DatabaseDescriptor.setNativeTransportTimeout(deadlineMillis, MILLISECONDS);
+    }
+
+    @Override
+    public long getNativeTransportAuthTimeoutMillis()
+    {
+        return DatabaseDescriptor.nativeTransportAuthTimeout();
+    }
+
+    @Override
+    public void setNativeTransportAuthTimeoutMillis(long timeoutMillis)
+    {
+        long previous = DatabaseDescriptor.nativeTransportAuthTimeout();
+        DatabaseDescriptor.setNativeTransportAuthTimeout(timeoutMillis);
+        logger.info("Changed native_transport_auth_timeout from {}ms to {}ms", previous, timeoutMillis);
     }
 
     @Override

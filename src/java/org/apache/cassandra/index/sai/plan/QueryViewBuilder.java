@@ -20,9 +20,7 @@ package org.apache.cassandra.index.sai.plan;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.apache.cassandra.db.ColumnFamilyStore;
@@ -80,9 +78,9 @@ public class QueryViewBuilder
     public static class QueryView implements AutoCloseable
     {
         public final Collection<QueryExpressionView> view;
-        public final Set<SSTableIndex> referencedIndexes;
+        public final List<SSTableIndex> referencedIndexes;
 
-        public QueryView(Collection<QueryExpressionView> view, Set<SSTableIndex> referencedIndexes)
+        public QueryView(Collection<QueryExpressionView> view, List<SSTableIndex> referencedIndexes)
         {
             this.view = view;
             this.referencedIndexes = referencedIndexes;
@@ -98,7 +96,7 @@ public class QueryViewBuilder
 
     protected QueryView build()
     {
-        Set<SSTableIndex> referencedIndexes = new HashSet<>();
+        List<SSTableIndex> referencedIndexes = new ArrayList<>();
         while (true)
         {
             referencedIndexes.clear();
@@ -114,7 +112,7 @@ public class QueryViewBuilder
             }
 
             if (failed)
-                referencedIndexes.forEach(SSTableIndex::release);
+                referencedIndexes.forEach(SSTableIndex::releaseQuietly);
             else
                 return new QueryView(view, referencedIndexes);
         }
