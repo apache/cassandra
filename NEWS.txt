@@ -77,6 +77,9 @@ New features
 
 Upgrading
 ---------
+    - native_transport_max_message_size_in_bytes, the 4.0 name of native_transport_max_message_size, is accepted as a
+      deprecated name and read in bytes. 4.0 does not accept native_transport_max_message_size, so keep the old name
+      while a rollback to 4.0 is possible. (CASSANDRA-21956)
     - The hostname column in system_views.clients will no longer perform a reverse DNS lookup and will instead
       return the same value as the address column. This avoids the risk of client connections overwhelming
       DNS. (CASSANDRA-21539)

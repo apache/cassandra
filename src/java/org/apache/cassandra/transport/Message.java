@@ -120,7 +120,7 @@ public abstract class Message
 
         public static Type fromOpcode(int opcode, Direction direction)
         {
-            if (opcode >= opcodeIdx.length)
+            if (opcode < 0 || opcode >= opcodeIdx.length)
                 throw new ProtocolException(String.format("Unknown opcode %d", opcode));
             Type t = opcodeIdx[opcode];
             if (t == null)
@@ -333,10 +333,10 @@ public abstract class Message
         EnumSet<Envelope.Header.Flag> flags = EnumSet.noneOf(Envelope.Header.Flag.class);
         @SuppressWarnings("unchecked")
         Codec<Message> codec = (Codec<Message>)this.type.codec;
+        ByteBuf body = null;
         try
         {
             int messageSize = codec.encodedSize(this, version);
-            ByteBuf body;
             if (this instanceof Response)
             {
                 Response message = (Response)this;
@@ -397,15 +397,7 @@ public abstract class Message
                 }
             }
 
-            try
-            {
-                codec.encode(this, body, version);
-            }
-            catch (Throwable e)
-            {
-                body.release();
-                throw e;
-            }
+            codec.encode(this, body, version);
 
             // if the driver attempted to connect with a protocol version lower than the minimum supported
             // version, respond with a protocol error message with the correct message header for that version
@@ -420,6 +412,8 @@ public abstract class Message
         }
         catch (Throwable e)
         {
+            if (body != null)
+                body.release();
             throw ErrorMessage.wrap(e, streamId);
         }
     }

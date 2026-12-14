@@ -31,6 +31,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.net.FrameEncoder;
 import org.apache.cassandra.transport.messages.QueryMessage;
+import org.apache.cassandra.transport.messages.ResultMessage;
 import org.assertj.core.api.Assertions;
 
 public class MessageSizeLimitTest extends NativeProtocolLimitsTestBase
@@ -69,6 +70,30 @@ public class MessageSizeLimitTest extends NativeProtocolLimitsTestBase
                    // we send one more message to check that the server continues to process new messages in the opened connection
                    QueryMessage queryMessage = queryMessage(NORMAL_MESSAGE_SIZE);
                    client.execute(queryMessage);
+               }
+        );
+    }
+
+    @Test
+    public void receiveResponseWithSizeMoreThanMaxMessageSize()
+    {
+        // the limit applies to requests, not to a response in a single frame that a client receives
+        int valueSize = FrameEncoder.Payload.MAX_SIZE / 2;
+        runClientLogic((client) ->
+               {
+                   client.execute(queryMessage(valueSize));
+                   DatabaseDescriptor.setNativeTransportMaxMessageSizeInBytes(valueSize / 2);
+                   try
+                   {
+                       QueryMessage select = new QueryMessage("SELECT v FROM " + KEYSPACE + ".atable WHERE pk = 1", queryOptions());
+                       Message.Response response = client.execute(select);
+                       Assertions.assertThat(response).isInstanceOf(ResultMessage.Rows.class);
+                       Assertions.assertThat(((ResultMessage.Rows) response).result.size()).isEqualTo(1);
+                   }
+                   finally
+                   {
+                       DatabaseDescriptor.setNativeTransportMaxMessageSizeInBytes(MAX_CQL_MESSAGE_SIZE);
+                   }
                }
         );
     }
