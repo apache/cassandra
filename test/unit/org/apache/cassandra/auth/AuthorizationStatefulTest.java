@@ -38,6 +38,7 @@ import javax.annotation.Nullable;
 import com.datastax.driver.core.BatchStatement;
 import com.datastax.driver.core.ResultSet;
 import com.datastax.driver.core.Row;
+import com.datastax.driver.core.ServerSideTimestampGenerator;
 import com.datastax.driver.core.Session;
 import com.datastax.driver.core.SimpleStatement;
 import com.datastax.driver.core.Statement;
@@ -128,7 +129,7 @@ public class AuthorizationStatefulTest extends CQLTester
         ClusterMetadataTestHelper.reconfigureCms(ReplicationParams.ntsMeta(Collections.singletonMap(DatabaseDescriptor.getLocalDataCenter(), 1)));
         ServerTestUtils.markCMS();
         requireAuthentication();
-        requireNetwork();
+        requireNetwork(server -> {}, cluster -> cluster.withTimestampGenerator(ServerSideTimestampGenerator.INSTANCE));
         CassandraDaemon.getInstanceForTesting().setupVirtualKeyspaces();
         AuditLogManager.instance.initialize();
         AuditLogManager.instance.enable(DatabaseDescriptor.getAuditLoggingOptions());
