@@ -20,10 +20,11 @@ package org.apache.cassandra.db.commitlog;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.util.ArrayList;
 import java.util.Random;
 
-import org.apache.cassandra.io.util.File;
+import com.google.common.collect.ImmutableMap;
 import org.junit.Assert;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -31,15 +32,23 @@ import org.junit.runner.RunWith;
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.ParameterizedClass;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.RowUpdateBuilder;
+import org.apache.cassandra.db.commitlog.CommitLogSegment.Allocation;
+import org.apache.cassandra.db.commitlog.CommitLogSegment.CDCState;
 import org.apache.cassandra.db.compaction.CompactionManager;
 import org.apache.cassandra.db.marshal.AsciiType;
 import org.apache.cassandra.db.marshal.BytesType;
+import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.schema.KeyspaceParams;
+import org.apache.cassandra.security.EncryptionContext;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.jboss.byteman.contrib.bmunit.BMRule;
+import org.jboss.byteman.contrib.bmunit.BMRules;
 import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
 
 /**
@@ -51,6 +60,16 @@ public class CommitLogChainedMarkersTest
 {
     private static final String KEYSPACE1 = "CommitLogTest";
     private static final String STANDARD1 = "CommitLogChainedMarkersTest";
+
+    private static volatile String skipCachePath;
+    private static volatile ByteBuffer mappedBuffer;
+    private static volatile FileChannel segmentChannel;
+    private static volatile boolean mappedBufferCleaned;
+    private static volatile boolean skipCacheAfterClean;
+    private static volatile boolean skipCacheWhileChannelOpen;
+    private static volatile int skipCacheCalls;
+    private static volatile long skipCacheOffset;
+    private static volatile long skipCacheLength;
 
     @Test
     @BMRule(name = "force all calls to sync() to not flush to disk",
@@ -93,5 +112,143 @@ public class CommitLogChainedMarkersTest
             reader.readCommitLogSegment(testHandler, f, CommitLogReader.ALL_MUTATIONS, false);
 
         Assert.assertEquals(samples, testHandler.seenMutationCount());
+    }
+
+    @Test
+    @BMRules(rules = {
+        @BMRule(name = "Capture mapped buffer cleanup",
+                targetClass = "org.apache.cassandra.io.util.FileUtils",
+                targetMethod = "clean(java.nio.ByteBuffer)",
+                targetLocation = "AT EXIT",
+                action = "org.apache.cassandra.db.commitlog.CommitLogChainedMarkersTest.captureClean($1)"),
+        @BMRule(name = "Capture commit log skip cache range",
+                targetClass = "org.apache.cassandra.utils.NativeLibrary",
+                targetMethod = "trySkipCache(int, long, int, String)",
+                targetLocation = "AT ENTRY",
+                action = "org.apache.cassandra.db.commitlog.CommitLogChainedMarkersTest.captureSkipCache($2, $3, $4)")
+    })
+    public void skipCacheAfterUnmappingClosedSegment()
+    {
+        verifySkipCacheOnClose(false);
+    }
+
+    @Test
+    @BMRules(rules = {
+        @BMRule(name = "Capture mapped buffer cleanup for CDC",
+                targetClass = "org.apache.cassandra.io.util.FileUtils",
+                targetMethod = "clean(java.nio.ByteBuffer)",
+                targetLocation = "AT EXIT",
+                action = "org.apache.cassandra.db.commitlog.CommitLogChainedMarkersTest.captureClean($1)"),
+        @BMRule(name = "Capture commit log skip cache range for CDC",
+                targetClass = "org.apache.cassandra.utils.NativeLibrary",
+                targetMethod = "trySkipCache(int, long, int, String)",
+                targetLocation = "AT ENTRY",
+                action = "org.apache.cassandra.db.commitlog.CommitLogChainedMarkersTest.captureSkipCache($2, $3, $4)")
+    })
+    public void skipCacheSkippedForCDCSegment()
+    {
+        verifySkipCacheOnClose(true);
+    }
+
+    private void verifySkipCacheOnClose(boolean cdcContains)
+    {
+        DatabaseDescriptor.daemonInitialization();
+        if (cdcContains)
+            FileUtils.createDirectory(DatabaseDescriptor.getCDCLogLocation());
+
+        ParameterizedClass previousCompression = DatabaseDescriptor.getCommitLogCompression();
+        EncryptionContext previousEncryptionContext = DatabaseDescriptor.getEncryptionContext();
+        CommitLogSegment segment;
+        try
+        {
+            DatabaseDescriptor.setCommitLogCompression(null);
+            DatabaseDescriptor.setEncryptionContext(new EncryptionContext());
+            CommitLog.instance.resetConfiguration();
+            segment = CommitLogSegment.createSegment(CommitLog.instance, CommitLog.instance.segmentManager);
+        }
+        finally
+        {
+            DatabaseDescriptor.setCommitLogCompression(previousCompression);
+            DatabaseDescriptor.setEncryptionContext(previousEncryptionContext);
+            CommitLog.instance.resetConfiguration();
+        }
+
+        boolean discarded = false;
+        try
+        {
+            Assert.assertTrue(segment instanceof MemoryMappedSegment);
+            if (cdcContains)
+                segment.setCDCState(CDCState.CONTAINS);
+
+            Mutation mutation = new Mutation("ks",
+                                             DatabaseDescriptor.getPartitioner()
+                                                               .decorateKey(ByteBufferUtil.bytes("key")),
+                                             ImmutableMap.of(),
+                                             0);
+            Allocation allocation = segment.allocate(mutation, 128);
+            ByteBuffer buffer = allocation.getBuffer();
+            while (buffer.hasRemaining())
+                buffer.put((byte) 0);
+            allocation.markWritten();
+
+            skipCachePath = segment.logFile.absolutePath();
+            mappedBuffer = segment.buffer;
+            segmentChannel = segment.channel;
+            mappedBufferCleaned = false;
+            skipCacheAfterClean = false;
+            skipCacheWhileChannelOpen = false;
+            skipCacheCalls = 0;
+            skipCacheOffset = -1;
+            skipCacheLength = -1;
+
+            segment.sync(true);
+            Assert.assertEquals(0, skipCacheCalls);
+
+            segment.discard(true);
+            discarded = true;
+
+            Assert.assertTrue(mappedBufferCleaned);
+            Assert.assertFalse(segment.channel.isOpen());
+            if (cdcContains)
+            {
+                Assert.assertEquals(0, skipCacheCalls);
+            }
+            else
+            {
+                Assert.assertTrue(skipCacheAfterClean);
+                Assert.assertTrue(skipCacheWhileChannelOpen);
+                Assert.assertEquals(1, skipCacheCalls);
+                Assert.assertEquals(0, skipCacheOffset);
+                Assert.assertEquals(0, skipCacheLength);
+            }
+        }
+        finally
+        {
+            skipCachePath = null;
+            mappedBuffer = null;
+            segmentChannel = null;
+            if (!discarded)
+                segment.discard(true);
+            if (cdcContains)
+                segment.getCDCIndexFile().deleteIfExists();
+        }
+    }
+
+    public static void captureClean(ByteBuffer buffer)
+    {
+        if (buffer == mappedBuffer)
+            mappedBufferCleaned = true;
+    }
+
+    public static void captureSkipCache(long offset, long length, String path)
+    {
+        if (path.equals(skipCachePath))
+        {
+            skipCacheAfterClean = mappedBufferCleaned;
+            skipCacheWhileChannelOpen = segmentChannel != null && segmentChannel.isOpen();
+            skipCacheCalls++;
+            skipCacheOffset = offset;
+            skipCacheLength = length;
+        }
     }
 }
