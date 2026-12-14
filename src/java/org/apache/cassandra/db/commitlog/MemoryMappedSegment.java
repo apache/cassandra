@@ -102,7 +102,9 @@ public class MemoryMappedSegment extends CommitLogSegment
     protected void internalClose()
     {
         FileUtils.clean(buffer);
-        NativeLibrary.trySkipCache(fd, 0, 0, logFile.absolutePath());
+        // CDC hard-links share this inode; keep pages cached when a consumer may read soon.
+        if (getCDCState() != CDCState.CONTAINS)
+            NativeLibrary.trySkipCache(fd, 0, 0, logFile.absolutePath());
         super.internalClose();
     }
 }
