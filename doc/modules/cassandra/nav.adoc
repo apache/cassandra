@@ -10,6 +10,7 @@
 *** xref:cassandra:getting-started/configuring.adoc[]
 *** xref:cassandra:getting-started/querying.adoc[]
 *** xref:cassandra:getting-started/drivers.adoc[]
+*** xref:cassandra:getting-started/mtlsauthenticators.adoc[]
 
 *** xref:cassandra:getting-started/production.adoc[]
 

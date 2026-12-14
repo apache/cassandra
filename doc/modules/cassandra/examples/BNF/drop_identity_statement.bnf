@@ -1,0 +1,2 @@
+drop_identity_statement ::= DROP IDENTITY [ IF EXISTS ] identity_name
+identity_name ::= string
