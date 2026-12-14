@@ -30,7 +30,8 @@ a custom validator, use appropriate identity in place of `spiffe://testdomain.co
 
 *STEP 1: Add authorized users to system_auth.identity_to_roles table*
 
-Note that only users with permissions to create/modify roles can add/remove identities.
+Note that only users with permissions to create/modify roles can add/remove identities. See
+xref:cassandra:developing/cql/security.adoc#databaseIdentity[Database Identities] for the required permissions.
 Client certificates with the identities in this table will be trusted by C*.
 [source, plaintext]
 ----

@@ -337,56 +337,74 @@ Note that this statement is equivalent to xref:cassandra:developing/cql/security
 [[databaseIdentity]]
 === Database Identities
 
+Identities map client certificate identities to roles when a mutual TLS authenticator is configured
+(see xref:cassandra:getting-started/mtlsauthenticators.adoc[Getting started with mTLS authenticators]).
+A client presenting a certificate with a mapped identity is logged in as the corresponding role.
+Each identity maps to exactly one role. A role can have multiple identities.
+
 [[AddIdentityStmt]]
 ==== ADD IDENTITY
 
-_Syntax:_
+Mapping an identity to a role uses the `ADD IDENTITY` statement:
 
-[source,bnf]
-::= ADD IDENTITY [ IF NOT EXISTS ] id_name TO ROLE role_name
+[source, bnf]
+----
+include::cassandra:example$BNF/add_identity_statement.bnf[]
+----
 
 _Sample:_
 
-[source,sql]
-ADD IDENTITY 'id1' TO ROLE 'role1';
+[source,cql]
+----
+include::cassandra:example$CQL/add_identity.cql[]
+----
 
-Only a user with privileges to add roles can add identities. Unless the target role is the user's own role,
-the user must also have `ALTER` permission on the target role. Only superusers can add identities to roles with
-superuser status.
+`ADD IDENTITY` requires the client to have `CREATE` permission on `ALL ROLES` and, unless the target is
+the role with which it identified at login, `ALTER` permission on the target role. The creator of a role is
+automatically granted `ALTER` on it. Only a client with `SUPERUSER` status may add an identity to a role
+with `SUPERUSER` status, whether held directly or inherited through granted roles.
 
-Role names & Identity names should be quoted if they contain non-alphanumeric characters.
-
-[[addIdentityConditional]]
-===== Adding an identity conditionally
-
-Attempting to add an existing identity results in an invalid query
-condition unless the `IF NOT EXISTS` option is used. If the option is
-used and the identity exists, the statement is a no-op.
-
-[source,sql]
-ADD IDENTITY [ IF NOT EXISTS ] 'id1' TO ROLE 'role1';
+Attempting to add an identity that already exists, or to add one to a role that does not exist, results in
+an invalid query condition. When `IF NOT EXISTS` is used and the identity exists, the statement is a no-op.
 
 [[dropIdentityStmt]]
 ==== DROP IDENTITY
 
-_Syntax:_
+Removing an identity uses the `DROP IDENTITY` statement:
 
-[source,bnf]
-::= DROP IDENTITY [ IF EXISTS ]
-
-_Sample:_
-
-[source,sql]
+[source, bnf]
 ----
-DROP IDENTITY 'testIdentity';
-DROP IDENTITY IF EXISTS 'testIdentity';
+include::cassandra:example$BNF/drop_identity_statement.bnf[]
 ----
 
-Only a user with privileges to drop roles can remove identities
+For example:
 
-Attempting to drop an identity which does not exist results in an invalid
-query condition unless the `IF EXISTS` option is used. If the option is
-used and the identity does not exist the statement is a no-op.
+[source,cql]
+----
+include::cassandra:example$CQL/drop_identity.cql[]
+----
+
+`DROP IDENTITY` requires the client to have `DROP` permission on the role the identity is mapped to. Only a
+client with `SUPERUSER` status may remove an identity from a role with `SUPERUSER` status, whether held
+directly or inherited through granted roles.
+
+Attempting to drop an identity which does not exist results in an invalid query condition unless the
+`IF EXISTS` option is used. If the option is used and the identity does not exist the statement is a no-op.
+Dropping a role also removes all identities mapped to it.
+
+[[delegatedRoleAdministration]]
+==== Delegating role and identity administration
+
+Role and identity management can be delegated to a role without `SUPERUSER` status:
+
+[source,cql]
+----
+include::cassandra:example$CQL/delegated_role_admin.cql[]
+----
+
+With only `CREATE` on `ALL ROLES`, `role_admin` can create roles and add or drop identities on the roles it
+creates, because the creator is automatically granted `ALTER` and `DROP` on them. To manage identities of
+existing roles, grant `ALTER` (to add) and `DROP` (to remove) on `ALL ROLES` or on specific roles.
 
 [[dataControl]]
 == Data Control
@@ -452,7 +470,7 @@ and which statements are enabled by that permission.
 
 | `CREATE` | `ALL FUNCTIONS IN KEYSPACE` | `CREATE FUNCTION` and `CREATE AGGREGATE` in specified keyspace
 
-| `CREATE` | `ALL ROLES` | `CREATE ROLE`
+| `CREATE` | `ALL ROLES` | `CREATE ROLE` and `ADD IDENTITY`
 
 | `ALTER` | `ALL KEYSPACES` | `ALTER KEYSPACE` and `ALTER TABLE` in any keyspace
 
@@ -466,9 +484,9 @@ and which statements are enabled by that permission.
 
 | `ALTER` | `FUNCTION` | `CREATE FUNCTION` and `CREATE AGGREGATE`: replacing existing
 
-| `ALTER` | `ALL ROLES` | `ALTER ROLE` on any role
+| `ALTER` | `ALL ROLES` | `ALTER ROLE` and `ADD IDENTITY` on any role
 
-| `ALTER` | `ROLE` | `ALTER ROLE`
+| `ALTER` | `ROLE` | `ALTER ROLE` and `ADD IDENTITY`
 
 | `DROP` | `ALL KEYSPACES` | `DROP KEYSPACE` and `DROP TABLE` in any keyspace
 
@@ -482,9 +500,9 @@ and which statements are enabled by that permission.
 
 | `DROP` | `FUNCTION` | `DROP FUNCTION`
 
-| `DROP` | `ALL ROLES` | `DROP ROLE` on any role
+| `DROP` | `ALL ROLES` | `DROP ROLE` and `DROP IDENTITY` on any role
 
-| `DROP` | `ROLE` | `DROP ROLE`
+| `DROP` | `ROLE` | `DROP ROLE` and `DROP IDENTITY`
 
 | `SELECT` | `ALL KEYSPACES` | `SELECT` on any table
 
