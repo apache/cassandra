@@ -22,13 +22,16 @@ import java.lang.reflect.Modifier;
 import java.nio.ByteBuffer;
 import java.util.Collections;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
+import org.awaitility.Awaitility;
 import org.junit.After;
 import org.junit.AfterClass;
 import org.junit.Assert;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.EncryptionOptions;
 import org.apache.cassandra.cql3.BatchQueryOptions;
 import org.apache.cassandra.cql3.CQLStatement;
@@ -37,11 +40,13 @@ import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.statements.BatchStatement;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.exceptions.ExceptionCode;
 import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestValidationException;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.QueryState;
 import org.apache.cassandra.transport.messages.BatchMessage;
+import org.apache.cassandra.transport.messages.ErrorMessage;
 import org.apache.cassandra.transport.messages.ExecuteMessage;
 import org.apache.cassandra.transport.messages.PrepareMessage;
 import org.apache.cassandra.transport.messages.QueryMessage;
@@ -364,6 +369,64 @@ public class MessagePayloadTest extends CQLTester
         finally
         {
             cqlQueryHandlerField.set(null, queryHandler);
+        }
+    }
+
+    @Test
+    public void testUnencodableResponse() throws Throwable
+    {
+        QueryHandler queryHandler = (QueryHandler) cqlQueryHandlerField.get(null);
+        cqlQueryHandlerField.set(null, new TestQueryHandler());
+        // requests then hold bytes from the endpoint and global in-flight limits
+        int queueCapacity = DatabaseDescriptor.getNativeTransportReceiveQueueCapacityInBytes();
+        DatabaseDescriptor.setNativeTransportReceiveQueueCapacityInBytes(1);
+        try
+        {
+            requireNetwork();
+
+            for (ProtocolVersion version : new ProtocolVersion[]{ ProtocolVersion.V4, ProtocolVersion.V5 })
+            {
+                try (SimpleClient client = new SimpleClient(nativeAddr.getHostAddress(), nativePort, version))
+                {
+                    client.connect(false);
+
+                    QueryMessage queryMessage = new QueryMessage("SELECT * FROM system.local", QueryOptions.DEFAULT);
+                    queryMessage.setCustomPayload(Collections.singletonMap("foo", bytes(42)));
+                    // a null key can't be encoded
+                    responsePayload = Collections.singletonMap(null, bytes(42));
+                    Message.Response response = client.execute(queryMessage, false);
+                    Assert.assertTrue(response instanceof ErrorMessage);
+                    Assert.assertEquals(ExceptionCode.SERVER_ERROR, ((ErrorMessage) response).error.code());
+                    assertNoBytesInFlight();
+
+                    queryMessage.setCustomPayload(null);
+                    Assert.assertTrue(client.execute(queryMessage) instanceof ResultMessage.Rows);
+                }
+            }
+        }
+        finally
+        {
+            responsePayload = null;
+            DatabaseDescriptor.setNativeTransportReceiveQueueCapacityInBytes(queueCapacity);
+            cqlQueryHandlerField.set(null, queryHandler);
+        }
+    }
+
+    private static void assertNoBytesInFlight()
+    {
+        ClientResourceLimits.Allocator allocator = ClientResourceLimits.getAllocatorForEndpoint(nativeAddr);
+        try
+        {
+            Awaitility.await()
+                      .atMost(10, TimeUnit.SECONDS)
+                      .untilAsserted(() -> {
+                          Assert.assertEquals(0, allocator.endpointUsing());
+                          Assert.assertEquals(0, allocator.globallyUsing());
+                      });
+        }
+        finally
+        {
+            allocator.release();
         }
     }
 

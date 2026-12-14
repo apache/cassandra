@@ -189,7 +189,11 @@ public class ClientResourceLimits
          */
         ResourceLimits.Outcome tryAllocate(long amount)
         {
-            return endpointAndGlobal.tryAllocate(amount);
+            ResourceLimits.Outcome outcome = endpointAndGlobal.tryAllocate(amount);
+            // the global permits were taken and returned, and V5 handlers may have failed to acquire them meanwhile
+            if (outcome == ResourceLimits.Outcome.INSUFFICIENT_ENDPOINT)
+                GLOBAL_QUEUE.signal();
+            return outcome;
         }
 
         /**
@@ -214,7 +218,11 @@ public class ClientResourceLimits
          */
         ResourceLimits.Outcome release(long amount)
         {
-            return endpointAndGlobal.release(amount);
+            ResourceLimits.Outcome outcome = endpointAndGlobal.release(amount);
+            // V5 handlers may be waiting for the released permits
+            waitQueue.signal();
+            GLOBAL_QUEUE.signal();
+            return outcome;
         }
 
         @VisibleForTesting

@@ -73,6 +73,12 @@ public abstract class FrameDecoder extends ChannelInboundHandlerAdapter
          * it's explicitly resumed.
          */
         boolean process(Frame frame) throws IOException;
+
+        /**
+         * Invoked once the channel is inactive and the frames received before were delivered or discarded.
+         * The pipeline may have been taken down by then, so the decoder doesn't pass this on through it.
+         */
+        default void onDecoderClosed() {}
     }
 
     public abstract static class Frame
@@ -179,8 +185,10 @@ public abstract class FrameDecoder extends ChannelInboundHandlerAdapter
 
     private boolean isActive;
     private boolean isClosed;
+    private boolean isCleanedUp;
     private ChannelHandlerContext ctx;
     private FrameProcessor processor = NO_PROCESSOR;
+    private FrameProcessor upstream = NO_PROCESSOR;
 
     FrameDecoder(BufferPoolAllocator allocator)
     {
@@ -207,6 +215,7 @@ public abstract class FrameDecoder extends ChannelInboundHandlerAdapter
             throw new IllegalStateException("Attempted to activate an already active FrameDecoder");
 
         this.processor = processor;
+        this.upstream = processor;
 
         isActive = true;
         ctx.read();
@@ -256,6 +265,10 @@ public abstract class FrameDecoder extends ChannelInboundHandlerAdapter
         }
         while (!frames.isEmpty())
             frames.poll().release();
+
+        // channelInactive left the close to the delivery that would have emptied the queue
+        if (isClosed)
+            close();
     }
 
     /**
@@ -288,6 +301,13 @@ public abstract class FrameDecoder extends ChannelInboundHandlerAdapter
 
     void channelRead(ShareableBytes bytes) throws IOException
     {
+        // bytes still read after the decoder was discarded would keep channelInactive from closing it
+        if (processor == CLOSED_PROCESSOR)
+        {
+            bytes.release();
+            return;
+        }
+
         decode(frames, bytes);
 
         if (isActive)
@@ -304,7 +324,7 @@ public abstract class FrameDecoder extends ChannelInboundHandlerAdapter
     /**
      * Only to be invoked when frames.isEmpty().
      *
-     * If we have been closed, we will now propagate up the channelInactive notification,
+     * If we have been closed, we will now close the decoder and notify the upstream handler,
      * and otherwise we will ask the channel for more data.
      */
     private void onExhausted()
@@ -323,11 +343,15 @@ public abstract class FrameDecoder extends ChannelInboundHandlerAdapter
      */
     private boolean deliver(FrameProcessor processor) throws IOException
     {
-        boolean deliver = true;
+        // a discarded decoder stays inactive
+        boolean deliver = this.processor != CLOSED_PROCESSOR;
         while (deliver && !frames.isEmpty())
         {
             Frame frame = frames.peek();
             deliver = processor.process(frame);
+            // the processor discarded this decoder, and with it the frame
+            if (this.processor == CLOSED_PROCESSOR)
+                return false;
 
             assert !deliver || frame.isConsumed();
             if (deliver || frame.isConsumed())
@@ -364,9 +388,20 @@ public abstract class FrameDecoder extends ChannelInboundHandlerAdapter
 
     private void close()
     {
+        if (isCleanedUp)
+            return;
+
+        isCleanedUp = true;
         discard();
-        ctx.fireChannelInactive();
-        allocator.release();
+        try
+        {
+            upstream.onDecoderClosed();
+        }
+        finally
+        {
+            ctx.fireChannelInactive();
+            allocator.release();
+        }
     }
 
     /**
