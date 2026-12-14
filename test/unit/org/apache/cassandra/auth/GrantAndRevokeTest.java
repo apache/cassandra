@@ -694,8 +694,8 @@ public class GrantAndRevokeTest extends CQLTester
                                     String.format("ADD IDENTITY 'twoHopsId' TO ROLE '%s'", inheritsSuperTwoHops));
             assertUnauthorizedQuery("Only superusers can bind identities to a role with superuser status",
                                     String.format("ADD IDENTITY 'intermediateId' TO ROLE '%s'", intermediate));
-            // Roles without superuser status, directly or inherited, can still be bound
-            executeNet(String.format("ADD IDENTITY 'regularId' TO ROLE '%s'", regular));
+            assertUnauthorizedQuery(String.format("User %s does not have sufficient privileges to perform the requested operation", user),
+                                    String.format("ADD IDENTITY 'regularId' TO ROLE '%s'", regular));
 
             useSuperUser();
             // SuperUsers can still bind identities to roles with inherited superuser status
@@ -707,6 +707,46 @@ public class GrantAndRevokeTest extends CQLTester
             for (String identity : Arrays.asList("inheritedId", "twoHopsId", "intermediateId", "regularId"))
                 executeNet(String.format("DROP IDENTITY IF EXISTS '%s'", identity));
             for (String role : Arrays.asList(inheritsSuperTwoHops, inheritsSuper, intermediate, baseSuper, regular))
+                executeNet(String.format("DROP ROLE IF EXISTS %s", role));
+        }
+    }
+
+    @Test
+    public void testAddIdentityRequiresAlterOnTargetRole() throws Throwable
+    {
+        String privileged = "privileged_role";
+        String altered = "altered_role";
+        String created = "created_role";
+
+        useSuperUser();
+        try
+        {
+            executeNet(String.format("CREATE ROLE %s WITH LOGIN = TRUE AND password='%s'", user, pass));
+            executeNet(String.format("GRANT CREATE ON ALL ROLES TO %s", user));
+            executeNet(String.format("CREATE ROLE %s WITH LOGIN = true", privileged));
+            executeNet(String.format("CREATE ROLE %s WITH LOGIN = true", altered));
+            executeNet(String.format("GRANT ALTER ON ROLE %s TO %s", altered, user));
+
+            useUser(user, pass);
+
+            assertUnauthorizedQuery(String.format("User %s does not have sufficient privileges to perform the requested operation", user),
+                                    String.format("ADD IDENTITY 'privilegedId' TO ROLE '%s'", privileged));
+
+            // ALTER permission for the "altered" user granted to user
+            executeNet(String.format("ADD IDENTITY 'alteredId' TO ROLE '%s'", altered));
+
+            executeNet(String.format("CREATE ROLE %s WITH LOGIN = true", created));
+            executeNet(String.format("ADD IDENTITY 'createdId' TO ROLE '%s'", created));
+
+            executeNet(String.format("ADD IDENTITY 'selfId' TO ROLE '%s'", user));
+
+            useSuperUser();
+            assertRowsNet(executeNet("SELECT identity, role FROM system_auth.identity_to_role WHERE identity = 'privilegedId'"));
+        }
+        finally
+        {
+            useSuperUser();
+            for (String role : Arrays.asList(privileged, altered, created))
                 executeNet(String.format("DROP ROLE IF EXISTS %s", role));
         }
     }

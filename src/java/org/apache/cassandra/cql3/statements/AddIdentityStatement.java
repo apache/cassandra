@@ -64,6 +64,9 @@ public class AddIdentityStatement extends AuthenticationStatement
 
         if (Roles.hasSuperuserStatus(target))
             throw new UnauthorizedException("Only superusers can bind identities to a role with superuser status");
+
+        if (!role.equals(state.getUser().getName()))
+            checkPermission(state, Permission.ALTER, target);
     }
 
     @Override
