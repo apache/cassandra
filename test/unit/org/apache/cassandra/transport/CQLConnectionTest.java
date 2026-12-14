@@ -341,6 +341,13 @@ public class CQLConnectionTest
     }
 
     @Test
+    public void releaseLargeMessageBuffersBeforeResponseFlush() throws Throwable
+    {
+        releaseLargeMessageBuffersBeforeResponseFlush(Codec.crc(alloc));
+        releaseLargeMessageBuffersBeforeResponseFlush(Codec.lz4(alloc));
+    }
+
+    @Test
     public void releaseMalformedLargeMessageBuffers()
     {
         releaseMalformedLargeMessageBuffers(Codec.crc(alloc));
@@ -405,6 +412,83 @@ public class CQLConnectionTest
                 observer.verifier());
 
         awaitBufferPoolUsage(bufferPool, initialUsedSize, initialOverflowSize);
+    }
+
+    private void releaseLargeMessageBuffersBeforeResponseFlush(Codec codec) throws Throwable
+    {
+        BufferPool bufferPool = BufferPools.forNetworking();
+        long initialUsedSize = bufferPool.usedSizeInBytes();
+        long initialOverflowSize = bufferPool.overflowMemoryInBytes();
+        int messageCount = 2;
+        int messageSize = MAX_FRAMED_PAYLOAD_SIZE * 3 / 2;
+
+        CountDownLatch dispatched = new CountDownLatch(messageCount);
+        Queue<Runnable> pendingResponses = new LinkedBlockingQueue<>();
+        TestConsumer delegate = new TestConsumer(new ResultMessage.Void(), codec.encoder);
+        MessageConsumer<Message.Request> deferringConsumer = new MessageConsumer<Message.Request>()
+        {
+            @Override
+            public <P> void dispatch(Channel channel,
+                                     Message.Request message,
+                                     Dispatcher.FlushItemConverter<P> toFlushItem,
+                                     P param,
+                                     Overload backpressure)
+            {
+                pendingResponses.add(() -> channel.eventLoop().execute(() -> delegate.dispatch(channel, message, toFlushItem, param, backpressure)));
+                dispatched.countDown();
+            }
+
+            @Override
+            public boolean hasQueueCapacity()
+            {
+                return true;
+            }
+        };
+
+        AllocationObserver observer = new AllocationObserver();
+        ServerConfigurator configurator = ServerConfigurator.builder()
+                                                            .withConsumer(deferringConsumer)
+                                                            .withAllocationObserver(observer)
+                                                            .withDecoder(new FixedDecoder())
+                                                            .build();
+
+        Server server = server(configurator);
+        Client client = new Client(codec, messageCount);
+        try
+        {
+            server.start();
+            client.connect(address, port);
+            assertTrue(configurator.waitUntilReady());
+
+            for (int i = 0; i < messageCount; i++)
+                client.send(randomEnvelope(i, Message.Type.OPTIONS, messageSize, messageSize));
+            client.awaitFlushed();
+
+            assertTrue(dispatched.await(10, TimeUnit.SECONDS));
+
+            // Frame buffers must be released right after decode/dispatch, before responses are flushed.
+            awaitBufferPoolUsage(bufferPool, initialUsedSize, initialOverflowSize);
+
+            Runnable sendResponse;
+            while ((sendResponse = pendingResponses.poll()) != null)
+                sendResponse.run();
+
+            client.awaitResponses();
+            Envelope response;
+            while ((response = client.pollResponses()) != null)
+            {
+                response.release();
+                assertThat(response.header).matches(h -> h.type == Message.Type.RESULT);
+            }
+
+            observer.verifier().accept(client.sendSize);
+        }
+        finally
+        {
+            client.stop();
+            server.stop();
+            awaitBufferPoolUsage(bufferPool, initialUsedSize, initialOverflowSize);
+        }
     }
 
     private void releaseMalformedLargeMessageBuffers(Codec codec)
