@@ -1417,7 +1417,7 @@ public abstract class SSTableReader extends SSTable implements UnfilteredSource,
      */
     public void reloadSSTableMetadata() throws IOException
     {
-        this.sstableMetadata = StatsComponent.load(descriptor).statsMetadata();
+        this.sstableMetadata = StatsComponent.load(descriptor, MetadataType.STATS).statsMetadata();
     }
 
     public StatsMetadata getSSTableMetadata()
