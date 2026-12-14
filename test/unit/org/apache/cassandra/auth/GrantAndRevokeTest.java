@@ -753,6 +753,52 @@ public class GrantAndRevokeTest extends CQLTester
     }
 
     @Test
+    public void testAlterAndGrantRoleWithSuperuserStatus() throws Throwable
+    {
+        String superRole = "super_role";
+        String inheritsSuper = "inherits_super";
+        String regular = "regular_role";
+
+        useSuperUser();
+
+        try
+        {
+            executeNet(String.format("CREATE ROLE %s WITH LOGIN = TRUE AND password='%s'", user, pass));
+            executeNet(String.format("GRANT ALTER ON ALL ROLES TO %s", user));
+            executeNet(String.format("GRANT AUTHORIZE ON ALL ROLES TO %s", user));
+            executeNet(String.format("CREATE ROLE %s WITH SUPERUSER = true AND LOGIN = false", superRole));
+            executeNet(String.format("CREATE ROLE %s WITH LOGIN = false", inheritsSuper));
+            executeNet(String.format("CREATE ROLE %s WITH LOGIN = false", regular));
+            executeNet(String.format("GRANT %s TO %s", superRole, inheritsSuper));
+
+            useUser(user, pass);
+
+            assertUnauthorizedQuery("Only superusers can alter a role with superuser status",
+                                    String.format("ALTER ROLE %s WITH PASSWORD = 'pwned' AND LOGIN = true", superRole));
+            assertUnauthorizedQuery("Only superusers can alter a role with superuser status",
+                                    String.format("ALTER ROLE %s WITH PASSWORD = 'pwned' AND LOGIN = true", inheritsSuper));
+            assertUnauthorizedQuery("Only superusers can grant a role with superuser status",
+                                    String.format("GRANT %s TO %s", superRole, user));
+            assertUnauthorizedQuery("Only superusers can grant a role with superuser status",
+                                    String.format("GRANT %s TO %s", inheritsSuper, user));
+
+            executeNet(String.format("ALTER ROLE %s WITH PASSWORD = 'secret' AND LOGIN = true", regular));
+            executeNet(String.format("GRANT %s TO %s", regular, user));
+            executeNet("ALTER ROLE IF EXISTS non_existent_role WITH LOGIN = true");
+
+            useSuperUser();
+            executeNet(String.format("ALTER ROLE %s WITH LOGIN = true", inheritsSuper));
+            executeNet(String.format("GRANT %s TO %s", superRole, regular));
+        }
+        finally
+        {
+            useSuperUser();
+            for (String role : Arrays.asList(inheritsSuper, regular, superRole))
+                executeNet(String.format("DROP ROLE IF EXISTS %s", role));
+        }
+    }
+
+    @Test
     public void testRemoveIdentityPermissionsWithSpecificRolePermission() throws Throwable
     {
         useSuperUser();

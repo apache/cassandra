@@ -141,6 +141,8 @@ holds
 identified at login (e.g. `PASSWORD`)
 * to modify properties of a role, the client must be granted `ALTER`
 `permission <cql-permissions>` on that role
+* only a client with `SUPERUSER` status may modify properties of another
+role with `SUPERUSER` status, whether held directly or inherited through granted roles
 
 [[drop-role-statement]]
 == DROP ROLE
@@ -194,6 +196,10 @@ include::cassandra:example$CQL/grant_role.cql[]
 
 This statement grants the `report_writer` role to `alice`. Any
 permissions granted to `report_writer` are also acquired by `alice`.
+
+`GRANT ROLE` requires the client to have `AUTHORIZE` permission on the role being granted. Only a
+client with `SUPERUSER` status may grant a role with `SUPERUSER` status, whether held directly or
+inherited through granted roles.
 
 Roles are modelled as a directed acyclic graph, so circular grants are
 not permitted. The following examples result in error conditions:
