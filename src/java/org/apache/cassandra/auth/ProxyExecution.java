@@ -54,6 +54,7 @@ public final class ProxyExecution
             throw new UnauthorizedException("Proxy execution requires authorization to be enabled");
 
         ClientState caller = state.getClientState();
+        // Re-validate caller on every proxied request so DC/CIDR revocations apply to open connections
         caller.validateLogin();
 
         String targetName = decode(PAYLOAD_KEY, customPayload.get(PAYLOAD_KEY));
@@ -61,12 +62,23 @@ public final class ProxyExecution
         if (targetName.equals(callerName))
             return state;
 
+        InetSocketAddress clientAddress;
+        try
+        {
+            clientAddress = decodeClientAddress(customPayload);
+        }
+        catch (InvalidRequestException e)
+        {
+            throw new ProxyInvalidRequestException(targetName, null, e.getMessage(), e);
+        }
+        InetAddress clientIp = clientAddress.getAddress();
+
         RoleResource target = RoleResource.role(targetName);
         if (!caller.hasPermission(Permission.PROXY, target))
-            throw new ProxyUnauthorizedException(targetName, String.format("Role '%s' is not authorized to proxy as '%s'", callerName, targetName));
+            throw new ProxyUnauthorizedException(targetName, clientIp, String.format("Role '%s' is not authorized to proxy as '%s'", callerName, targetName));
 
         if (!DatabaseDescriptor.getRoleManager().isExistingRole(target))
-            throw new ProxyUnauthorizedException(targetName, String.format("Role '%s' does not exist", targetName));
+            throw new ProxyUnauthorizedException(targetName, clientIp, String.format("Role '%s' does not exist", targetName));
 
         if (Roles.hasSuperuserStatus(target))
         {
@@ -76,22 +88,12 @@ public final class ProxyExecution
             }
             catch (GuardrailViolatedException e)
             {
-                throw new ProxyInvalidRequestException(targetName, e.getMessage(), e);
+                throw new ProxyInvalidRequestException(targetName, clientIp, e.getMessage(), e);
             }
         }
 
         if (!Roles.canLogin(target))
-            throw new ProxyUnauthorizedException(targetName, String.format("Role '%s' is not permitted to log in", targetName));
-
-        InetSocketAddress clientAddress;
-        try
-        {
-            clientAddress = decodeClientAddress(customPayload);
-        }
-        catch (InvalidRequestException e)
-        {
-            throw new ProxyInvalidRequestException(targetName, e.getMessage(), e);
-        }
+            throw new ProxyUnauthorizedException(targetName, clientIp, String.format("Role '%s' is not permitted to log in", targetName));
 
         AuthenticatedUser targetUser = new AuthenticatedUser(targetName);
         try
@@ -100,7 +102,7 @@ public final class ProxyExecution
         }
         catch (UnauthorizedException e)
         {
-            throw new ProxyUnauthorizedException(targetName, clientAddress.getAddress(), e.getMessage());
+            throw new ProxyUnauthorizedException(targetName, clientIp, e.getMessage());
         }
 
         return new QueryState(caller.withProxiedUser(targetUser, clientAddress),
@@ -113,11 +115,6 @@ public final class ProxyExecution
         public final String target;
         public final InetAddress clientAddress;
 
-        public ProxyUnauthorizedException(String target, String message)
-        {
-            this(target, null, message);
-        }
-
         public ProxyUnauthorizedException(String target, InetAddress clientAddress, String message)
         {
             super(message);
@@ -129,11 +126,13 @@ public final class ProxyExecution
     public static final class ProxyInvalidRequestException extends InvalidRequestException
     {
         public final String target;
+        public final InetAddress clientAddress;
 
-        public ProxyInvalidRequestException(String target, String message, Throwable cause)
+        public ProxyInvalidRequestException(String target, InetAddress clientAddress, String message, Throwable cause)
         {
             super(message, cause);
             this.target = target;
+            this.clientAddress = clientAddress;
         }
     }
 

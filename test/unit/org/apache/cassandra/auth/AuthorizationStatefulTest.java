@@ -627,13 +627,13 @@ public class AuthorizationStatefulTest extends CQLTester
             {
                 if (!guardrailBlocked)
                     fail(String.format("Expected UnauthorizedException (not InvalidQueryException) for %s -> %s: %s", caller, target, e.getMessage()));
-                assertSingleAuditEntry(model, caller, target, null, AuditLogEntryType.REQUEST_FAILURE);
+                assertSingleAuditEntry(model, caller, target, PROXY_CLIENT_ADDR, AuditLogEntryType.REQUEST_FAILURE);
             }
             catch (UnauthorizedException e)
             {
                 if (guardrailBlocked)
                     fail(String.format("Expected InvalidQueryException (guardrail) for %s -> %s: %s", caller, target, e.getMessage()));
-                assertSingleAuditEntry(model, caller, target, null, AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
+                assertSingleAuditEntry(model, caller, target, PROXY_CLIENT_ADDR, AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
             }
             finally
             {

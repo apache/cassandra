@@ -173,12 +173,14 @@ public class AuditLogManager implements QueryEvents.Listener, AuthEvents.Listene
         {
             ProxyExecution.ProxyUnauthorizedException pe = (ProxyExecution.ProxyUnauthorizedException) e;
             builder.setExecutedAs(pe.target);
-            if (pe.clientAddress != null)
-                builder.setExecutedAsSource(pe.clientAddress);
+            builder.setExecutedAsSource(pe.clientAddress);
         }
         else if (e instanceof ProxyExecution.ProxyInvalidRequestException)
         {
-            builder.setExecutedAs(((ProxyExecution.ProxyInvalidRequestException) e).target);
+            ProxyExecution.ProxyInvalidRequestException pe = (ProxyExecution.ProxyInvalidRequestException) e;
+            builder.setExecutedAs(pe.target);
+            if (pe.clientAddress != null)
+                builder.setExecutedAsSource(pe.clientAddress);
         }
 
         if (e instanceof UnauthorizedException)

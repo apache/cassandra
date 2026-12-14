@@ -189,7 +189,8 @@ public class ProxyExecutionTest extends CQLTester
 
         // PREPARE itself is proxied too: the proxy checks run when preparing
         SimpleStatement asCarol = new SimpleStatement(select());
-        asCarol.setOutgoingPayload(Collections.singletonMap("ProxyExecute", ByteBufferUtil.bytes("carol")));
+        asCarol.setOutgoingPayload(Map.of("ProxyExecute", ByteBufferUtil.bytes("carol"),
+                                          "ProxyClientIP", ByteBufferUtil.bytes("127.0.0.1")));
         assertThatThrownBy(() -> sessionNet().prepare(asCarol)).isInstanceOf(UnauthorizedException.class)
                                                                .hasMessageContaining("Role 'proxy_svc' is not authorized to proxy as 'carol'");
     }

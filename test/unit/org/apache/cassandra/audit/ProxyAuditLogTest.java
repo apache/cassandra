@@ -154,6 +154,7 @@ public class ProxyAuditLogTest extends CQLTester
             assertThat(entry.getType()).isEqualTo(AuditLogEntryType.REQUEST_FAILURE);
             assertThat(entry.getUser()).isEqualTo(PROXY_ROLE);
             assertThat(entry.getExecutedAs()).isEqualTo("su_audit");
+            assertThat(entry.getExecutedAsSource()).isEqualTo(InetAddresses.forString("127.0.0.1"));
         }
         finally
         {
