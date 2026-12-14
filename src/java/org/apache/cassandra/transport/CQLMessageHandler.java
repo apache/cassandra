@@ -895,7 +895,15 @@ public class CQLMessageHandler<M extends Message> extends AbstractMessageHandler
                 // processRequest releases the capacity, also on a fatal error, which discards the decoder and can run
                 // its close, and the handler's abort, from within processRequest
                 CQLMessageHandler.this.largeMessage = null;
-                processRequest(request, backpressure);
+                try
+                {
+                    processRequest(request, backpressure);
+                }
+                finally
+                {
+                    // the request is decoded by now, and its body is a view of the buffers
+                    releaseBuffers();
+                }
             }
         }
 
