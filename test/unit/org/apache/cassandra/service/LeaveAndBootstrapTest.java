@@ -580,6 +580,67 @@ public class LeaveAndBootstrapTest
         assertEquals(keyTokens.get(4), tmd.getToken(hosts.get(2)));
     }
 
+    /**
+     * When a newer node takes all the tokens of an older node, the older node has to be removed from token metadata
+     * and the peers tables. With vnodes the old owner loses its tokens one by one, so the copy of the
+     * endpoint to token map must be shared across the tokens of one update, otherwise the owner is never seen empty.
+     */
+    @Test
+    public void testNewNodeTakingAllVnodeTokensRemovesOldOwner() throws UnknownHostException
+    {
+        oldOwnerIsRemoved(8);
+    }
+
+    @Test
+    public void testNewNodeTakingSingleTokenRemovesOldOwner() throws UnknownHostException
+    {
+        oldOwnerIsRemoved(1);
+    }
+
+    private void oldOwnerIsRemoved(int numTokens) throws UnknownHostException
+    {
+        StorageService ss = StorageService.instance;
+        TokenMetadata tmd = ss.getTokenMetadata();
+        tmd.clearUnsafe();
+        Gossiper.instance.clearUnsafe();
+        IPartitioner partitioner = RandomPartitioner.instance;
+        VersionedValue.VersionedValueFactory valueFactory = new VersionedValue.VersionedValueFactory(partitioner);
+
+        List<Token> endpointTokens = new ArrayList<>();
+        List<Token> keyTokens = new ArrayList<>();
+        List<InetAddressAndPort> hosts = new ArrayList<>();
+        List<UUID> hostIds = new ArrayList<>();
+        Util.createInitialRing(ss, partitioner, endpointTokens, keyTokens, hosts, hostIds, 3);
+
+        // the old owner has a fixed set of tokens that do not overlap with the initial ring
+        Set<Token> tokens = new HashSet<>();
+        for (int i = 0; i < numTokens; i++)
+            tokens.add(new BigIntegerToken(String.valueOf(1000 + 10 * i)));
+
+        InetAddressAndPort oldOwner = InetAddressAndPort.getByName("127.0.0.10");
+        InetAddressAndPort newOwner = InetAddressAndPort.getByName("127.0.0.11");
+        joinAsNormal(ss, valueFactory, oldOwner, UUID.randomUUID(), 1, tokens);
+        assertTrue(tmd.isMember(oldOwner));
+        assertEquals(tokens, new HashSet<>(tmd.getTokens(oldOwner)));
+
+        // the new node starts later, so it has a higher generation, and it has exactly the tokens of the old owner
+        joinAsNormal(ss, valueFactory, newOwner, UUID.randomUUID(), 2, tokens);
+
+        assertEquals(tokens, new HashSet<>(tmd.getTokens(newOwner)));
+        assertFalse("old owner is still in token metadata", tmd.isMember(oldOwner));
+        assertFalse("old owner is still in the peers tables", SystemKeyspace.loadTokens().containsKey(oldOwner));
+        assertFalse("old owner is still in the peers tables", SystemKeyspace.loadHostIds().containsKey(oldOwner));
+    }
+
+    private static void joinAsNormal(StorageService ss, VersionedValue.VersionedValueFactory valueFactory,
+                                     InetAddressAndPort endpoint, UUID hostId, int generation, Set<Token> tokens)
+    {
+        Gossiper.instance.initializeNodeUnsafe(endpoint, hostId, generation);
+        Gossiper.instance.injectApplicationState(endpoint, ApplicationState.TOKENS, valueFactory.tokens(tokens));
+        ss.onChange(endpoint, ApplicationState.STATUS_WITH_PORT, valueFactory.normal(tokens));
+        ss.onChange(endpoint, ApplicationState.STATUS, valueFactory.normal(tokens));
+    }
+
     @Test
     public void testStateJumpToLeaving() throws UnknownHostException
     {
