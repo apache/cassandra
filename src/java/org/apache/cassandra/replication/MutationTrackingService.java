@@ -1897,8 +1897,45 @@ public class MutationTrackingService implements MutationTrackingServiceMBean
 
         private void run(KeyspaceShards shards)
         {
-            if (config.background_reconciliation_enabled)
-                shards.forEachShard(this::run);
+            if (!config.background_reconciliation_enabled)
+                return;
+
+            // TODO (expected): revert this (CASSANDRA-21974) once topology changes (CASSANDRA-20386) is merged
+            ClusterMetadata metadata = ClusterMetadata.current();
+            KeyspaceMetadata ksm = metadata.schema.getKeyspaceMetadata(shards.keyspace);
+            if (ksm == null)
+                return;
+
+            // Skip shards where this node is only a pending write replica (for example during
+            // bootstrap, host replacement, or range movement) until streaming has completed
+            // and the node enters read placements.
+            ReplicaGroups reads = metadata.placements.get(ksm.params.replication).reads;
+            InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
+            shards.forEachShard(shard -> {
+                if (isReadReplicaForShard(reads, self, shard.range))
+                    run(shard);
+            });
+        }
+
+        private static boolean isReadReplicaForShard(ReplicaGroups reads, InetAddressAndPort self, Range<Token> shardRange)
+        {
+            // check for a fully contained range in the placement
+            VersionedEndpoints.ForRange covering = reads.matchRange(shardRange);
+            if (!covering.get().isEmpty())
+                return covering.endpoints().contains(self);
+
+            // otherwise check intersections
+            boolean foundIntersecting = false;
+            for (Range<Token> readRange : reads.ranges)
+            {
+                if (readRange.intersects(shardRange))
+                {
+                    foundIntersecting = true;
+                    if (!reads.forRange(readRange.right).endpoints().contains(self))
+                        return false;
+                }
+            }
+            return foundIntersecting;
         }
 
         private void run(Shard shard)
