@@ -653,7 +653,7 @@ public class GrantAndRevokeTest extends CQLTester
         useSuperUser();
 
         executeNet(String.format("CREATE ROLE %s WITH LOGIN = TRUE AND password='%s'", user, pass));
-        executeNet(String.format("GRANT CREATE ON ALL ROLES TO %s", user));
+        executeNet(String.format("GRANT CREATE, ALTER ON ALL ROLES TO %s", user));
 
         useUser(user, pass);
         executeNet(String.format("ADD IDENTITY 'id1' TO ROLE '%s'", user));
@@ -677,7 +677,7 @@ public class GrantAndRevokeTest extends CQLTester
         try
         {
             executeNet(String.format("CREATE ROLE %s WITH LOGIN = TRUE AND password='%s'", user, pass));
-            executeNet(String.format("GRANT CREATE ON ALL ROLES TO %s", user));
+            executeNet(String.format("GRANT CREATE, ALTER ON ALL ROLES TO %s", user));
             executeNet(String.format("CREATE ROLE %s WITH SUPERUSER = true AND LOGIN = false", baseSuper));
             executeNet(String.format("CREATE ROLE %s WITH LOGIN = false", intermediate));
             executeNet(String.format("CREATE ROLE %s WITH LOGIN = true", inheritsSuper));
@@ -694,8 +694,7 @@ public class GrantAndRevokeTest extends CQLTester
                                     String.format("ADD IDENTITY 'twoHopsId' TO ROLE '%s'", inheritsSuperTwoHops));
             assertUnauthorizedQuery("Only superusers can bind identities to a role with superuser status",
                                     String.format("ADD IDENTITY 'intermediateId' TO ROLE '%s'", intermediate));
-            assertUnauthorizedQuery(String.format("User %s does not have sufficient privileges to perform the requested operation", user),
-                                    String.format("ADD IDENTITY 'regularId' TO ROLE '%s'", regular));
+            executeNet(String.format("ADD IDENTITY 'regularId' TO ROLE '%s'", regular));
 
             useSuperUser();
             // SuperUsers can still bind identities to roles with inherited superuser status
@@ -729,8 +728,10 @@ public class GrantAndRevokeTest extends CQLTester
 
             useUser(user, pass);
 
-            assertUnauthorizedQuery(String.format("User %s does not have sufficient privileges to perform the requested operation", user),
-                                    String.format("ADD IDENTITY 'privilegedId' TO ROLE '%s'", privileged));
+            String unauthorized = String.format("User %s does not have sufficient privileges to perform the requested operation", user);
+            assertUnauthorizedQuery(unauthorized, String.format("ADD IDENTITY 'privilegedId' TO ROLE '%s'", privileged));
+            assertUnauthorizedQuery(unauthorized, "ADD IDENTITY 'superId' TO ROLE 'cassandra'");
+            assertUnauthorizedQuery(unauthorized, "ADD IDENTITY 'missingId' TO ROLE 'non_existent_role'");
 
             // ALTER permission for the "altered" user granted to user
             executeNet(String.format("ADD IDENTITY 'alteredId' TO ROLE '%s'", altered));
