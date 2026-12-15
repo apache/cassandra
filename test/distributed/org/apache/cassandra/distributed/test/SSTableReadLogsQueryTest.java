@@ -20,8 +20,8 @@ package org.apache.cassandra.distributed.test;
 
 import org.junit.Test;
 
-import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.distributed.Cluster;
 
 import static org.junit.Assert.assertEquals;
@@ -70,7 +70,7 @@ public class SSTableReadLogsQueryTest extends TestBaseImpl
             });
 
             cluster.get(1).runOnInstance(() -> {
-                DatabaseDescriptor.setSSTablesPerReadLogThreshold(25);
+                Guardrails.instance.setSSTablesPerReadThreshold(25, -1);
             });
 
             for (int i = 0; i <= 25; i++)

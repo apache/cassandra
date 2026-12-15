@@ -605,6 +605,8 @@ public class YamlConfigurationLoaderTest
         assertThat(from("compaction_tombstone_warning_threshold", "42").partition_tombstones_warn_threshold).isEqualTo(42);
         assertThat(from("compaction_tombstone_warning_threshold", "-1").partition_tombstones_warn_threshold).isEqualTo(-1);
         assertThat(from("compaction_tombstone_warning_threshold", "0").partition_tombstones_warn_threshold).isEqualTo(0);
+        assertThat(from("sstables_per_read_log_threshold", "42").sstables_per_read_warn_threshold).isEqualTo(42);
+        assertThat(from("sstables_per_read_log_threshold", "-1").sstables_per_read_warn_threshold).isEqualTo(-1);
     }
 
     @Test

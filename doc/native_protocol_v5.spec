@@ -1458,6 +1458,13 @@ Table of Contents
                                must be retried using the other, because
                                the data is managed by or conflicts with
                                operations on the other system.
+                             - 0x000D  READ_TOO_MANY_SSTABLES: the read
+                               touched more SSTables on the replica than
+                               the configured guardrail allows and was
+                               aborted. The threshold is
+                               sstables_per_read_fail_threshold in
+                               cassandra.yaml (disabled by default;
+                               requires read_thresholds_enabled: true).
                              - 0x01F7  INDEX_BUILD_IN_PROGRESS: a secondary
                                index required by the query is currently
                                being rebuilt on the replica and cannot
