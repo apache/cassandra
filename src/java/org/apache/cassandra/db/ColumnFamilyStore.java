@@ -622,12 +622,12 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
     {
         try
         {
-            sampleReadLatencyMicros = metadata().params.speculativeRetry.calculateThreshold(metric.coordinatorReadLatency, sampleReadLatencyMicros);
+            sampleReadLatencyMicros = metadata().params.speculativeRetry.calculateThreshold(metric.replicaReadLatencyForSpeculation, sampleReadLatencyMicros);
             additionalWriteLatencyMicros = metadata().params.additionalWritePolicy.calculateThreshold(metric.coordinatorWriteLatency, additionalWriteLatencyMicros);
         }
         catch (Throwable e)
         {
-            logger.error("Exception caught while calculating speculative retry threshold for {}: {}", metadata(), e);
+            logger.error("Exception caught while calculating speculative retry threshold for {}", metadata(), e);
         }
     }
 

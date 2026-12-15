@@ -256,6 +256,12 @@ public class TableMetrics
     public final Gauge<Double> mutatedAnticompactionGauge;
 
     public final SnapshottingTimer coordinatorReadLatency;
+    /**
+     * Per read, the time until the slowest replica response the read waited for, without the time spent waiting
+     * before speculating. Used only for the speculative retry threshold, see CASSANDRA-20743.
+     * TODO: consider exposing it via JMX and virtual tables so operators can see what the threshold is based on.
+     */
+    public final SnapshottingTimer replicaReadLatencyForSpeculation;
     public final Timer coordinatorScanLatency;
     public final SnapshottingTimer coordinatorWriteLatency;
 
@@ -872,6 +878,7 @@ public class TableMetrics
         rowsMutatedPerWriteHistogram = createTableHistogram("RowsMutatedPerWriteHistogram", cfs.keyspace.metric.rowsMutatedPerWriteHistogram, false);
         colUpdateTimeDeltaHistogram = createTableHistogram("ColUpdateTimeDeltaHistogram", cfs.keyspace.metric.colUpdateTimeDeltaHistogram, false);
         coordinatorReadLatency = createTableTimer("CoordinatorReadLatency");
+        replicaReadLatencyForSpeculation = new SnapshottingTimer(CassandraMetricsRegistry.createReservoir(CassandraMetricsRegistry.DEFAULT_TIMER_UNIT));
         coordinatorScanLatency = createTableTimer("CoordinatorScanLatency");
         coordinatorWriteLatency = createTableTimer("CoordinatorWriteLatency");
 
