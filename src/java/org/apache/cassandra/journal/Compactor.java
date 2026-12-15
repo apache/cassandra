@@ -24,10 +24,10 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
+import com.google.common.annotations.VisibleForTesting;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-
-import com.google.common.annotations.VisibleForTesting;
 
 import org.apache.cassandra.concurrent.ScheduledExecutorPlus;
 import org.apache.cassandra.concurrent.Shutdownable;
@@ -52,7 +52,7 @@ public final class Compactor<K, V> implements Runnable, Shutdownable
      * is used to allow places to have confidence they can mutate static segments without impacting
      * the core compaction logic.
      *
-     * @see CASSANDRA-21412
+     * @see <a href="https://issues.apache.org/jira/browse/CASSANDRA-21412">CASSANDRA-21412</a>
      */
     private final ReentrantLock compactionLock = new ReentrantLock();
 
