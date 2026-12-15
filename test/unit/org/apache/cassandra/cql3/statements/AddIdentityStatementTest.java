@@ -246,7 +246,7 @@ public class AddIdentityStatementTest
         String delegatedAdmin = "delegated_admin";
         AuthenticatedUser user = new AuthenticatedUser(delegatedAdmin);
         DatabaseDescriptor.getRoleManager().createRole(user, RoleResource.role(delegatedAdmin), AuthTestUtils.getLoginRoleOptions());
-        DatabaseDescriptor.getAuthorizer().grant(AuthenticatedUser.SYSTEM_USER, Set.of(Permission.CREATE),
+        DatabaseDescriptor.getAuthorizer().grant(AuthenticatedUser.SYSTEM_USER, Set.of(Permission.CREATE, Permission.ALTER),
                                                  RoleResource.root(), RoleResource.role(delegatedAdmin));
         ClientState state = ClientState.forInternalCalls();
         state.login(user);

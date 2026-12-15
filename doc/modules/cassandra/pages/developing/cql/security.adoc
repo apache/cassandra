@@ -362,7 +362,9 @@ _Sample:_
 [source,sql]
 ADD IDENTITY 'id1' TO ROLE 'role1';
 
-Only a user with privileges to add roles can add identities.
+Only a user with privileges to add roles can add identities. Unless the target role is the user's own role,
+the user must also have `ALTER` permission on the target role. Only superusers can add identities to roles with
+superuser status.
 
 Role names & Identity names should be quoted if they contain non-alphanumeric characters.
 
