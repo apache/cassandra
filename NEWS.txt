@@ -254,6 +254,9 @@ Upgrading
     - The hostname column in system_views.clients will no longer perform a reverse DNS lookup and will instead
     return the same value as the address column. This avoids the risk of client connections overwhelming
     DNS. (CASSANDRA-21539)
+    - ADD IDENTITY now requires ALTER permission on the target role, in addition to CREATE on ALL ROLES, unless
+      the target is the caller's own role. Creators of a role are granted ALTER on it automatically. Roles that
+      bind identities to other existing roles must be granted ALTER on those roles. (CASSANDRA-21969)
 
 Deprecation
 -----------
