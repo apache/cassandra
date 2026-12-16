@@ -1900,6 +1900,7 @@ public class MutationTrackingService implements MutationTrackingServiceMBean
             if (!config.background_reconciliation_enabled)
                 return;
 
+            // TODO (expected): revert this (CASSANDRA-21974) once topology changes (CASSANDRA-20386) is merged
             ClusterMetadata metadata = ClusterMetadata.current();
             KeyspaceMetadata ksm = metadata.schema.getKeyspaceMetadata(shards.keyspace);
             if (ksm == null)
