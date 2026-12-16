@@ -239,6 +239,8 @@ public class UFSandboxBypassTest extends CQLTester
         String blobAggregate = createIncrementingAggregate("blob", "state", "0x01");
         String tupleAggregate = createIncrementingAggregate("tuple<blob, int>", "state.getBytes(0)", "(0x01, 0)");
         String listAggregate = createIncrementingAggregate("list<blob>", "state.get(0)", "[0x01]");
+        // a timeuuid reaches the UDF as a ByteBuffer
+        String timeuuidAggregate = createIncrementingAggregate("timeuuid", "state", "00000000-0000-1000-8000-000000000000");
 
         ByteBuffer two = ByteBuffer.wrap(new byte[]{ 2 });
         for (int i = 0; i < 2; i++)
@@ -246,7 +248,21 @@ public class UFSandboxBypassTest extends CQLTester
             assertRows(execute("SELECT " + blobAggregate + "(dval) FROM %s"), row(two));
             assertRows(execute("SELECT " + tupleAggregate + "(dval) FROM %s"), row(tuple(two, 0)));
             assertRows(execute("SELECT " + listAggregate + "(dval) FROM %s"), row(list(two)));
+            assertEquals(1, execute("SELECT " + timeuuidAggregate + "(dval) AS r FROM %s").one().getBytes("r").get(0));
         }
+    }
+
+    @Test
+    public void testReadOnlyBufferResult() throws Throwable
+    {
+        String function = createFunction(KEYSPACE, "",
+                                         "CREATE FUNCTION %s() CALLED ON NULL INPUT RETURNS blob " +
+                                         "LANGUAGE java AS $$return ByteBuffer.wrap(new byte[]{ 1, 2, 3 }).asReadOnlyBuffer();$$");
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, b blob)");
+        execute("INSERT INTO %s (k, b) VALUES (1, 0x010203)");
+        execute("INSERT INTO %s (k, b) VALUES (2, " + function + "())");
+        assertRows(execute("SELECT b FROM %s WHERE k = 2"), row(ByteBuffer.wrap(new byte[]{ 1, 2, 3 })));
+        assertRowsIgnoringOrder(execute("SELECT k FROM %s WHERE b = " + function + "() ALLOW FILTERING"), row(1), row(2));
     }
 
     /**

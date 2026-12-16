@@ -26,7 +26,6 @@ import java.util.regex.Pattern;
 import com.google.common.base.Objects;
 import com.google.common.reflect.TypeToken;
 
-import org.apache.cassandra.cql3.CQL3Type;
 import org.apache.cassandra.cql3.functions.types.DataType;
 import org.apache.cassandra.cql3.functions.types.TypeCodec;
 import org.apache.cassandra.cql3.functions.types.TypeCodec.PrimitiveByteCodec;
@@ -37,7 +36,6 @@ import org.apache.cassandra.cql3.functions.types.TypeCodec.PrimitiveLongCodec;
 import org.apache.cassandra.cql3.functions.types.TypeCodec.PrimitiveShortCodec;
 import org.apache.cassandra.cql3.functions.types.exceptions.InvalidTypeException;
 import org.apache.cassandra.db.marshal.AbstractType;
-import org.apache.cassandra.db.marshal.BytesType;
 import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.JavaDriverUtils;
@@ -84,16 +82,33 @@ public final class UDFDataType
         this.typeCodec = JavaDriverUtils.codecFor(abstractType);
         TypeToken<?> token = typeCodec.getJavaType();
         this.javaType = usePrimitive ? token.unwrap() : token;
-        this.holdsBuffer = holdsBuffer(abstractType);
+        this.holdsBuffer = holdsBuffer(typeCodec.getCqlType());
     }
 
-    private static boolean holdsBuffer(AbstractType<?> type)
+    // Decided from the driver type, which selects the Java type: timeuuid arguments, for example, reach the UDF as a
+    // ByteBuffer, because their type is LegacyTimeUUIDType, which the driver handles as a custom type
+    private static boolean holdsBuffer(DataType type)
     {
-        if (type.isCollection() || type.isVector())
-            return type.subTypes().stream().anyMatch(UDFDataType::holdsBuffer);
-
-        // blobs, custom types, UDTs and tuples
-        return type instanceof BytesType || !(type.asCQL3Type() instanceof CQL3Type.Native);
+        switch (type.getName())
+        {
+            case BLOB:
+            case CUSTOM:
+            case UDT:
+            case TUPLE:
+                return true;
+            case LIST:
+            case SET:
+            case MAP:
+            case VECTOR:
+                for (DataType argument : type.getTypeArguments())
+                {
+                    if (holdsBuffer(argument))
+                        return true;
+                }
+                return false;
+            default:
+                return false;
+        }
     }
 
     /**
@@ -231,7 +246,12 @@ public final class UDFDataType
         if (!toJavaClass().isAssignableFrom(value.getClass()))
             throw new InvalidTypeException("Invalid value for CQL type " + toDataType().getName());
 
-        return ((TypeCodec<Object>) typeCodec).serialize(value, protocolVersion);
+        ByteBuffer serialized = ((TypeCodec<Object>) typeCodec).serialize(value, protocolVersion);
+        // a read-only heap buffer returned by the UDF has no accessible array, and FastByteOperations would read it
+        // as a direct buffer
+        if (holdsBuffer && serialized != null && !serialized.hasArray() && !serialized.isDirect())
+            serialized = ByteBufferUtil.clone(serialized);
+        return serialized;
     }
 
     /**
