@@ -552,6 +552,41 @@ public class RepairTokenRangeSplitterTest extends CQLTester
         return new SizeEstimate(RepairType.INCREMENTAL, KEYSPACE, "table1", FULL_RANGE, 1, sizeInRange.toBytes(), totalSize.toBytes());
     }
 
+    @Test
+    public void testCalcTotalBytesToBeRepairedMatchesPerRangeEstimates() throws Exception
+    {
+        ColumnFamilyStore cfs = ColumnFamilyStore.getIfExists(KEYSPACE, tableName);
+        cfs.disableAutoCompaction();
+        for (int i = 0; i < 8; i++)
+            insertAndFlushTable(tableName, i * 100 + 1, i * 100 + 2, i * 100 + 3);
+        List<SSTableReader> sstables = new ArrayList<>(cfs.getLiveSSTables());
+        cfs.getCompactionStrategyManager().mutateRepaired(sstables.subList(0, sstables.size() / 2), 1, null, false);
+
+        List<Range<Token>> ranges = new ArrayList<>();
+        Token left = FULL_RANGE.left;
+        for (int i = 1; i <= 8; i++)
+        {
+            Token right = i == 8 ? FULL_RANGE.right : DatabaseDescriptor.getPartitioner().split(FULL_RANGE.left, FULL_RANGE.right, i / 8.0);
+            ranges.add(new Range<>(left, right));
+            left = right;
+        }
+
+        // the per-table pass must match the per-range estimate for each repair type
+        for (RepairType repairType : Arrays.asList(RepairType.FULL, RepairType.INCREMENTAL))
+        {
+            Map<Range<Token>, SizeEstimate> estimates = AutoRepairUtils.calcTotalBytesToBeRepaired(repairType, KEYSPACE, Collections.singletonList(tableName), ranges)
+                                                                       .get(getKeyspaceTableName(KEYSPACE, tableName));
+            for (Range<Token> range : ranges)
+            {
+                SizeEstimate expected = AutoRepairUtils.getRangeSizeEstimate(repairType, KEYSPACE, tableName, range);
+                SizeEstimate actual = estimates.get(range);
+                assertEquals(expected.partitions, actual.partitions);
+                assertEquals(expected.sizeInRange, actual.sizeInRange);
+                assertEquals(expected.totalSize, actual.totalSize);
+            }
+        }
+    }
+
     private void insertAndFlushSingleTable()
     {
         execute("INSERT INTO %s (k, v) values (?, ?)", 1, 1);
