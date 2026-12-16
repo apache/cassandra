@@ -17,6 +17,7 @@
  */
 package org.apache.cassandra.transport;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
 import org.assertj.core.api.Assertions;
@@ -118,6 +119,19 @@ public class CompressorDecompressBoundsTest
         {
             decompressed.release();
         }
+    }
+
+    @Test
+    public void lz4DecompressRejectsShortOutput()
+    {
+        byte[] payload = "a compressed frame".getBytes(StandardCharsets.UTF_8);
+        Envelope compressed = Compressor.LZ4Compressor.instance.compress(frameWithBody(Unpooled.wrappedBuffer(payload)));
+        compressed.body.setInt(compressed.body.readerIndex(), payload.length + 1);
+
+        Assertions.assertThatThrownBy(() -> Compressor.LZ4Compressor.instance.decompress(compressed))
+                  .isInstanceOf(IOException.class)
+                  .hasMessage("Uncompressed lengths mismatch");
+        Assertions.assertThat(compressed.body.refCnt()).isZero();
     }
 
     @Test
