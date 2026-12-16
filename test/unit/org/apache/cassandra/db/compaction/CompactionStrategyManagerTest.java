@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
@@ -207,7 +208,7 @@ public class CompactionStrategyManagerTest extends CassandraTestBase
     public void testAutomaticUpgradeConcurrency() throws Exception
     {
         ColumnFamilyStore cfs = Keyspace.open(KS_PREFIX).getColumnFamilyStore(TABLE_PREFIX);
-        DatabaseDescriptor.setAutomaticSSTableUpgradeEnabled(true);
+        // automatic_sstable_upgrade stays off, so background compactions do not touch currentlyBackgroundUpgrading
         DatabaseDescriptor.setMaxConcurrentAutoUpgradeTasks(1);
 
         // latch to block CompactionManager.BackgroundCompactionCandidate#maybeRunUpgradeTask
@@ -225,7 +226,7 @@ public class CompactionStrategyManagerTest extends CassandraTestBase
         // due to the currentlyBackgroundUpgrading count being >= max_concurrent_auto_upgrade_tasks
         Thread t = new Thread(() -> r.maybeRunUpgradeTask(mgr));
         t.start();
-        inFindUpgradeSSTables.await();
+        assertTrue(inFindUpgradeSSTables.await(1, TimeUnit.MINUTES));
         assertEquals(1, CompactionManager.instance.currentlyBackgroundUpgrading.get());
         assertFalse(r.maybeRunUpgradeTask(mgr));
         assertFalse(r.maybeRunUpgradeTask(mgr));
@@ -233,15 +234,13 @@ public class CompactionStrategyManagerTest extends CassandraTestBase
         t.join();
         assertEquals(1, upgradeTaskCount.get()); // we should only call findUpgradeSSTableTask once when concurrency = 1
         assertEquals(0, CompactionManager.instance.currentlyBackgroundUpgrading.get());
-
-        DatabaseDescriptor.setAutomaticSSTableUpgradeEnabled(false);
     }
 
     @Test
     public void testAutomaticUpgradeConcurrency2() throws Exception
     {
         ColumnFamilyStore cfs = Keyspace.open(KS_PREFIX).getColumnFamilyStore(TABLE_PREFIX);
-        DatabaseDescriptor.setAutomaticSSTableUpgradeEnabled(true);
+        // automatic_sstable_upgrade stays off, so background compactions do not touch currentlyBackgroundUpgrading
         DatabaseDescriptor.setMaxConcurrentAutoUpgradeTasks(2);
         // latch to block CompactionManager.BackgroundCompactionCandidate#maybeRunUpgradeTask
         // inside the currentlyBackgroundUpgrading check - with max_concurrent_auto_upgrade_tasks = 1 this will make
@@ -261,7 +260,7 @@ public class CompactionStrategyManagerTest extends CassandraTestBase
         t.start();
         Thread t2 = new Thread(() -> r.maybeRunUpgradeTask(mgr));
         t2.start();
-        inFindUpgradeSSTables.await();
+        assertTrue(inFindUpgradeSSTables.await(1, TimeUnit.MINUTES));
         assertEquals(2, CompactionManager.instance.currentlyBackgroundUpgrading.get());
         assertFalse(r.maybeRunUpgradeTask(mgr));
         assertFalse(r.maybeRunUpgradeTask(mgr));
@@ -274,7 +273,6 @@ public class CompactionStrategyManagerTest extends CassandraTestBase
         assertEquals(0, CompactionManager.instance.currentlyBackgroundUpgrading.get());
 
         DatabaseDescriptor.setMaxConcurrentAutoUpgradeTasks(1);
-        DatabaseDescriptor.setAutomaticSSTableUpgradeEnabled(false);
     }
 
     private static void assertHolderExclusivity(boolean isRepaired, boolean isPendingRepair, boolean isTransient, Class<? extends AbstractStrategyHolder> expectedType)
