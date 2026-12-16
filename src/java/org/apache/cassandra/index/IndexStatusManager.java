@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import javax.annotation.concurrent.GuardedBy;
 
 import com.google.common.annotations.VisibleForTesting;
 
@@ -68,6 +69,7 @@ import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.ExecutorUtils;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JsonUtils;
+import org.apache.cassandra.utils.Throwables;
 import org.apache.cassandra.utils.concurrent.Future;
 import org.apache.cassandra.utils.concurrent.UncheckedInterruptedException;
 
@@ -102,8 +104,7 @@ public class IndexStatusManager
     private final AtomicBoolean pollCycleQueued = new AtomicBoolean();
 
     // runs all index status I/O asynchronously, to avoid deadlock on SIM and to keep it off the callers' locks
-    private final ExecutorPlus statusPropagationExecutor = executorFactory().withJmxInternal()
-                                                                            .sequential("StatusPropagationExecutor");
+    private final ExecutorPlus statusPropagationExecutor = executorFactory().withJmxInternal().sequential("StatusPropagationExecutor");
 
     /**
      * A map of per-node index statuses: the key of inner map is the identifier "keyspace.index". Peer maps are
@@ -116,10 +117,11 @@ public class IndexStatusManager
     private final Map<String, Index.Status> pendingWrites = new HashMap<>();
     private boolean initialized = false;
     private boolean republishNeeded = true;
-    private boolean tablesMode = false;
+    private volatile boolean tablesMode = false;
 
-    // Local statuses set before this node had a NodeId. Guarded by this.
-    private final Map<String, Index.Status> unregisteredLocalStatuses = new HashMap<>();
+    // Local statuses set before this node had a NodeId
+    @GuardedBy("this")
+    private final Map<String, Index.Status> pendingLocalStatuses = new HashMap<>();
 
     private IndexStatusManager() {}
 
@@ -204,6 +206,9 @@ public class IndexStatusManager
                 return;
             if (endpoint.equals(FBUtilities.getBroadcastAddressAndPort()))
                 return;
+            // Once this node reads peer status from the table, gossip can only be older, e.g. relayed from before the switch.
+            if (tablesMode)
+                return;
 
             NodeId nodeId = ClusterMetadata.current().directory.peerId(endpoint);
 
@@ -280,20 +285,18 @@ public class IndexStatusManager
             NodeId localNodeId = metadata == null ? NodeId.UNREGISTERED : metadata.myNodeId();
             if (localNodeId == NodeId.UNREGISTERED)
             {
-                // Keep the status until this node has an id. The republish after registration writes it.
+                // Keep the status until this node has an id. The next poll cycle publishes it.
                 if (status == Index.Status.DROPPED)
-                    unregisteredLocalStatuses.remove(keyspaceIndex);
+                    pendingLocalStatuses.remove(keyspaceIndex);
                 else
-                    unregisteredLocalStatuses.put(keyspaceIndex, status);
+                    pendingLocalStatuses.put(keyspaceIndex, status);
                 return;
             }
 
             Map<String, Index.Status> statusMap = peerIndexStatus.computeIfAbsent(localNodeId, k -> new ConcurrentHashMap<>());
             Index.Status previous = status == Index.Status.DROPPED ? statusMap.remove(keyspaceIndex)
                                                                    : statusMap.put(keyspaceIndex, status);
-            CassandraVersion minVersion = metadata.directory.clusterMinVersion.cassandraVersion;
-
-            if (shouldWriteToIndexTables(minVersion))
+            if (shouldWriteToIndexTables(metadata))
             {
                 // Drops are always written, since a row may exist from before this node restarted.
                 if (status == Index.Status.DROPPED || previous != status)
@@ -314,7 +317,12 @@ public class IndexStatusManager
 
     public synchronized void republishLocalIndexStatus()
     {
-        Map<String, Index.Status> statusMap = peerIndexStatus.get(ClusterMetadata.current().myNodeId());
+        ClusterMetadata metadata = ClusterMetadata.current();
+        // Peers read this node's status from the table once the whole cluster is on 6.0+.
+        if (shouldWriteToIndexTables(metadata))
+            return;
+
+        Map<String, Index.Status> statusMap = peerIndexStatus.get(metadata.myNodeId());
         if (statusMap != null)
             publishLocalIndexStatus(statusMap);
     }
@@ -354,6 +362,11 @@ public class IndexStatusManager
             return false;
 
         return minVersion == null || (minVersion.major == 5 && minVersion.minor == 0 && minVersion.patch < 3);
+    }
+
+    private static boolean shouldWriteToIndexTables(ClusterMetadata metadata)
+    {
+        return shouldWriteToIndexTables(metadata.directory.clusterMinVersion.cassandraVersion);
     }
 
     private static boolean shouldWriteToIndexTables(CassandraVersion minVersion)
@@ -487,7 +500,7 @@ public class IndexStatusManager
         }
         catch (Exception e)
         {
-            throw new RuntimeException(e);
+            throw Throwables.unchecked(e);
         }
     }
 
@@ -516,16 +529,24 @@ public class IndexStatusManager
         if (metadata == null)
             return;
 
-        if (!shouldWriteToIndexTables(metadata.directory.clusterMinVersion.cassandraVersion))
+        if (!shouldWriteToIndexTables(metadata))
         {
             tablesMode = false;
+            // Table mode drains pending statuses in republish(). In gossip mode they have to be gossiped here.
+            NodeId localNodeId = metadata.myNodeId();
+            if (localNodeId != NodeId.UNREGISTERED)
+                gossipPendingLocalStatuses(localNodeId);
             return;
         }
 
         // Rows are only written on status changes, so switching to the table needs a full republish.
         if (!tablesMode)
         {
-            tablesMode = true;
+            // Under the lock, so an in-flight gossip update finishes before the table load below replaces it.
+            synchronized (this)
+            {
+                tablesMode = true;
+            }
             republishNeeded = true;
         }
 
@@ -574,15 +595,31 @@ public class IndexStatusManager
         }
     }
 
+    private synchronized void gossipPendingLocalStatuses(NodeId localNodeId)
+    {
+        if (pendingLocalStatuses.isEmpty())
+            return;
+
+        Map<String, Index.Status> statusMap = adoptPendingLocalStatuses(localNodeId);
+        if (Gossiper.instance.isEnabled())
+            publishLocalIndexStatus(statusMap);
+    }
+
+    @GuardedBy("this")
+    private Map<String, Index.Status> adoptPendingLocalStatuses(NodeId localNodeId)
+    {
+        Map<String, Index.Status> statusMap = peerIndexStatus.computeIfAbsent(localNodeId, k -> new ConcurrentHashMap<>());
+        statusMap.putAll(pendingLocalStatuses);
+        pendingLocalStatuses.clear();
+        return statusMap;
+    }
+
     private void republish(NodeId localNodeId)
     {
         Map<String, Index.Status> localStatuses;
         synchronized (this)
         {
-            Map<String, Index.Status> statusMap = peerIndexStatus.computeIfAbsent(localNodeId, k -> new ConcurrentHashMap<>());
-            statusMap.putAll(unregisteredLocalStatuses);
-            unregisteredLocalStatuses.clear();
-            localStatuses = new HashMap<>(statusMap);
+            localStatuses = new HashMap<>(adoptPendingLocalStatuses(localNodeId));
         }
 
         try
