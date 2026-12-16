@@ -84,30 +84,30 @@ public class TrackedHostReplacementTest extends TestBaseImpl
 
     private static void awaitFullReconciliation(Cluster cluster, int ids) throws InterruptedException
     {
-        // await full reconciliation
-        boolean fullyReconciled = false;
         for (int i = 0; i < 20; i++)
         {
             int attempt = i + 1;
-            fullyReconciled = cluster.stream().filter(node -> !node.isShutdown()).allMatch(node -> {
+            boolean fullyReconciled = cluster.stream().filter(node -> !node.isShutdown()).allMatch(node -> {
                 MutationSummary summary = summaryForTable(node, KEYSPACE, TABLE);
-                if (summary.unreconciledIds() == 0)
-                {
-                    Assert.assertEquals(node.toString(), ids, summary.reconciledIds());
+                if (summary.unreconciledIds() == 0 && summary.reconciledIds() == ids)
                     return true;
-                }
-                else
-                {
-                    logger.info("Not yet fully reconciled (reconciled: {}, unreconciled:{}) - attempt {} summary: {}", summary.reconciledIds(), summary.unreconciledIds(), attempt, summary);
-                }
+
+                logger.info("Not yet fully reconciled (reconciled: {}, unreconciled:{}, expected:{}) - attempt {} summary: {}",
+                            summary.reconciledIds(), summary.unreconciledIds(), ids, attempt, summary);
                 return false;
             });
 
-            if (!fullyReconciled)
-                Thread.sleep(1000);
+            if (fullyReconciled)
+                return;
+
+            Thread.sleep(1000);
         }
 
-        Assert.assertTrue(fullyReconciled);
+        cluster.stream().filter(node -> !node.isShutdown()).forEach(node -> {
+            MutationSummary summary = summaryForTable(node, KEYSPACE, TABLE);
+            Assert.assertEquals(node + " unreconciledIds", 0, summary.unreconciledIds());
+            Assert.assertEquals(node + " reconciledIds", ids, summary.reconciledIds());
+        });
     }
     @Test
     public void testBasicTrackedHostReplacement() throws Exception
