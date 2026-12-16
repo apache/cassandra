@@ -261,10 +261,19 @@ public class AuthorizationProxy implements InvocationHandler
 
         // The method being invoked may be a method on an MBean, or it could belong
         // to the MBeanServer itself
-        if (args != null && args[0] instanceof ObjectName)
-            return authorizeMBeanMethod(userResource, methodName, args);
-        else
-            return authorizeMBeanServerMethod(userResource, methodName);
+        boolean onMBean = args != null && args[0] instanceof ObjectName;
+        boolean authorized = onMBean ? authorizeMBeanMethod(userResource, methodName, args)
+                                     : authorizeMBeanServerMethod(userResource, methodName);
+        // The MBeanServer evaluates a query expression by reading the attributes it names, without this proxy
+        if (authorized && hasQueryExpression(methodName, args))
+            authorized = onMBean ? authorizeMBeanMethod(userResource, "getAttribute", args)
+                                 : hasPermission(userResource, Permission.SELECT, JMXResource.root());
+        return authorized;
+    }
+
+    private static boolean hasQueryExpression(String methodName, Object[] args)
+    {
+        return ("queryNames".equals(methodName) || "queryMBeans".equals(methodName)) && args != null && args.length > 1 && args[1] != null;
     }
 
     /**

@@ -21,6 +21,7 @@ package org.apache.cassandra.auth.jmx;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.security.PrivilegedAction;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Map;
@@ -36,6 +37,8 @@ import javax.management.MBeanServer;
 import javax.management.MBeanServerFactory;
 import javax.management.MalformedObjectNameException;
 import javax.management.ObjectName;
+import javax.management.Query;
+import javax.management.QueryExp;
 import javax.management.remote.MBeanServerForwarder;
 import javax.security.auth.Subject;
 
@@ -461,6 +464,35 @@ public class AuthorizationProxyTest
         // only those considered "descriptive" are allowed to be invoked by remote users.
         // These require the DESCRIBE permission on the root JMXResource.
         testNonMbeanMethods(true);
+    }
+
+    @Test
+    public void queryExpressionRequiresSelect() throws Throwable
+    {
+        QueryExp query = Query.eq(Query.attr("Arch"), Query.value("x"));
+        for (String method : new String[]{ "queryNames", "queryMBeans" })
+        {
+            for (ObjectName target : Arrays.asList(objectName(osBean), objectName(javaLangWildcard), null))
+            {
+                JMXResource granted = target == null ? JMXResource.root() : javaLangWildcard;
+                AuthorizationProxy describe = proxyWith(permission(role1, granted, Permission.DESCRIBE));
+                AuthorizationProxy describeAndSelect = proxyWith(permission(role1, granted, Permission.DESCRIBE),
+                                                                 permission(role1, granted, Permission.SELECT));
+                assertTrue(describe.authorize(subject(role1.getRoleName()), method, new Object[]{ target, null }));
+                assertFalse(describe.authorize(subject(role1.getRoleName()), method, new Object[]{ target, query }));
+                assertTrue(describeAndSelect.authorize(subject(role1.getRoleName()), method, new Object[]{ target, query }));
+            }
+        }
+    }
+
+    private AuthorizationProxy proxyWith(PermissionDetails... granted)
+    {
+        Map<RoleResource, Set<PermissionDetails>> permissions = ImmutableMap.of(role1, ImmutableSet.copyOf(granted));
+        return new ProxyBuilder().isAuthzRequired(() -> true)
+                                 .isSuperuser((role) -> false)
+                                 .getPermissions(permissions::get)
+                                 .queryNames(matcher(allBeans))
+                                 .build();
     }
 
     @Test
