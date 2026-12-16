@@ -269,7 +269,7 @@ public class ReadCallback<E extends Endpoints<E>, P extends ReplicaPlan.ForRead<
     @Override
     public boolean invokeOnOverloadedInline()
     {
-        return DatabaseDescriptor.getReadFallbackOnOverloadedConnection();
+        return executor != null && DatabaseDescriptor.getSpeculativeRetryOnReplicaOverload();
     }
 
     @Override

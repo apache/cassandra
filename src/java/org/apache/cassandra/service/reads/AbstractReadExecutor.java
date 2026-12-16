@@ -350,7 +350,7 @@ public abstract class AbstractReadExecutor
 
         boolean maybeTryAdditionalReplicasOnOverload()
         {
-            if (DatabaseDescriptor.getReadFallbackOnOverloadedConnection() && logFailedSpeculation)
+            if (DatabaseDescriptor.getSpeculativeRetryOnReplicaOverload() && logFailedSpeculation)
             {
                 cfs.metric.speculativeInsufficientReplicas.inc();
             }
@@ -385,10 +385,9 @@ public abstract class AbstractReadExecutor
 
         boolean maybeTryAdditionalReplicasOnOverload()
         {
-            if (!DatabaseDescriptor.getReadFallbackOnOverloadedConnection())
+            if (!DatabaseDescriptor.getSpeculativeRetryOnReplicaOverload())
                 return false;
 
-            speculated = true;
             if (!trySpeculativeRetry())
                 return false;
 
@@ -425,7 +424,7 @@ public abstract class AbstractReadExecutor
 
         boolean maybeTryAdditionalReplicasOnOverload()
         {
-            if (!DatabaseDescriptor.getReadFallbackOnOverloadedConnection() || !trySpeculativeRetry())
+            if (!DatabaseDescriptor.getSpeculativeRetryOnReplicaOverload() || !trySpeculativeRetry())
                 return false;
 
             cfs.metric.overloadSpeculativeRetries.inc();

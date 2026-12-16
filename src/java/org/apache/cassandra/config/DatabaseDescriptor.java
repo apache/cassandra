@@ -1836,14 +1836,14 @@ public class DatabaseDescriptor
         conf.read_request_timeout = new DurationSpec.LongMillisecondsBound(timeOutInMillis);
     }
 
-    public static boolean getReadFallbackOnOverloadedConnection()
+    public static boolean getSpeculativeRetryOnReplicaOverload()
     {
-        return conf.read_fallback_on_overloaded_connection;
+        return conf.speculative_retry_on_replica_overload;
     }
 
-    public static void setReadFallbackOnOverloadedConnection(boolean enabled)
+    public static void setSpeculativeRetryOnReplicaOverload(boolean enabled)
     {
-        conf.read_fallback_on_overloaded_connection = enabled;
+        conf.speculative_retry_on_replica_overload = enabled;
     }
 
     public static long getRangeRpcTimeout(TimeUnit unit)

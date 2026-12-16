@@ -89,7 +89,7 @@ public class ReadExecutorTest
         cfs.metric.speculativeRetries.dec(cfs.metric.speculativeRetries.getCount());
         cfs.metric.overloadSpeculativeRetries.dec(cfs.metric.overloadSpeculativeRetries.getCount());
         cfs.metric.speculativeFailedRetries.dec(cfs.metric.speculativeFailedRetries.getCount());
-        DatabaseDescriptor.setReadFallbackOnOverloadedConnection(false);
+        DatabaseDescriptor.setSpeculativeRetryOnReplicaOverload(false);
     }
 
     /**
@@ -247,7 +247,7 @@ public class ReadExecutorTest
     @Test
     public void testOverloadWhenCandidateAvailableShouldContactItAndNotFailRead()
     {
-        DatabaseDescriptor.setReadFallbackOnOverloadedConnection(true);
+        DatabaseDescriptor.setSpeculativeRetryOnReplicaOverload(true);
 
         AbstractReadExecutor executor = speculatingExecutor(targets.subList(0, 1));
         executor.executeAsync();
@@ -264,7 +264,7 @@ public class ReadExecutorTest
     @Test
     public void testOverloadOfGlobalReserveShouldFailReadWithoutContactingACandidate()
     {
-        DatabaseDescriptor.setReadFallbackOnOverloadedConnection(true);
+        DatabaseDescriptor.setSpeculativeRetryOnReplicaOverload(true);
 
         AbstractReadExecutor executor = speculatingExecutor(targets.subList(0, 1));
         executor.executeAsync();
@@ -280,7 +280,7 @@ public class ReadExecutorTest
     @Test
     public void testOverloadWhenTwoConnectionsDropShouldContactTwoCandidates()
     {
-        DatabaseDescriptor.setReadFallbackOnOverloadedConnection(true);
+        DatabaseDescriptor.setSpeculativeRetryOnReplicaOverload(true);
 
         AbstractReadExecutor executor = speculatingExecutor(targets.subList(0, 1));
         executor.executeAsync();
@@ -293,7 +293,7 @@ public class ReadExecutorTest
     }
 
     @Test
-    public void testOverloadWhenFallbackDisabledShouldFailRead()
+    public void testOverloadWhenSpeculativeRetryDisabledShouldFailRead()
     {
         AbstractReadExecutor executor = speculatingExecutor(targets.subList(0, 1));
         executor.executeAsync();
@@ -309,7 +309,7 @@ public class ReadExecutorTest
     @Test
     public void testOverloadWhenExecutorNeverSpeculatesShouldNotContactAnotherReplica()
     {
-        DatabaseDescriptor.setReadFallbackOnOverloadedConnection(true);
+        DatabaseDescriptor.setSpeculativeRetryOnReplicaOverload(true);
 
         AbstractReadExecutor executor = new AbstractReadExecutor.NeverSpeculatingReadExecutor(cfs, new MockSinglePartitionReadCommand(DAYS.toMillis(365)), plan(ConsistencyLevel.LOCAL_ONE, targets, targets.subList(0, 1)), Dispatcher.RequestTime.forImmediateExecution(), false);
         executor.executeAsync();
@@ -322,21 +322,35 @@ public class ReadExecutorTest
     }
 
     @Test
-    public void testReadCallbackRunsInlineOnOverloadOnlyWhenFallbackEnabled()
+    public void testReadCallbackRunsInlineOnOverloadOnlyWhenSpeculativeRetryEnabled()
     {
         AbstractReadExecutor executor = speculatingExecutor(targets.subList(0, 1));
+        executor.executeAsync();
 
         assertFalse(executor.handler.invokeOnOverloadedInline());
 
-        DatabaseDescriptor.setReadFallbackOnOverloadedConnection(true);
+        DatabaseDescriptor.setSpeculativeRetryOnReplicaOverload(true);
 
         assertTrue(executor.handler.invokeOnOverloadedInline());
     }
 
     @Test
+    public void testReadCallbackWithoutExecutorNeverRunsInlineOnOverload()
+    {
+        DatabaseDescriptor.setSpeculativeRetryOnReplicaOverload(true);
+
+        MockSinglePartitionReadCommand command = new MockSinglePartitionReadCommand(DAYS.toMillis(365));
+        ReplicaPlan.SharedForTokenRead plan = ReplicaPlan.shared(plan(ConsistencyLevel.LOCAL_ONE, targets, targets.subList(0, 1)));
+        Dispatcher.RequestTime requestTime = Dispatcher.RequestTime.forImmediateExecution();
+        ReadCallback<EndpointsForToken, ReplicaPlan.ForTokenRead> handler = new ReadCallback<>(new DigestResolver<>(command, plan, requestTime), command, plan, requestTime);
+
+        assertFalse(handler.invokeOnOverloadedInline());
+    }
+
+    @Test
     public void testOverloadWhenNoCandidateLeftShouldCountInsufficientReplicas()
     {
-        DatabaseDescriptor.setReadFallbackOnOverloadedConnection(true);
+        DatabaseDescriptor.setSpeculativeRetryOnReplicaOverload(true);
 
         AbstractReadExecutor executor = speculatingExecutor(targets);
 

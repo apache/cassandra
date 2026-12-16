@@ -47,7 +47,7 @@ import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
 import static org.apache.cassandra.distributed.api.Feature.NETWORK;
 import static org.assertj.core.api.Assertions.assertThat;
 
-public class OverloadedConnectionReadFallbackTest extends TestBaseImpl
+public class SpeculativeRetryOnReplicaOverloadTest extends TestBaseImpl
 {
     private static final String TABLE = "t";
     private static final int SEED_ROWS = 200;
@@ -66,13 +66,13 @@ public class OverloadedConnectionReadFallbackTest extends TestBaseImpl
     private static final String TIMED_OUT = "Operation timed out - received only";
 
     @Test
-    public void oneOverloadedConnectionFallsBackToTheSpareReplica() throws Throwable
+    public void oneOverloadedConnectionRetriesOnTheSpareReplica() throws Throwable
     {
         assertOverloadedConnectionsDoNotFailReads(3, new int[]{ 3 });
     }
 
     @Test
-    public void twoOverloadedConnectionsFallBackTwice() throws Throwable
+    public void twoOverloadedConnectionsRetryTwice() throws Throwable
     {
         assertOverloadedConnectionsDoNotFailReads(5, new int[]{ 3, 4 });
     }
@@ -115,7 +115,7 @@ public class OverloadedConnectionReadFallbackTest extends TestBaseImpl
                 .isGreaterThan(0);
 
             assertThat(outcome.wrongResults)
-                .as("the fallback replicas should return the seeded row")
+                .as("the retried replicas should return the seeded row")
                 .isEqualTo(0);
         }
     }
@@ -129,7 +129,7 @@ public class OverloadedConnectionReadFallbackTest extends TestBaseImpl
                                  config.set("write_request_timeout", "5s");
                                  config.set("internode_application_send_queue_capacity", SMALL_SEND_QUEUE);
                                  config.set("dynamic_snitch", false);
-                                 config.set("read_fallback_on_overloaded_connection", true);
+                                 config.set("speculative_retry_on_replica_overload", true);
                              })
                              .start(), rf);
     }
@@ -242,7 +242,7 @@ public class OverloadedConnectionReadFallbackTest extends TestBaseImpl
                                 return;
 
                             // A message that reached the send queue before it filled cannot be detected
-                            // at send time, so it expires and the read times out. The fallback cannot
+                            // at send time, so it expires and the read times out. The speculative retry cannot
                             // prevent that, so a timeout is not a failure of the route under test.
                             if (rendered.contains(TIMED_OUT))
                                 timeouts.incrementAndGet();

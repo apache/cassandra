@@ -160,20 +160,26 @@ public class RequestCallbacks implements OutboundMessageCallbacks
                 onExpired(entry.getValue());
     }
 
-    private void onExpired(CallbackInfo info)
+    private void recordExpiration(CallbackInfo info)
     {
         messagingService.latencySubscribers.maybeAdd(info.callback, info.peer, info.timeout(), NANOSECONDS);
 
         InternodeOutboundMetrics.totalExpiredCallbacks.mark();
         messagingService.markExpiredCallback(info.peer);
+    }
+
+    private void onExpired(CallbackInfo info)
+    {
+        recordExpiration(info);
 
         if (info.invokeOnFailure())
             INTERNAL_RESPONSE.submit(() -> info.callback.onFailure(info.peer, RequestFailureReason.TIMEOUT));
     }
 
-
     private void onOverloaded(CallbackInfo info, Outcome outcome)
     {
+        recordExpiration(info);
+
         if (!info.invokeOnFailure())
             return;
 
