@@ -21,6 +21,7 @@ package org.apache.cassandra.distributed.test.hostreplacement;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -30,6 +31,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import com.google.common.collect.Lists;
+
+import net.bytebuddy.ByteBuddy;
+import net.bytebuddy.dynamic.loading.ClassLoadingStrategy;
+import net.bytebuddy.implementation.MethodDelegation;
+import net.bytebuddy.implementation.bind.annotation.SuperCall;
 
 import org.junit.Assert;
 import org.junit.Test;
@@ -41,6 +47,7 @@ import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.Feature;
 import org.apache.cassandra.distributed.api.ICoordinator;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
+import org.apache.cassandra.distributed.api.NodeToolResult;
 import org.apache.cassandra.distributed.api.TokenSupplier;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.replication.MutationJournal;
@@ -48,6 +55,7 @@ import org.apache.cassandra.replication.MutationSummary;
 import org.apache.cassandra.replication.MutationTrackingService;
 import org.apache.cassandra.tcm.ClusterMetadata;
 
+import static net.bytebuddy.matcher.ElementMatchers.named;
 import static org.apache.cassandra.distributed.shared.AssertUtils.assertRows;
 import static org.apache.cassandra.distributed.shared.AssertUtils.row;
 import static org.apache.cassandra.distributed.shared.ClusterUtils.awaitRingJoin;
@@ -76,30 +84,30 @@ public class TrackedHostReplacementTest extends TestBaseImpl
 
     private static void awaitFullReconciliation(Cluster cluster, int ids) throws InterruptedException
     {
-        // await full reconciliation
-        boolean fullyReconciled = false;
         for (int i = 0; i < 20; i++)
         {
             int attempt = i + 1;
-            fullyReconciled = cluster.stream().filter(node -> !node.isShutdown()).allMatch(node -> {
+            boolean fullyReconciled = cluster.stream().filter(node -> !node.isShutdown()).allMatch(node -> {
                 MutationSummary summary = summaryForTable(node, KEYSPACE, TABLE);
-                if (summary.unreconciledIds() == 0)
-                {
-                    Assert.assertEquals(node.toString(), ids, summary.reconciledIds());
+                if (summary.unreconciledIds() == 0 && summary.reconciledIds() == ids)
                     return true;
-                }
-                else
-                {
-                    logger.info("Not yet fully reconciled (reconciled: {}, unreconciled:{}) - attempt {} summary: {}", summary.reconciledIds(), summary.unreconciledIds(), attempt, summary);
-                }
+
+                logger.info("Not yet fully reconciled (reconciled: {}, unreconciled:{}, expected:{}) - attempt {} summary: {}",
+                            summary.reconciledIds(), summary.unreconciledIds(), ids, attempt, summary);
                 return false;
             });
 
-            if (!fullyReconciled)
-                Thread.sleep(1000);
+            if (fullyReconciled)
+                return;
+
+            Thread.sleep(1000);
         }
 
-        Assert.assertTrue(fullyReconciled);
+        cluster.stream().filter(node -> !node.isShutdown()).forEach(node -> {
+            MutationSummary summary = summaryForTable(node, KEYSPACE, TABLE);
+            Assert.assertEquals(node + " unreconciledIds", 0, summary.unreconciledIds());
+            Assert.assertEquals(node + " reconciledIds", ids, summary.reconciledIds());
+        });
     }
     @Test
     public void testBasicTrackedHostReplacement() throws Exception
@@ -341,6 +349,156 @@ public class TrackedHostReplacementTest extends TestBaseImpl
             closer.setDaemon(true);
             closer.start();
             closer.join(TimeUnit.SECONDS.toMillis(60));
+        }
+    }
+
+    /**
+     * Reproduces data resurrection during tracked host replacement when background reconciliation
+     * pulls already-reconciled mutations before {@code recordFullyReconciledOffsets} runs.
+     */
+    @Test
+    public void testBackgroundReconciliationDoesNotResurrectPurgedDataDuringReplacement() throws Exception
+    {
+        DelayReconciledOffsetsBB.reset();
+        TokenSupplier even = TokenSupplier.evenlyDistributedTokens(3);
+        try (Cluster cluster = init(Cluster.build(3)
+                                           .withConfig(config -> config.with(Feature.NETWORK, Feature.GOSSIP))
+                                           .withTokenSupplier(node -> even.token(node == 4 ? 3 : node))
+                                           .withInstanceInitializer(DelayReconciledOffsetsBB::install)
+                                           .start()))
+        {
+            cluster.schemaChange(String.format("CREATE KEYSPACE IF NOT EXISTS %s WITH REPLICATION={'class': 'SimpleStrategy', 'replication_factor': 3} AND replication_type='tracked'", KEYSPACE));
+            cluster.schemaChange(String.format("CREATE TABLE IF NOT EXISTS %s (k int PRIMARY KEY, v int) WITH gc_grace_seconds = 1", QUALIFIED_TABLE_NAME));
+
+            // Coordinator A (node 1) writes M1; keep M1 in node 1's active journal segment.
+            writeDataToCluster(cluster.coordinator(1), 1, 100);
+            awaitFullReconciliation(cluster, 1);
+
+            // Coordinator B (node 2) deletes the partition with tombstone T.
+            cluster.coordinator(2).execute(String.format("DELETE FROM %s WHERE k = ?", QUALIFIED_TABLE_NAME),
+                                           ConsistencyLevel.QUORUM, 1);
+            awaitFullReconciliation(cluster, 2);
+
+            // Flush all nodes, then advance node 2's journal segment so T moves into a static segment.
+            flushAllNodes(cluster);
+            cluster.get(2).runOnInstance(() -> MutationJournal.instance().advanceSegment());
+
+            // Advance past gc_grace_seconds and compact surviving nodes so T is purged from their SSTables.
+            // First forceCompact promotes the reconciled SSTable to repaired (releasing node 2's journal
+            // segment reference); second forceCompact runs the actual compaction that purges T.
+            Thread.sleep(2500);
+            cluster.get(1).forceCompact(KEYSPACE, TABLE);
+            cluster.get(2).forceCompact(KEYSPACE, TABLE);
+            cluster.get(1).forceCompact(KEYSPACE, TABLE);
+            cluster.get(2).forceCompact(KEYSPACE, TABLE);
+
+            // Confirm T was purged from surviving nodes' SSTables.
+            Assert.assertEquals(0, liveSSTableCount(cluster.get(1)));
+            Assert.assertEquals(0, liveSSTableCount(cluster.get(2)));
+
+            // Wait for node 2's static journal segment to be reclaimed so T is no longer in node 2's journal.
+            awaitJournalEmpty(cluster.get(2));
+
+            // Confirm M1 is still in node 1's active journal segment.
+            Assert.assertTrue("Expected node 1 journal to still retain M1", journalRecordCount(cluster.get(1)) > 0);
+
+            assertRows(cluster.get(1).executeInternal(String.format("SELECT k, v FROM %s WHERE k = ?", QUALIFIED_TABLE_NAME), 1));
+            assertRows(cluster.get(2).executeInternal(String.format("SELECT k, v FROM %s WHERE k = ?", QUALIFIED_TABLE_NAME), 1));
+
+            // Stop victim node (node 3) and replace it.
+            // DelayReconciledOffsetsBB holds recordFullyReconciledOffsets on node 4 while
+            // BroadcastLogOffsets and background reconciliation run.
+            IInvokableInstance victim = cluster.get(3);
+            stopUnchecked(victim);
+
+            IInvokableInstance replacementNode = replaceHostAndStart(cluster, victim);
+
+            awaitRingJoin(cluster.get(1), replacementNode);
+            awaitRingJoin(cluster.get(2), replacementNode);
+            awaitRingJoin(replacementNode, cluster.get(1));
+            awaitRingJoin(replacementNode, cluster.get(2));
+
+            // Purged row must not be resurrected on the replacing node.
+            Object[][] replacementRows = replacementNode.executeInternal(String.format("SELECT k, v FROM %s WHERE k = ?", QUALIFIED_TABLE_NAME), 1);
+            assertThat(replacementRows)
+                .as("Deleted and gc_grace-purged row was resurrected on replacement node")
+                .isEmpty();
+
+            // Preview repair must report consistent repaired data across all replicas.
+            NodeToolResult previewResult = cluster.get(1).nodetoolResult(true, "repair", "--validate", KEYSPACE);
+            previewResult.asserts().success();
+            assertThat(previewResult.getStdout())
+                .as("Preview repair should not report inconsistent repaired data")
+                .doesNotContain("Repaired data is inconsistent");
+        }
+    }
+
+    private static int liveSSTableCount(IInvokableInstance node)
+    {
+        return node.callOnInstance(() -> org.apache.cassandra.db.Keyspace.open(KEYSPACE)
+                                                                         .getColumnFamilyStore(TABLE)
+                                                                         .getLiveSSTables()
+                                                                         .size());
+    }
+
+    private static int journalRecordCount(IInvokableInstance node)
+    {
+        return node.callOnInstance(() -> {
+            AtomicInteger count = new AtomicInteger();
+            try (MutationJournal.Snapshot snapshot = MutationJournal.instance().snapshot())
+            {
+                snapshot.readAll((segment, position, key, buffer, version) -> count.incrementAndGet());
+            }
+            return count.get();
+        });
+    }
+
+    private static void awaitJournalEmpty(IInvokableInstance node) throws InterruptedException
+    {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (System.nanoTime() < deadline)
+        {
+            if (journalRecordCount(node) == 0)
+                return;
+            Thread.sleep(500);
+        }
+        Assert.fail("Timed out waiting for journal segment reclamation on " + node + "; remaining records: " + journalRecordCount(node));
+    }
+
+    public static class DelayReconciledOffsetsBB
+    {
+        private static final AtomicBoolean PAUSED_ONCE = new AtomicBoolean(false);
+
+        public static void reset()
+        {
+            PAUSED_ONCE.set(false);
+        }
+
+        public static void install(ClassLoader classLoader, Integer num)
+        {
+            if (num != 4)
+                return;
+
+            new ByteBuddy().rebase(MutationTrackingService.class)
+                           .method(named("recordFullyReconciledOffsets"))
+                           .intercept(MethodDelegation.to(DelayReconciledOffsetsBB.class))
+                           .make()
+                           .load(classLoader, ClassLoadingStrategy.Default.INJECTION);
+        }
+
+        public static void recordFullyReconciledOffsets(@SuperCall Callable<Void> zuper) throws Exception
+        {
+            if (PAUSED_ONCE.compareAndSet(false, true))
+            {
+                MutationTrackingService service = MutationTrackingService.instance();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(6);
+                while (System.nanoTime() < deadline)
+                {
+                    service.reconcileForTesting();
+                    Thread.sleep(500);
+                }
+            }
+            zuper.call();
         }
     }
 
