@@ -311,6 +311,7 @@ public interface ReplicaPlan<E extends Endpoints<E>, P extends ReplicaPlan<E, P>
         final EndpointsForToken pending;
         final EndpointsForToken live;
         final int writeQuorum;
+        final Locator locator;
 
         public ForWrite(Keyspace keyspace,
                         AbstractReplicationStrategy replicationStrategy,
@@ -320,12 +321,14 @@ public interface ReplicaPlan<E extends Endpoints<E>, P extends ReplicaPlan<E, P>
                         EndpointsForToken live,
                         EndpointsForToken contact,
                         Function<ClusterMetadata, ForWrite> recompute,
-                        Epoch epoch)
+                        Epoch epoch,
+                        Locator locator)
         {
             super(keyspace, replicationStrategy, consistencyLevel, contact, liveAndDown, recompute, epoch);
             this.pending = pending;
             this.live = live;
             this.writeQuorum = consistencyLevel.blockForWrite(replicationStrategy, pending);
+            this.locator = locator;
         }
 
         public int writeQuorum() { return writeQuorum; }
@@ -347,9 +350,14 @@ public interface ReplicaPlan<E extends Endpoints<E>, P extends ReplicaPlan<E, P>
             return liveAndDown().byEndpoint().get(endpoint);
         }
 
+        public Locator locator()
+        {
+            return locator;
+        }
+
         private ForWrite copy(ConsistencyLevel newConsistencyLevel, EndpointsForToken newContact)
         {
-            ForWrite res = new ForWrite(keyspace, replicationStrategy, newConsistencyLevel, pending(), liveAndDown(), live(), newContact, recompute, epoch);
+            ForWrite res = new ForWrite(keyspace, replicationStrategy, newConsistencyLevel, pending(), liveAndDown(), live(), newContact, recompute, epoch, locator);
             res.contacted.addAll(contacted);
             return res;
         }
@@ -421,9 +429,10 @@ public interface ReplicaPlan<E extends Endpoints<E>, P extends ReplicaPlan<E, P>
                       EndpointsForToken contact,
                       int requiredParticipants,
                       Function<ClusterMetadata, ForWrite> recompute,
-                      Epoch epoch)
+                      Epoch epoch,
+                      Locator locator)
         {
-            super(keyspace, keyspace.getReplicationStrategy(), consistencyLevel, pending, liveAndDown, live, contact, recompute, epoch);
+            super(keyspace, keyspace.getReplicationStrategy(), consistencyLevel, pending, liveAndDown, live, contact, recompute, epoch, locator);
             this.requiredParticipants = requiredParticipants;
         }
 
