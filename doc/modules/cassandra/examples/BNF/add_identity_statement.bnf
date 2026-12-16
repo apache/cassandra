@@ -1,2 +1,2 @@
 add_identity_statement ::= ADD IDENTITY [ IF NOT EXISTS ] identity_name TO ROLE role_name
-identity_name ::= string
+identity_name ::= unquoted_identifier | string
