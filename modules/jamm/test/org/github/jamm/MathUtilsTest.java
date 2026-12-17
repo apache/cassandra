@@ -1,9 +1,12 @@
+/*
+ * From jamm (https://github.com/jbellis/jamm), modified for Apache Cassandra.
+ */
 package org.github.jamm;
 
 import org.junit.Test;
 
 import static org.github.jamm.utils.MathUtils.roundTo;
-import static org.junit.Assert.*;
+import static org.junit.Assert.assertEquals;
 
 public class MathUtilsTest
 {
