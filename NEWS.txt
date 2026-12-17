@@ -171,7 +171,9 @@ Upgrading
 ---------
     - Amazon Corretto Crypto Provider is upgraded to 2.6.0, which needs glibc 2.34 or later on Linux and macOS 15
       or later. On older systems the provider is not installed and the node uses the JRE's providers, or does
-      not start when fail_on_missing_provider is true. (CASSANDRA-21941)
+      not start when fail_on_missing_provider is true. The provider also provides AES/CBC, AES/CTR and AES/CFB
+      instead of SunJCE, including AES/CBC/PKCS5Padding used by default for transparent data encryption
+      (ciphertext is unchanged). (CASSANDRA-21941)
     - native_transport_max_message_size_in_bytes, the 4.0 name of native_transport_max_message_size, is accepted as a
       deprecated name and read in bytes. (CASSANDRA-21956)
     - Do not set the UnifiedCompactionStrategy table option max_sstables_per_shard_factor until every node runs
