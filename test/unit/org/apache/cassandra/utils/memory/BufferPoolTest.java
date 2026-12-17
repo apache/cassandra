@@ -29,6 +29,7 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -37,7 +38,6 @@ import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
-import com.amazon.corretto.crypto.provider.AmazonCorrettoCryptoProvider;
 import com.google.common.collect.Iterables;
 
 import org.junit.After;
@@ -47,9 +47,7 @@ import org.junit.Test;
 
 import org.apache.cassandra.io.compress.BufferType;
 import org.apache.cassandra.io.util.RandomAccessReader;
-import org.apache.cassandra.utils.concurrent.Ref;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.BUFFER_POOL_ATTACHMENT_MODE;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
@@ -102,6 +100,11 @@ public class BufferPoolTest
     @Test
     public void testGcmWithPooledBuffers() throws Exception
     {
+        assertGcmWithPooledBuffers(Cipher.getInstance("AES/GCM/NoPadding"));
+    }
+
+    protected void assertGcmWithPooledBuffers(Cipher cipher) throws Exception
+    {
         for (int size : new int[] { 512, 16 << 10 })
         {
             ByteBuffer input = bufferPool.tryGet(size + 64);
@@ -124,7 +127,6 @@ public class BufferPoolTest
                     ByteBuffer dst = output.slice();
                     SecretKey key = KeyGenerator.getInstance("AES").generateKey();
                     GCMParameterSpec params = new GCMParameterSpec(128, new byte[12]);
-                    Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
                     cipher.init(Cipher.ENCRYPT_MODE, key, params);
                     assertEquals(size + 16, cipher.doFinal(src.asReadOnlyBuffer(), dst));
                     dst.flip();
@@ -145,43 +147,140 @@ public class BufferPoolTest
     }
 
     @Test
-    public void testAttachmentForActiveProvider() throws Exception
+    public void testBufferOwnershipAndUnwrapping()
     {
-        boolean accp = Cipher.getInstance("AES/GCM/NoPadding").getProvider().getName().equals(AmazonCorrettoCryptoProvider.PROVIDER_NAME);
-        String mode = BUFFER_POOL_ATTACHMENT_MODE.getString();
-        boolean slab = mode.equalsIgnoreCase("slab") || (!mode.equalsIgnoreCase("chunk") && Runtime.version().feature() >= 25 && !accp);
         for (int size : new int[] { 512, BufferPool.NORMAL_CHUNK_SIZE })
         {
             ByteBuffer buffer = bufferPool.tryGet(size);
-            ByteBuffer view = buffer.duplicate();
-            Object marker = MemoryUtil.getAttachment(buffer);
-            BufferPool.Chunk owner = bufferPool.getParentChunk(buffer);
-            assertNotNull(owner);
-            assertSame(owner, bufferPool.getParentChunk(bufferPool.unwrapBufferPoolManagedBuffer(view)));
-            if (slab)
+            assertNotNull(buffer);
+            try
             {
-                assertTrue(marker instanceof ByteBuffer);
-                // Identical addresses on unrelated marker objects must not resolve to a pool owner.
-                ByteBuffer unrelated = buffer.duplicate();
-                MemoryUtil.setAttachment(unrelated, ((ByteBuffer) marker).duplicate());
-                assertNull(bufferPool.getParentChunk(unrelated));
-            }
-            else if (Ref.TRACE_ENABLED)
-            {
-                assertTrue(marker instanceof Ref.DirectBufferRef);
-                assertSame(owner, ((Ref.DirectBufferRef<?>) marker).get());
-            }
-            else
-            {
-                assertSame(owner, marker);
-            }
+                ByteBuffer view = buffer.duplicate();
+                BufferPool.Chunk owner = bufferPool.getParentChunk(buffer);
+                assertNotNull(owner);
+                assertSame(owner, bufferPool.getParentChunk(bufferPool.unwrapBufferPoolManagedBuffer(view)));
 
-            MemoryUtil.setAttachment(view, marker);
-            bufferPool.put(buffer);
-            if (slab && !Ref.TRACE_ENABLED)
-                assertNull(bufferPool.getParentChunk(view));
-            else if (!slab && Ref.TRACE_ENABLED)
-                assertNull(((Ref.DirectBufferRef<?>) marker).tryRef());
+                ByteBuffer unpooled = ByteBuffer.allocateDirect(size);
+                assertNull(bufferPool.getParentChunk(unpooled));
+                assertSame(unpooled, bufferPool.unwrapBufferPoolManagedBuffer(unpooled));
+            }
+            finally
+            {
+                bufferPool.put(buffer);
+            }
+        }
+        assertEquals(0, bufferPool.usedSizeInBytes());
+    }
+
+    @Test
+    public void testMarkedRecycledWrapperAsTinySlab()
+    {
+        ByteBuffer first = bufferPool.tryGet(BufferPool.NORMAL_ALLOCATION_UNIT);
+        ByteBuffer second = bufferPool.tryGet(BufferPool.NORMAL_ALLOCATION_UNIT);
+        assertNotNull(first);
+        assertNotNull(second);
+        first.position(7).mark();
+        second.position(7).mark();
+        bufferPool.put(first);
+        bufferPool.put(second);
+
+        ByteBuffer tiny = bufferPool.tryGet(512);
+        assertNotNull(tiny);
+        try
+        {
+            // Verify recycled wrapper marks were cleared before position/mark are modified.
+            assertEquals(0, tiny.duplicate().position());
+            tiny.putInt(0x12345678).flip();
+            assertEquals(0x12345678, tiny.duplicate().getInt());
+        }
+        finally
+        {
+            bufferPool.put(tiny);
+        }
+
+        ByteBuffer reused = bufferPool.tryGet(512);
+        assertNotNull(reused);
+        bufferPool.put(reused);
+        assertEquals(0, bufferPool.usedSizeInBytes());
+    }
+
+    @Test
+    public void testCrossThreadReturnReclaimsNormalAndTinyBuffers() throws Exception
+    {
+        int macroSize = BufferPool.GlobalPool.MACRO_CHUNK_SIZE;
+        BufferPool pool = new BufferPool("cross_thread_pool", 2L * macroSize, true);
+        ExecutorService allocator = Executors.newSingleThreadExecutor();
+        ExecutorService returner = Executors.newSingleThreadExecutor();
+        try
+        {
+            // Return normal and tiny buffers on another thread while the allocating local pool is still live.
+            List<ByteBuffer> liveOwnerBuffers = allocator.submit(() -> {
+                List<ByteBuffer> allocated = new ArrayList<>();
+                for (int i = 0; i < 8; i++)
+                {
+                    allocated.add(pool.tryGet(BufferPool.NORMAL_CHUNK_SIZE));
+                    allocated.add(pool.tryGet(512));
+                }
+                return allocated;
+            }).get(10, TimeUnit.SECONDS);
+
+            returner.submit(() -> {
+                for (ByteBuffer buffer : liveOwnerBuffers)
+                {
+                    assertNotNull(buffer);
+                    pool.put(buffer);
+                }
+            }).get(10, TimeUnit.SECONDS);
+            assertEquals(0, pool.usedSizeInBytes());
+
+            // Release the allocating thread's local pool before returning buffers on another thread.
+            List<ByteBuffer> detachedOwnerBuffers = allocator.submit(() -> {
+                List<ByteBuffer> allocated = new ArrayList<>();
+                for (int i = 0; i < macroSize / BufferPool.NORMAL_CHUNK_SIZE; i++)
+                    allocated.add(pool.tryGet(BufferPool.NORMAL_CHUNK_SIZE));
+                for (int i = 0; i < 16; i++)
+                    allocated.add(pool.tryGet(512));
+                pool.releaseLocal();
+                return allocated;
+            }).get(10, TimeUnit.SECONDS);
+
+            Future<?> returned = returner.submit(() -> {
+                for (ByteBuffer buffer : detachedOwnerBuffers)
+                {
+                    assertNotNull(buffer);
+                    pool.put(buffer);
+                }
+            });
+            returned.get(10, TimeUnit.SECONDS);
+            assertEquals(0, pool.usedSizeInBytes());
+
+            // Verify the full pool capacity is available again after cross-thread returns.
+            List<ByteBuffer> reallocated = new ArrayList<>();
+            try
+            {
+                for (int i = 0; i < (2 * macroSize) / BufferPool.NORMAL_CHUNK_SIZE; i++)
+                {
+                    ByteBuffer buffer = pool.tryGet(BufferPool.NORMAL_CHUNK_SIZE);
+                    assertNotNull(buffer);
+                    reallocated.add(buffer);
+                }
+            }
+            finally
+            {
+                for (ByteBuffer buffer : reallocated)
+                    pool.put(buffer);
+            }
+            assertEquals(0, pool.usedSizeInBytes());
+        }
+        finally
+        {
+            allocator.shutdownNow();
+            returner.shutdownNow();
+            allocator.awaitTermination(10, TimeUnit.SECONDS);
+            returner.awaitTermination(10, TimeUnit.SECONDS);
+            pool.shutdownLocalCleaner(10, TimeUnit.SECONDS);
+            pool.releaseLocal();
+            pool.unsafeReset();
         }
     }
 
@@ -201,9 +300,6 @@ public class BufferPoolTest
             long address = MemoryUtil.getAddress(previous);
             BufferPool.Chunk oldOwner = bufferPool.getParentChunk(previous);
             assertNotNull(oldOwner);
-            ByteBuffer stale = previous.duplicate();
-            Object marker = MemoryUtil.getAttachment(previous);
-            MemoryUtil.setAttachment(stale, marker);
             bufferPool.put(previous);
 
             ByteBuffer current = bufferPool.tryGet(size);
@@ -211,11 +307,6 @@ public class BufferPoolTest
             BufferPool.Chunk currentOwner = bufferPool.getParentChunk(current);
             assertNotNull(currentOwner);
             assertNotSame(oldOwner, currentOwner);
-            if (marker instanceof ByteBuffer && !Ref.TRACE_ENABLED)
-            {
-                assertNull(bufferPool.getParentChunk(stale));
-                assertSame(stale, bufferPool.unwrapBufferPoolManagedBuffer(stale));
-            }
             bufferPool.put(current);
             if (anchor != null)
                 bufferPool.put(anchor);
