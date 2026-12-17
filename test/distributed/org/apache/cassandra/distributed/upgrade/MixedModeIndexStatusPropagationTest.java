@@ -73,7 +73,7 @@ public class MixedModeIndexStatusPropagationTest extends UpgradeTestBase
             cluster.schemaChange(format("CREATE INDEX %s ON %s.%s (v) USING 'sai'", INDEX, KS, TABLE));
         })
         // The scheduled poll would switch upgraded nodes to the table on its own timer. Tests poll explicitly instead.
-        .runBeforeNodeRestart((cluster, node) -> cluster.get(node).config().set("index_status_poll_interval_in_seconds", 0))
+        .runBeforeNodeRestart((cluster, node) -> cluster.get(node).config().set("index_status_poll_interval", "0s"))
         .runAfterNodeUpgrade((cluster, node) -> {
             if (node != OLD_NODE)
                 assertMixedModeGossip(cluster, node);

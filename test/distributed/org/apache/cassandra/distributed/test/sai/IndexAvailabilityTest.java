@@ -87,7 +87,7 @@ public class IndexAvailabilityTest extends TestBaseImpl
     {
         try (Cluster cluster = init(Cluster.build(2)
                                            .withConfig(config -> config.with(GOSSIP).with(NETWORK)
-                                                                       .set("index_status_poll_interval_in_seconds", "1"))
+                                                                       .set("index_status_poll_interval", "1s"))
                                            .start()))
         {
             verifyIndexStatusPropagation(cluster);
@@ -201,7 +201,7 @@ public class IndexAvailabilityTest extends TestBaseImpl
     public void indexStatusChangedWhileGossipDisabledReachesPeers() throws Exception
     {
         // A cluster entirely on 6.0+ propagates status through the table, so peers learn of the change by polling.
-        try (Cluster cluster = init(Cluster.build(3).withConfig(config -> config.with(GOSSIP).with(NETWORK).set("index_status_poll_interval_in_seconds", "1")).start()))
+        try (Cluster cluster = init(Cluster.build(3).withConfig(config -> config.with(GOSSIP).with(NETWORK).set("index_status_poll_interval", "1s")).start()))
         {
             String cf = "cf1";
             String index = "cf1_idx1";
@@ -239,7 +239,7 @@ public class IndexAvailabilityTest extends TestBaseImpl
         try (Cluster cluster = init(Cluster.build(3)
                 .withConfig(config -> config.with(GOSSIP)
                                             .with(NETWORK)
-                                            .set("index_status_poll_interval_in_seconds", "1"))
+                                            .set("index_status_poll_interval", "1s"))
                 .start()))
         {
             String ks2 = "ks2";
@@ -448,7 +448,7 @@ public class IndexAvailabilityTest extends TestBaseImpl
     {
         try (Cluster cluster = init(Cluster.build(2)
                                            .withConfig(config -> config.with(GOSSIP).with(NETWORK)
-                                                                       .set("index_status_poll_interval_in_seconds", 5)).start()))
+                                                                       .set("index_status_poll_interval", "5s")).start()))
         {
             String ks = "poll_test_ks";
             String cf = "cf1";
@@ -604,7 +604,7 @@ public class IndexAvailabilityTest extends TestBaseImpl
         // Background polls run on the propagation executor, so the probe only records reads made from the query path.
         try (Cluster cluster = init(Cluster.build(3)
                                            .withConfig(config -> config.with(GOSSIP).with(NETWORK)
-                                                                       .set("index_status_poll_interval_in_seconds", "1"))
+                                                                       .set("index_status_poll_interval", "1s"))
                                            .withInstanceInitializer(QueryPathReadProbe::install)
                                            .start()))
         {

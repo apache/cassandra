@@ -4978,14 +4978,14 @@ public class DatabaseDescriptor
         conf.default_secondary_index_enabled = enabled;
     }
 
-    public static int getIndexStatusPollInterval()
+    public static int getIndexStatusPollIntervalSeconds()
     {
-        return conf.index_status_poll_interval_in_seconds;
+        return (int) conf.index_status_poll_interval.to(TimeUnit.SECONDS);
     }
 
-    public static void setIndexStatusPollInterval(int seconds)
+    public static void setIndexStatusPollIntervalSeconds(int seconds)
     {
-        conf.index_status_poll_interval_in_seconds = seconds;
+        conf.index_status_poll_interval = new DurationSpec.LongMillisecondsBound(seconds, TimeUnit.SECONDS);
     }
 
     public static boolean isTransientReplicationEnabled()

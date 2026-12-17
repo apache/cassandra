@@ -70,7 +70,7 @@ public class IndexStatusPropagationThreadingTest extends TestBaseImpl
     {
         cluster = init(Cluster.build(3)
                               .withConfig(config -> config.with(GOSSIP).with(NETWORK)
-                                                          .set("index_status_poll_interval_in_seconds", "1"))
+                                                          .set("index_status_poll_interval", "1s"))
                               .withInstanceInitializer(WriteProbe::install)
                               .start());
     }

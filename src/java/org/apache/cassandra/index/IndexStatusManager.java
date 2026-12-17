@@ -467,7 +467,7 @@ public class IndexStatusManager
     {
         Future<?> initialLoad = statusPropagationExecutor.submit(this::runPollCycle);
 
-        int intervalSeconds = DatabaseDescriptor.getIndexStatusPollInterval();
+        int intervalSeconds = DatabaseDescriptor.getIndexStatusPollIntervalSeconds();
         if (intervalSeconds > 0)
             pollFuture = ScheduledExecutors.scheduledTasks.scheduleWithFixedDelay(this::schedulePollCycle,
                                                                                   intervalSeconds,
