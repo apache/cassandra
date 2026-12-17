@@ -160,7 +160,9 @@ Upgrading
       where <version> is the Cassandra version, instead of lib/jamm-0.4.0.jar. A customised cassandra-env.sh that
       names lib/jamm-0.4.0.jar must be updated, otherwise Cassandra fails to start, and so must a customised
       cassandra.in.sh, otherwise nodetool and the offline tools fail to start. The cassandra-all artifact depends on
-      org.apache.cassandra:cassandra-jamm instead of com.github.jbellis:jamm. (CASSANDRA-21954)
+      org.apache.cassandra:cassandra-jamm instead of com.github.jbellis:jamm. conf/jvm21-server.options no longer
+      sets -XX:-UseCompressedOops. This has no effect with the default ZGC; with G1 the JVM may now use compressed
+      object pointers when the heap size permits. (CASSANDRA-21954)
 
 Deprecation
 -----------
