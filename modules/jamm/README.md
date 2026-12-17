@@ -20,8 +20,9 @@
 
 # jamm
 
-Jamm provides `MemoryMeter`, a Java agent to measure actual object memory use including JVM overhead.
-Cassandra uses it to measure the heap use of memtables, caches and other structures.
+jamm is the Java agent Cassandra uses to measure the heap use of memtables, caches and other structures. Its
+`MemoryMeter` class reports the size of an object or of the object graph it references, counting object headers,
+alignment padding and other JVM overhead.
 
 This directory holds the `src/` and `test/` trees of https://github.com/jbellis/jamm at commit
 aa95057962b18a436ff12ddd9f5d0e9a3da74ae2, whose sources are those of the 0.4.0 release. The package names are
@@ -44,17 +45,16 @@ The JMH benchmarks under `test/org/github/jamm/jmh` are compiled but not run by 
 
 # Use
 
-The best way to use `MemoryMeter` is to start the JVM with `-javaagent:<path to>/jamm.jar` in order to use the
-`Instrumentation` strategy to guess objects' sizes.
-
-`MemoryMeter` can be used in your code like this:
+Cassandra starts the JVM with the jamm jar as its `-javaagent`, which lets `MemoryMeter` use the `Instrumentation`
+API. For example:
 
     MemoryMeter meter = MemoryMeter.builder().build();
     meter.measure(object);
     meter.measureDeep(object);
 
-If you want `MemoryMeter` not to measure some specific classes, you can mark the classes (or interfaces) using the
-`Unmetered` annotation.
+`measure` returns the shallow size of an object and `measureDeep` also counts the objects reachable from it. Types
+and fields annotated with `@Unmetered` are not measured.
 
-The upstream README at the commit above describes the measurement strategies, object graph crawling, `ByteBuffer`
-measurement modes and the supported JVM options in detail.
+The example follows the
+[upstream README](https://github.com/jbellis/jamm/blob/aa95057962b18a436ff12ddd9f5d0e9a3da74ae2/README.md), which
+describes the measurement strategies, object graph crawling and `ByteBuffer` measurement modes.
