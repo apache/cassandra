@@ -121,6 +121,17 @@
     <target name="jamm-test" depends="_jamm-maybe-build-test" description="Run the jamm tests">
       <mkdir dir="${build.test.output.dir}" />
       <mkdir dir="${tmp.dir}" />
+      <fail message="jamm-test runs whole test classes and does not support test.methods (${test.methods})">
+        <condition>
+          <matches string="${test.methods}" pattern="\S" />
+        </condition>
+      </fail>
+      <!-- a fileset without include patterns would select every file, including the fixtures and benchmarks -->
+      <fail message="No jamm tests selected, jamm.test.includes is blank">
+        <condition>
+          <matches string="${jamm.test.includes}" pattern="^[\s,]*$" />
+        </condition>
+      </fail>
       <fileset id="jamm.tests" dir="${jamm.dir}/test" includes="${jamm.test.includes}" />
       <fail message="No jamm tests match ${jamm.test.includes}">
         <condition>

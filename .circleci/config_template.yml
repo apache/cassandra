@@ -3420,7 +3420,7 @@ commands:
             fi
             
             # Put manually specified tests and automatically detected tests together, removing duplicates
-            tests=$(echo <<parameters.tests>> | sed -e "s/<nil>//" | sed -e "s/ //" | tr "," "\n" | tr " " "\n" | sort -n | uniq -u)
+            tests=$(echo <<parameters.tests>> | sed -e "s/<nil>//" | sed -e "s/ //" | tr "," "\n" | tr " " "\n" | sort -u)
             echo "Tests to be repeated: ${tests}"
             
             # Prepare the JVM dtests vnodes argument, which is optional.
