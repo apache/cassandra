@@ -1048,6 +1048,7 @@ public class BufferPool
             if (reuseWrapper && owner == this && owningThread == Thread.currentThread())
             {
                 MemoryUtil.setAttachment(buffer, null);
+                buffer.clear();
                 MemoryUtil.setDirectByteBuffer(buffer, 0, 0);
                 reuseObjects.add(buffer);
             }
@@ -1812,7 +1813,7 @@ public class BufferPool
 
         SlabChunk(SlabChunk recycle)
         {
-            super(recycle, REF_TRACE_ENABLED ? recycle.slab : recycle.slab.duplicate());
+            super(recycle, REF_TRACE_ENABLED ? recycle.slab : recycle.slab.slice());
             this.parent = recycle.parent;
             // Tiny chunks clear their slots before freeing the parent slab, so the next generation can reuse the array.
             this.children = recycle.children;
@@ -1864,7 +1865,7 @@ public class BufferPool
         {
             if (REF_TRACE_ENABLED)
             {
-                ByteBuffer marker = slab.duplicate();
+                ByteBuffer marker = slab.slice();
                 SlabChunk macro = this;
                 while (macro.parent != null)
                     macro = macro.parent;
