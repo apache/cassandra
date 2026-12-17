@@ -195,9 +195,10 @@
                 <files dir="${test.lib}/jars" layout="{artifactId}-{version}-{classifier}.{extension}" scopes="compile,test,!provide,!system"/>
             </resolve>
         </retry>
-        <!-- the jamm jar of a previous version -->
+        <!-- the jamm jars of a previous version, and of com.github.jbellis:jamm 0.4.0 -->
         <delete>
-            <fileset dir="${build.dir.lib}" includes="jars/cassandra-jamm-*.jar" excludes="jars/${jamm.build.name}.jar" />
+            <fileset dir="${build.dir.lib}" includes="jars/cassandra-jamm-*.jar,jars/jamm-0.4.0.jar" excludes="jars/${jamm.build.name}.jar" />
+            <fileset dir="${test.lib}" includes="jars/cassandra-jamm-*.jar,jars/jamm-0.4.0.jar" excludes="jars/${jamm.build.name}.jar" />
         </delete>
 
 
@@ -219,9 +220,9 @@
                 <files dir="${build.lib}" layout="{artifactId}-{version}-{classifier}.{extension}" scopes="compile,!provide,!system"/>
             </resolve>
         </retry>
-        <!-- the jamm jar of a previous version -->
+        <!-- the jamm jars of a previous version, and of com.github.jbellis:jamm 0.4.0 -->
         <delete>
-            <fileset dir="${build.lib}" includes="cassandra-jamm-*.jar" excludes="${jamm.build.name}.jar" />
+            <fileset dir="${build.lib}" includes="cassandra-jamm-*.jar,jamm-0.4.0.jar" excludes="${jamm.build.name}.jar" />
         </delete>
         <mkdir dir="${build.lib}/x86_64"/>
         <mkdir dir="${build.lib}/aarch64"/> <!-- uname -m on arm prints aarch64 instead of aarch_64 -->
