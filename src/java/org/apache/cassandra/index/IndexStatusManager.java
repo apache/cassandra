@@ -64,6 +64,7 @@ import org.apache.cassandra.schema.SystemDistributedKeyspace.NodeIndexStatuses;
 import org.apache.cassandra.serializers.MarshalException;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.tcm.ClusterMetadata;
+import org.apache.cassandra.tcm.ClusterMetadataService;
 import org.apache.cassandra.tcm.membership.NodeId;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.ExecutorUtils;
@@ -76,18 +77,18 @@ import org.apache.cassandra.utils.concurrent.UncheckedInterruptedException;
 import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFactory;
 
 /**
- * Handles the status of an index across the ring, updating the status per index and endpoint
- * in a per-endpoint map.
+ * Tracks the status of every index on every node.
  * <p>
- * In a cluster whose minimum version is 6.0 or later, each node writes its own index statuses to one partition of
- * the {@code system_distributed.index_build_status} table, and every node polls that table. A poll reads the static
- * version of each partition and re-reads only the partitions whose version changed. Lookups read an in-memory
- * snapshot and never do I/O.
+ * Once every node is on 6.0 or later and the CMS is initialized, each node writes its own index statuses to one
+ * partition of the {@code system_distributed.index_build_status} table, and every node polls that table. A poll reads
+ * the static version of each partition and re-reads only the partitions whose version changed. Lookups read an
+ * in-memory snapshot and never do I/O.
  * <p>
- * In a mixed-version cluster, status is exchanged through the {@link Gossiper} instead, and peer status changes are
- * received via the {@link StorageService} {@link org.apache.cassandra.gms.IEndpointStateChangeSubscriber}.
+ * Before that, status is exchanged through the {@link Gossiper} instead, and peer status changes are received via the
+ * {@link StorageService}. A node switches to the table on its first poll cycle after both conditions hold. It
+ * republishes its own statuses there, and from then on ignores index status gossip.
  * <p>
- * All table I/O and gossip updates run on a single sequential executor, never on the caller's thread.
+ * All table I/O and outgoing gossip updates run on a single sequential executor, never on the caller's thread.
  */
 public class IndexStatusManager
 {
@@ -107,17 +108,18 @@ public class IndexStatusManager
     private final ExecutorPlus statusPropagationExecutor = executorFactory().withJmxInternal().sequential("StatusPropagationExecutor");
 
     /**
-     * A map of per-node index statuses: the key of inner map is the identifier "keyspace.index". Peer maps are
-     * immutable and replaced whole, so lookups need no lock.
+     * Per-node index statuses keyed by "keyspace.index", including this node's own. Peer maps are immutable.
      */
     public final Map<NodeId, Map<String, Index.Status>> peerIndexStatus = new ConcurrentHashMap<>();
+
+    private volatile boolean tablesMode = false;
 
     // The fields below are only accessed on statusPropagationExecutor.
     private final Map<NodeId, UUID> peerVersions = new HashMap<>();
     private final Map<String, Index.Status> pendingWrites = new HashMap<>();
     private boolean initialized = false;
-    private boolean republishNeeded = true;
-    private volatile boolean tablesMode = false;
+    private boolean tableRepublishNeeded = true;
+
 
     // Local statuses set before this node had a NodeId
     @GuardedBy("this")
@@ -193,7 +195,7 @@ public class IndexStatusManager
     }
 
     /**
-     * Recieve a new index status map from a peer. This will include the status for all the indexes on the peer.
+     * Receives a peer's full index status map from gossip. Ignored once this node reads peer status from the table.
      *
      * @param endpoint the {@link InetAddressAndPort} the index status map is coming from
      * @param versionedValue the {@link VersionedValue} containing the index status map
@@ -269,8 +271,8 @@ public class IndexStatusManager
     }
 
     /**
-     * Propagate a new index status to the ring. The new index status is added to the current index status map
-     * and the whole map is sent to the ring as a {@link VersionedValue}.
+     * Records a change to a local index's status. Once the cluster uses the table, the change is written to this node's
+     * partition of it. Before that, the whole local map is gossiped.
      *
      * @param keyspace the keyspace name for the index
      * @param index the index name
@@ -304,8 +306,6 @@ public class IndexStatusManager
                 return;
             }
 
-            // Only propagate via gossip when the gossiper is enabled and the cluster is not fully on 6.0+.
-            // Once all nodes are on 6.0+, index status is propagated via table polling instead.
             if (Gossiper.instance.isEnabled())
                 publishLocalIndexStatus(statusMap);
         }
@@ -318,7 +318,7 @@ public class IndexStatusManager
     public synchronized void republishLocalIndexStatus()
     {
         ClusterMetadata metadata = ClusterMetadata.current();
-        // Peers read this node's status from the table once the whole cluster is on 6.0+.
+        // Once the cluster uses the table, it is no longer necessary to gossip statuses.
         if (shouldWriteToIndexTables(metadata))
             return;
 
@@ -366,7 +366,9 @@ public class IndexStatusManager
 
     private static boolean shouldWriteToIndexTables(ClusterMetadata metadata)
     {
-        return shouldWriteToIndexTables(metadata.directory.clusterMinVersion.cassandraVersion);
+        // Before CMS initialization, each node numbers the cluster from its own gossip view.
+        return ClusterMetadataService.state(metadata) != ClusterMetadataService.State.GOSSIP &&
+               shouldWriteToIndexTables(metadata.directory.clusterMinVersion.cassandraVersion);
     }
 
     private static boolean shouldWriteToIndexTables(CassandraVersion minVersion)
@@ -460,8 +462,10 @@ public class IndexStatusManager
 
 
     /**
-     * Loads peer index statuses from the table, republishes this node's statuses, and starts polling. Called once
-     * this node is registered. Waits a bounded time for the first load, then lets it finish in the background.
+     * Runs the first poll cycle and schedules the rest when the poll interval is above zero. Once the cluster uses the
+     * table, the first cycle loads peer statuses from it and republishes this node's own. Before that, it gossips
+     * statuses set before this node had an id. Called once this node is registered. Waits a bounded time for the
+     * first cycle, then lets it finish in the background.
      */
     public void start()
     {
@@ -532,7 +536,7 @@ public class IndexStatusManager
         if (!shouldWriteToIndexTables(metadata))
         {
             tablesMode = false;
-            // Table mode drains pending statuses in republish(). In gossip mode they have to be gossiped here.
+            // Table mode drains pending statuses in republishToTable(). In gossip mode they have to be gossiped here.
             NodeId localNodeId = metadata.myNodeId();
             if (localNodeId != NodeId.UNREGISTERED)
                 gossipPendingLocalStatuses(localNodeId);
@@ -547,14 +551,14 @@ public class IndexStatusManager
             {
                 tablesMode = true;
             }
-            republishNeeded = true;
+            tableRepublishNeeded = true;
         }
 
         NodeId localNodeId = metadata.myNodeId();
         if (localNodeId != NodeId.UNREGISTERED)
         {
-            if (republishNeeded)
-                republish(localNodeId);
+            if (tableRepublishNeeded)
+                republishToTable(localNodeId);
             retryPendingWrites();
         }
 
@@ -614,7 +618,7 @@ public class IndexStatusManager
         return statusMap;
     }
 
-    private void republish(NodeId localNodeId)
+    private void republishToTable(NodeId localNodeId)
     {
         Map<String, Index.Status> localStatuses;
         synchronized (this)
@@ -648,7 +652,7 @@ public class IndexStatusManager
 
             // The republish wrote the latest local state, which supersedes any failed write.
             pendingWrites.clear();
-            republishNeeded = false;
+            tableRepublishNeeded = false;
         }
         catch (UncheckedInterruptedException e)
         {

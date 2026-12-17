@@ -80,16 +80,14 @@ public class MixedModeIndexStatusPropagationTest extends UpgradeTestBase
         })
         .runAfterClusterUpgrade(cluster -> {
             assertAllInGossipMode(cluster);
-            assertGossipSurvivesSwitch(cluster);
-            assertLateGossipIgnored(cluster);
-            assertEnableGossipDoesNotRepublish(cluster);
-
-            // Still before CMS initialization, but now only through the table.
-            assertTablePropagation(cluster, 3);
+            assertGossipBeforeCMSInitialization(cluster);
 
             cluster.get(1).nodetoolResult("cms", "initialize").asserts().success();
             awaitAllLeftGossipMode(cluster);
 
+            assertSwitchToTable(cluster);
+            assertLateGossipIgnored(cluster);
+            assertEnableGossipDoesNotRepublish(cluster);
             assertRestartRemovesGossip(cluster);
             assertTablePropagation(cluster, 1);
         })
@@ -113,24 +111,31 @@ public class MixedModeIndexStatusPropagationTest extends UpgradeTestBase
         awaitStatusOnUpgraded(cluster, upgraded, upgraded, SUCCEEDED);
         awaitRoutingSucceeds(cluster, OLD_NODE);
 
-        // Leave node 2 failed over gossip. Once every node is upgraded, status changes go to the table instead.
-        if (upgraded == 2)
-        {
-            setQueryable(cluster, 2, false);
-            awaitStatusOnUpgraded(cluster, upgraded, 2, FAILED);
-            awaitRoutingFailsOn(cluster, OLD_NODE, 2);
-        }
     }
 
-    private static void assertGossipSurvivesSwitch(UpgradeableCluster cluster)
+    // Every node is on 6.0, but NodeIds may differ between nodes until the CMS is initialized, so status stays in gossip.
+    private static void assertGossipBeforeCMSInitialization(UpgradeableCluster cluster)
     {
-        // Switch only node 1 to the table. Node 2 has not republished yet, so its gossiped failure must survive.
+        setQueryable(cluster, 3, false);
+        awaitStatusOnUpgraded(cluster, NODES, 3, FAILED);
+        setQueryable(cluster, 3, true);
+        awaitStatusOnUpgraded(cluster, NODES, 3, SUCCEEDED);
+    }
+
+    // CMS initialization runs each node's pre-join index tasks, which can change a status, so the state the switch has
+    // to handle is set up after it.
+    private static void assertSwitchToTable(UpgradeableCluster cluster)
+    {
+        // After initialization, a change goes to the table before any reader has switched to it.
+        setQueryable(cluster, 2, false);
+        poll(cluster, 2);
+
+        // Node 1 reads node 2's failure at its switch, and keeps node 3's gossiped status until node 3 republishes.
         poll(cluster, 1);
         assertThat(statusOf(cluster, 1, 2)).isEqualTo(FAILED);
         assertThat(statusOf(cluster, 1, 3)).isEqualTo(SUCCEEDED);
 
-        // Switch the rest. Every node republishes, and the table now carries node 2's failure.
-        pollAfterWriteOn(cluster, 2);
+        pollAfterWriteOn(cluster, 3);
         assertStatusEverywhere(cluster, 2, FAILED);
         awaitRoutingFailsOn(cluster, 1, 2);
 
@@ -152,13 +157,13 @@ public class MixedModeIndexStatusPropagationTest extends UpgradeTestBase
         int versionBefore = indexStatusGossipVersion(cluster, 3, 3);
         cluster.get(3).nodetoolResult("disablegossip").asserts().success();
         cluster.get(3).nodetoolResult("enablegossip").asserts().success();
-        // the republish is scheduled asynchronously, so the version has to hold for a while
+        // a republish would be scheduled asynchronously, so the version has to hold for a while
         Awaitility.await().during(5, TimeUnit.SECONDS).atMost(10, TimeUnit.SECONDS).until(() -> indexStatusGossipVersion(cluster, 3, 3) == versionBefore);
     }
 
     private static void assertRestartRemovesGossip(UpgradeableCluster cluster) throws Exception
     {
-        // Node 1 gossiped index status while the cluster was mixed. Restarting in table mode removes it everywhere.
+        // Node 1 gossiped index status before CMS initialization. Restarting in table mode removes it everywhere.
         assertThat(indexStatusGossipVersion(cluster, 2, 1)).as("node 2's gossip of node 1's index status").isNotEqualTo(-1);
         cluster.get(1).shutdown().get();
         cluster.get(1).startup();

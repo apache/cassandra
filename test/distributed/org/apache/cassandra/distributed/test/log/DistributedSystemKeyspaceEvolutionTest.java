@@ -45,7 +45,7 @@ public class DistributedSystemKeyspaceEvolutionTest extends TestBaseImpl
 {
     // A restart that replays the metadata log from epoch 1 re-executes Initialize on the new binary. Initialize stores
     // only its base state, so the replayed execute() finds system_distributed missing from it and adds the current
-    // definition, including tables added in a newer generation. This test passes and documents the restart path that works.
+    // definition, including tables added in a newer generation.
     @Test
     public void newTablesAreAddedWhenLogReplaysFromStart() throws Exception
     {

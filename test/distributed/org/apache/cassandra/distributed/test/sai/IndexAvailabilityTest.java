@@ -200,7 +200,7 @@ public class IndexAvailabilityTest extends TestBaseImpl
     @Test
     public void indexStatusChangedWhileGossipDisabledReachesPeers() throws Exception
     {
-        // A cluster entirely on 6.0+ propagates status through the table, so peers learn of the change by polling.
+        // A 6.0+ cluster with an initialized CMS propagates status through the table, so peers learn of the change by polling.
         try (Cluster cluster = init(Cluster.build(3).withConfig(config -> config.with(GOSSIP).with(NETWORK).set("index_status_poll_interval", "1s")).start()))
         {
             String cf = "cf1";
@@ -618,7 +618,7 @@ public class IndexAvailabilityTest extends TestBaseImpl
             waitForIndexQueryable(cluster, ks);
             cluster.coordinator(1).execute(String.format("INSERT INTO %s.%s (pk, v1, v2) VALUES ('0', 0, '0')", ks, cf), ConsistencyLevel.ALL);
 
-            // Simulate a peer status that has no row in index_build_status, e.g. one that has not changed since the switch to tables.
+            // Simulate a peer status that has no row in index_build_status, e.g. from a peer whose write failed or that has not switched to the table yet.
             int node2 = cluster.get(2).callOnInstance(() -> ClusterMetadata.current().myNodeId().id());
             cluster.get(1).runOnInstance(() -> {
                 QueryProcessor.execute(String.format("DELETE FROM %s.%s WHERE node_id = ? AND keyspace_name = ? AND index_name = ?",

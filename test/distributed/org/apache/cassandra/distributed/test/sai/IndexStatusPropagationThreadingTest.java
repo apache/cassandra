@@ -69,8 +69,7 @@ public class IndexStatusPropagationThreadingTest extends TestBaseImpl
     public static void setupCluster() throws Exception
     {
         cluster = init(Cluster.build(3)
-                              .withConfig(config -> config.with(GOSSIP).with(NETWORK)
-                                                          .set("index_status_poll_interval", "1s"))
+                              .withConfig(config -> config.with(GOSSIP).with(NETWORK).set("index_status_poll_interval", "1s"))
                               .withInstanceInitializer(WriteProbe::install)
                               .start());
     }
@@ -108,7 +107,7 @@ public class IndexStatusPropagationThreadingTest extends TestBaseImpl
                                                      .collect(Collectors.toList());
         assertFalse("Expected the drop to write status rows on node1", writes.isEmpty());
 
-        // With node1's mutations dropped, each QUORUM write in the drop waits for write_request_timeout while holding the monitor.
+        // With node1's mutations dropped, a status write under the monitor would hold it for write_request_timeout.
         cluster.filters().verbs(Verb.MUTATION_REQ.id).from(1).drop();
         ExecutorService executor = Executors.newSingleThreadExecutor();
         long queryMillis;
