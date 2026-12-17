@@ -36,7 +36,8 @@ repository as `org.apache.cassandra:cassandra-jamm` with Cassandra's version, an
 `lib/cassandra-jamm-<version>.jar`, the agent the Cassandra scripts and tests start the JVM with.
 
 `ant jamm-test` runs the JUnit tests in `test/`, each test class in its own JVM with the jamm jar as the agent.
-`-Dtest.name` picks the test classes and extra JVM arguments go in `jamm.test.jvmargs`, for example:
+`-Dtest.name` takes a short test class name or a pattern such as `MemoryMeter*Test`. It selects whole classes, and
+`-Dtest.methods` is rejected. Extra JVM arguments go in `jamm.test.jvmargs`, for example:
 
     ant jamm-test -Dtest.name=MemoryMeterTest
     ant jamm-test -Djamm.test.jvmargs="-XX:ObjectAlignmentInBytes=16 -XX:-UseCompressedClassPointers"
@@ -45,8 +46,8 @@ The JMH benchmarks under `test/org/github/jamm/jmh` are compiled but not run by 
 
 # Use
 
-Cassandra starts the JVM with the jamm jar as its `-javaagent`, which lets `MemoryMeter` use the `Instrumentation`
-API. For example:
+The Cassandra scripts start the JVM with `-javaagent:lib/cassandra-jamm-<version>.jar`, which lets `MemoryMeter` use
+the `Instrumentation` API. For example:
 
     MemoryMeter meter = MemoryMeter.builder().build();
     meter.measure(object);
