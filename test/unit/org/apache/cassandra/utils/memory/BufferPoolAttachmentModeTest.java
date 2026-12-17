@@ -23,6 +23,8 @@ import java.nio.ByteBuffer;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
+import javax.crypto.Cipher;
+
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -36,6 +38,8 @@ import org.apache.cassandra.utils.concurrent.Ref;
 import static org.apache.cassandra.config.CassandraRelevantProperties.BUFFER_POOL_ATTACHMENT_MODE;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TEST_DEBUG_REF_COUNT;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -61,6 +65,12 @@ public class BufferPoolAttachmentModeTest
         {
             properties.close();
             Ref.shutdownReferenceReaper(10, TimeUnit.SECONDS);
+        }
+
+        @Test
+        public void testSunJceGcmWithPooledBuffers() throws Exception
+        {
+            assertGcmWithPooledBuffers(Cipher.getInstance("AES/GCM/NoPadding", "SunJCE"));
         }
     }
 
@@ -107,6 +117,10 @@ public class BufferPoolAttachmentModeTest
             try
             {
                 ByteBuffer buffer = bufferPool.tryGet(512);
+                assertNotNull(buffer);
+                BufferPool.Chunk owner = bufferPool.getParentChunk(buffer);
+                assertNotNull(owner);
+                assertSame(owner, bufferPool.getParentChunk(bufferPool.unwrapBufferPoolManagedBuffer(buffer.duplicate())));
                 assertTrue(MemoryUtil.getAttachment(buffer) instanceof BufferPool.Chunk);
                 bufferPool.put(buffer);
                 assertEquals(0, bufferPool.usedSizeInBytes());
