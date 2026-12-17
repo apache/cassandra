@@ -42,6 +42,8 @@ public class MemoryMeterStrategiesTest {
         guesses = Arrays.asList(INSTRUMENTATION_AND_SPECIFICATION, UNSAFE, SPECIFICATION);
         assertTrue(strategies.getStrategy(guesses) instanceof InstrumentationAndSpecStrategy);
 
+        assertNotSame(strategies.getStrategy(Arrays.asList(UNSAFE)), strategies.getStrategy(Arrays.asList(SPECIFICATION)));
+
         guesses = Arrays.asList(UNSAFE, INSTRUMENTATION);
         assertInvalidOrder(strategies, guesses);
 
