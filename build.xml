@@ -1092,6 +1092,10 @@
       <fixcrlf srcdir="bin" includes="**/*" eol="lf" eof="remove" />
       <fixcrlf srcdir="conf" includes="**/*" eol="lf" eof="remove" />
       <fixcrlf srcdir="tools/bin" includes="**/*" eol="lf" eof="remove" />
+      <!-- the jamm jars of a previous version, and of com.github.jbellis:jamm 0.4.0 -->
+      <delete>
+        <fileset dir="${dist.dir}" includes="lib/cassandra-jamm-*.jar,lib/jamm-0.4.0.jar" excludes="lib/${jamm.build.name}.jar" />
+      </delete>
       <copy todir="${dist.dir}/lib">
         <fileset dir="${build.lib}"/>
         <fileset dir="${build.dir}">

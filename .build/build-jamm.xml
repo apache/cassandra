@@ -30,6 +30,8 @@
     <property name="jamm.test.includes" value="**/${test.name}.java" />
     <!-- extra JVM arguments for jamm-test, such as -Djamm.test.jvmargs="-XX:ObjectAlignmentInBytes=16" -->
     <property name="jamm.test.jvmargs" value="" />
+    <!-- appended to the untagged suite and test names of the xml reports, as the Cassandra tests do -->
+    <property name="jamm.test.tag" value="_jdk${ant.java.version}${testtag.extra}" />
 
     <!-- Builds the jamm agent jar and installs it in the local Maven repository, where the dependency resolution finds it -->
     <target name="_build-jamm" depends="resolver-init">
@@ -51,7 +53,9 @@
         <filterset refid="pom-template" />
       </copy>
       <resolver:install>
-        <resolver:pom file="${jamm.pom}" />
+        <resolver:pom file="${jamm.pom}">
+          <resolver:remoterepos refid="all" />
+        </resolver:pom>
         <resolver:artifact file="${jamm.jar}" />
       </resolver:install>
     </target>
@@ -117,9 +121,16 @@
     <target name="jamm-test" depends="_jamm-maybe-build-test" description="Run the jamm tests">
       <mkdir dir="${build.test.output.dir}" />
       <mkdir dir="${tmp.dir}" />
+      <fileset id="jamm.tests" dir="${jamm.dir}/test" includes="${jamm.test.includes}" />
+      <fail message="No jamm tests match ${jamm.test.includes}">
+        <condition>
+          <resourcecount refid="jamm.tests" when="equal" count="0" />
+        </condition>
+      </fail>
       <junit fork="on" forkmode="perTest" failureproperty="testfailed" timeout="${test.timeout}" showoutput="false">
         <formatter type="xml" usefile="true" />
         <formatter type="brief" usefile="false" />
+        <jvmarg value="-XX:ActiveProcessorCount=${cassandra.test.processorCount}" />
         <jvmarg line="-javaagent:${jamm.jar} ${jamm.test.jvmargs}" />
         <jvmarg value="-Djava.io.tmpdir=${tmp.dir}" />
         <!-- GuessTest runs javac -->
@@ -130,9 +141,14 @@
           <fileset dir="${test.lib}/jars" includes="junit-*.jar,hamcrest-*.jar" />
         </classpath>
         <batchtest todir="${build.test.output.dir}">
-          <fileset dir="${jamm.dir}/test" includes="${jamm.test.includes}" />
+          <fileset refid="jamm.tests" />
         </batchtest>
       </junit>
+      <replaceregexp flags="g" encoding="UTF-8"
+                     match='(&lt;test(?:suite|case)\s(?:[^>]*\s)?name="(?:(?!-_jdk)[^"])*)"'
+                     replace='\1-${jamm.test.tag}"'>
+        <fileset dir="${build.test.output.dir}" includes="TEST-org.github.jamm.*.xml" />
+      </replaceregexp>
       <fail message="Some jamm test(s) failed." if="testfailed" unless="ant.test.failure.ignore" />
     </target>
 </project>
