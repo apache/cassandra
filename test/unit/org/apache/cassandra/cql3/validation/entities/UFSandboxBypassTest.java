@@ -265,6 +265,21 @@ public class UFSandboxBypassTest extends CQLTester
         assertRowsIgnoringOrder(execute("SELECT k FROM %s WHERE b = " + function + "() ALLOW FILTERING"), row(1), row(2));
     }
 
+    @Test
+    public void testNestedBlobSliceResult() throws Throwable
+    {
+        String dropFirst = createFunction(KEYSPACE, "blob",
+                                          "CREATE FUNCTION %s(b blob) CALLED ON NULL INPUT RETURNS blob " +
+                                          "LANGUAGE java AS $$b.position(b.position() + 1); return b;$$");
+        String takeFirst = createFunction(KEYSPACE, "blob",
+                                          "CREATE FUNCTION %s(b blob) CALLED ON NULL INPUT RETURNS blob " +
+                                          "LANGUAGE java AS $$b.limit(b.position() + 1); return b.slice();$$");
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, b blob)");
+        execute("INSERT INTO %s (k, b) VALUES (1, 0x010203)");
+        assertRows(execute("SELECT " + takeFirst + '(' + dropFirst + "(b)) FROM %s WHERE k = 1"),
+                   row(ByteBuffer.wrap(new byte[]{ 2 })));
+    }
+
     /**
      * Creates an aggregate over a double whose state function increments the first byte of {@code buffer} in its state.
      */
