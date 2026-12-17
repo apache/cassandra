@@ -52,12 +52,15 @@
       <copy file=".build/cassandra-jamm-maven-pom.xml" tofile="${jamm.pom}">
         <filterset refid="pom-template" />
       </copy>
-      <resolver:install>
-        <resolver:pom file="${jamm.pom}">
-          <resolver:remoterepos refid="all" />
-        </resolver:pom>
-        <resolver:artifact file="${jamm.jar}" />
-      </resolver:install>
+      <!-- reading the pom fetches its parent pom, so retry as resolvepom does -->
+      <retry retrycount="3">
+        <resolver:install>
+          <resolver:pom file="${jamm.pom}">
+            <resolver:remoterepos refid="all" />
+          </resolver:pom>
+          <resolver:artifact file="${jamm.jar}" />
+        </resolver:install>
+      </retry>
     </target>
 
     <target name="jamm-sources-jar" depends="init" description="Assemble the jamm sources JAR file">
