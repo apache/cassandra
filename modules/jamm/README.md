@@ -53,8 +53,8 @@ the `Instrumentation` API. For example:
     meter.measure(object);
     meter.measureDeep(object);
 
-`measure` returns the shallow size of an object and `measureDeep` also counts the objects reachable from it. Types
-and fields annotated with `@Unmetered` are not measured.
+`measure` returns an object's shallow size. `measureDeep` also counts reachable objects, skipping types annotated
+with `@Unmetered` and ignoring references through annotated fields.
 
 The example follows the
 [upstream README](https://github.com/jbellis/jamm/blob/aa95057962b18a436ff12ddd9f5d0e9a3da74ae2/README.md), which
