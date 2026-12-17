@@ -18,6 +18,7 @@ import static org.github.jamm.MemoryMeter.Guess.SPECIFICATION;
 import static org.github.jamm.MemoryMeter.Guess.UNSAFE;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -68,9 +69,13 @@ public class MemoryMeterStrategiesTest {
     }
 
     @Test
-    public void testSpecificationDoesNotRequireUnsafe() {
+    public void testSpecificationDoesNotUseUnsafe() {
         assertTrue(UNSAFE.requireUnsafe());
         assertFalse(SPECIFICATION.requireUnsafe());
+        assertFalse(SPECIFICATION.requireInstrumentation());
+
+        MemoryMeterStrategies strategies = MemoryMeterStrategies.getInstance();
+        assertNotSame(strategies.getStrategy(Arrays.asList(UNSAFE)), strategies.getStrategy(Arrays.asList(SPECIFICATION)));
     }
 
     private void assertInvalidOrder(MemoryMeterStrategies strategies, List<Guess> guesses) {
