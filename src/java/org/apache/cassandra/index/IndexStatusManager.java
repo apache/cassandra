@@ -25,7 +25,6 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -71,6 +70,7 @@ import org.apache.cassandra.utils.ExecutorUtils;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JsonUtils;
 import org.apache.cassandra.utils.Throwables;
+import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.Future;
 import org.apache.cassandra.utils.concurrent.UncheckedInterruptedException;
 
@@ -693,9 +693,12 @@ public class IndexStatusManager
                 NodeId nodeId = version.getKey();
                 if (nodeId.equals(localNodeId))
                     continue;
-                if (peerVersions.containsKey(nodeId) && Objects.equals(peerVersions.get(nodeId), version.getValue()))
+                // An older version than the one already applied may arrive from a replica that missed writes.
+                if (!isNewer(version.getValue(), peerVersions.get(nodeId)))
                     continue;
-                applyPeerStatuses(nodeId, SystemDistributedKeyspace.readNodeIndexStatuses(nodeId));
+                NodeIndexStatuses statuses = SystemDistributedKeyspace.readNodeIndexStatuses(nodeId);
+                if (isNewer(statuses.version, peerVersions.get(nodeId)))
+                    applyPeerStatuses(nodeId, statuses);
             }
             removePeersMissingFrom(versions.keySet());
         }
@@ -707,6 +710,13 @@ public class IndexStatusManager
         {
             logger.warn("Unable to poll index statuses: {}", e.getMessage());
         }
+    }
+
+    private static boolean isNewer(@Nullable UUID version, @Nullable UUID applied)
+    {
+        if (applied == null)
+            return true;
+        return version != null && TimeUUID.fromUuid(version).compareTo(TimeUUID.fromUuid(applied)) > 0;
     }
 
     private void applyPeerStatuses(NodeId nodeId, NodeIndexStatuses statuses)

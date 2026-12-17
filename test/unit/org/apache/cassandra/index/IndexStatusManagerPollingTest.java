@@ -66,10 +66,10 @@ public class IndexStatusManagerPollingTest extends CQLTester
                      0, table.metric.readLatency.latency.getCount() - partitionReadsBefore);
     }
 
-    // A peer whose clock runs behind writes a version that sorts before the one already seen. Pollers compare
-    // versions only for equality, so the change is still applied.
+    // A version older than the one already applied is taken to come from a replica that missed later writes, e.g. one
+    // read at ONE. Pollers must not go back to it.
     @Test
-    public void peerChangeWithOlderVersionIsApplied()
+    public void peerChangeWithOlderVersionIsIgnored()
     {
         SystemDistributedKeyspace.updateIndexStatus(PEER, "ks", "idx", Index.Status.BUILD_SUCCEEDED);
         IndexStatusManager.instance.pollForTesting();
@@ -80,7 +80,7 @@ public class IndexStatusManagerPollingTest extends CQLTester
                                        Index.Status.BUILD_FAILED.toString(), new Date(System.currentTimeMillis() - 60_000), PEER.id(), "ks", "idx");
         IndexStatusManager.instance.pollForTesting();
 
-        assertEquals("The peer's BUILD_FAILED, written with an older version, was not applied", Index.Status.BUILD_FAILED, peerStatus());
+        assertEquals("A status with an older version replaced a newer one", Index.Status.BUILD_SUCCEEDED, peerStatus());
     }
 
     private static Index.Status peerStatus()
