@@ -259,9 +259,18 @@ public class SSTableImporter
             if (!cfs.indexManager.validateSSTableAttachedIndexes(newSSTables, false, options.validateIndexChecksum))
                 cfs.indexManager.buildSSTableAttachedIndexesBlocking(newSSTables);
 
-            newSSTables.stream().map(sstable -> sstable.descriptor.directory).distinct().forEach(SyncUtil::trySyncDir);
+            Set<File> syncedDirectories = new HashSet<>();
+            for (SSTableReader sstable : newSSTables)
+            {
+                if (syncedDirectories.add(sstable.descriptor.directory))
+                    SyncUtil.trySyncDir(sstable.descriptor.directory);
+            }
             cfs.getTracker().addSSTables(newSSTables);
             cfs.metric.importedSSTables.inc(newSSTables.size());
+            long importedBytes = 0;
+            for (SSTableReader sstable : newSSTables)
+                importedBytes += sstable.bytesOnDisk();
+            cfs.metric.importedBytes.inc(importedBytes);
             for (SSTableReader reader : newSSTables)
             {
                 if (options.invalidateCaches && cfs.isRowCacheEnabled())

@@ -129,6 +129,8 @@ this table.
 
 |ImportedSSTables |Counter |Number of sstables imported
 
+|ImportedBytes |Counter |Number of bytes imported
+
 |CompactionBytesWritten |Counter |Total number of bytes written by
 compaction since server [re]start.
 

@@ -121,6 +121,8 @@ public class ImportTest extends CQLTester
         TableMetrics metric = getCurrentColumnFamilyStore().metric;
         importSSTables(SSTableImporter.Options.options(backupDir.toString()).build(), 10);
         assertEquals(getCurrentColumnFamilyStore().getLiveSSTables().size(), metric.importedSSTables.getCount());
+        long importedBytes = getCurrentColumnFamilyStore().getLiveSSTables().stream().mapToLong(SSTableReader::bytesOnDisk).sum();
+        assertEquals(importedBytes, metric.importedBytes.getCount());
     }
 
     private File prepareBasicImporting() throws Throwable

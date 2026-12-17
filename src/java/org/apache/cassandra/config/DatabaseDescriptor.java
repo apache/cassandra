@@ -201,6 +201,9 @@ public class DatabaseDescriptor
      */
     private static final int MAX_NUM_TOKENS = 1536;
 
+    private static final int MIN_SEQUENTIAL_READ_BUFFER_SIZE_IN_KIB = 4;
+    private static final int MAX_SEQUENTIAL_READ_BUFFER_SIZE_IN_KIB = 256 * 1024;
+
     private static Config conf;
     private static DefaultProgressLog.Config accordProgressLogConfig;
 
@@ -1178,8 +1181,9 @@ public class DatabaseDescriptor
         if (conf.compressed_read_ahead_buffer_size.toKibibytes() > 0 && conf.compressed_read_ahead_buffer_size.toKibibytes() < 256)
             throw new ConfigurationException("compressed_read_ahead_buffer_size must be at least 256KiB (set to 0 to disable), but was " + conf.compressed_read_ahead_buffer_size, false);
 
-        if (conf.sequential_read_buffer_size.toKibibytes() < 4)
-            throw new ConfigurationException("sequential_read_buffer_size must be at least 4KiB, but was " + conf.sequential_read_buffer_size, false);
+        if (conf.sequential_read_buffer_size.toKibibytes() < MIN_SEQUENTIAL_READ_BUFFER_SIZE_IN_KIB
+            || conf.sequential_read_buffer_size.toKibibytes() > MAX_SEQUENTIAL_READ_BUFFER_SIZE_IN_KIB)
+            throw new ConfigurationException("sequential_read_buffer_size must be between 4KiB and 256MiB, but was " + conf.sequential_read_buffer_size, false);
 
         if (conf.server_encryption_options != null)
         {
@@ -3138,10 +3142,15 @@ public class DatabaseDescriptor
 
     public static void setSequentialReadBufferSizeInKB(int sizeInKb)
     {
-        if (sizeInKb < 4)
-            throw new IllegalArgumentException("sequential_read_buffer_size must be at least 4KiB, but was " + sizeInKb + "KiB");
+        if (!isValidSequentialReadBufferSizeInKiB(sizeInKb))
+            throw new IllegalArgumentException("sequential_read_buffer_size must be between 4KiB and 256MiB, but was " + sizeInKb + "KiB");
 
         conf.sequential_read_buffer_size = createIntKibibyteBoundAndEnsureItIsValidForByteConversion(sizeInKb, "sequential_read_buffer_size");
+    }
+
+    private static boolean isValidSequentialReadBufferSizeInKiB(int sizeInKiB)
+    {
+        return sizeInKiB >= MIN_SEQUENTIAL_READ_BUFFER_SIZE_IN_KIB && sizeInKiB <= MAX_SEQUENTIAL_READ_BUFFER_SIZE_IN_KIB;
     }
 
     public static int getCompressedReadAheadBufferSizeInKB()
