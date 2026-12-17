@@ -37,6 +37,8 @@ role_or_permission_statement::= create_role_statement
         | alter_user_statement
         | drop_user_statement
         | list_users_statement
+        | add_identity_statement
+        | drop_identity_statement
 udf_statement::= create_function_statement
         | drop_function_statement
         | create_aggregate_statement
