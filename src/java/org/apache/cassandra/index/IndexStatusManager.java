@@ -647,17 +647,17 @@ public class IndexStatusManager
                     SystemDistributedKeyspace.setIndexRemoved(localNodeId, keyspace, index);
             }
 
+            // Write every local status, since the stored copy may have come from a stale replica at ONE.
             for (Map.Entry<String, Index.Status> local : localStatuses.entrySet())
             {
-                if (stored.statuses.get(local.getKey()) == local.getValue())
-                    continue;
                 int separator = local.getKey().indexOf('.');
                 SystemDistributedKeyspace.updateIndexStatus(localNodeId, local.getKey().substring(0, separator),
                                                             local.getKey().substring(separator + 1), local.getValue());
             }
 
-            // The republish wrote the latest local state, which supersedes any failed write.
-            pendingWrites.clear();
+            // The republish wrote every live index, which supersedes their failed writes. A failed drop stays pending,
+            // since the stored copy may not have shown its row.
+            pendingWrites.values().removeIf(status -> status != Index.Status.DROPPED);
             tableRepublishNeeded = false;
         }
         catch (UncheckedInterruptedException e)
