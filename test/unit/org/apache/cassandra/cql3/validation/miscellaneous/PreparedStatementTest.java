@@ -161,10 +161,10 @@ public class PreparedStatementTest extends CQLTester
     @Test
     public void testMultipleBindVariablesOnlyOneConflicts() throws Throwable
     {
-        createTable("CREATE TABLE %s (id int PRIMARY KEY, col_text1 text, col_text2 text, col_int int)");
+        createTable("CREATE TABLE %s (id int PRIMARY KEY, col_text1 text, col_text2 text, col_text3 text, col_int int)");
 
-        // :b is used for compatible columns (text, text), but :a is used for incompatible columns (text, int)
-        String query = formatQuery("INSERT INTO %s (id, col_text1, col_int, col_text2) VALUES (:id, :a, :a, :b)");
+        // :b, registered first, is used for compatible columns (text, text), but :a is used for incompatible columns (text, int)
+        String query = formatQuery("INSERT INTO %s (id, col_text2, col_text3, col_text1, col_int) VALUES (:id, :b, :b, :a, :a)");
         ClientState state = ClientState.forInternalCalls();
 
         try
@@ -176,6 +176,8 @@ public class PreparedStatementTest extends CQLTester
         {
             Assert.assertTrue("Error should mention the conflicting bind variable",
                               e.getMessage().contains("'a'"));
+            Assert.assertFalse("Error should not mention the bind variable reused with compatible types",
+                               e.getMessage().contains("'b'"));
         }
     }
 
@@ -340,6 +342,83 @@ public class PreparedStatementTest extends CQLTester
                               "APPLY BATCH");
     }
 
+    /**
+     * CASSANDRA-17693: A marker can be bound to at most 16 different types, which keeps the check linear in the number
+     * of markers. The tuple type hints below are all different, but compatible with each other because bigint and
+     * timestamp are.
+     */
+    @Test
+    public void testReusedNamedBindVariableWithTooManyTypes() throws Throwable
+    {
+        createTable("CREATE TABLE %s (id int PRIMARY KEY, v int)");
+
+        assertPrepareSucceeds(selectWithTupleTypeHints(16, 16));
+        // the limit is on the number of different types, not on the number of occurrences
+        assertPrepareSucceeds(selectWithTupleTypeHints(16, 40));
+        try
+        {
+            QueryProcessor.instance.prepare(formatQuery(selectWithTupleTypeHints(17, 17)), ClientState.forInternalCalls());
+            Assert.fail("Expected a bind variable bound to 17 different types to be rejected");
+        }
+        catch (InvalidRequestException e)
+        {
+            Assert.assertTrue(e.getMessage(), e.getMessage().contains("Bind variable 'n' is used with more than 16 different types"));
+        }
+    }
+
+    /**
+     * CASSANDRA-17693: The argument of timeuuid_as_blob has the legacy timeuuid type, which accepts any UUID, as a uuid
+     * column does, whatever the order of the assignments. It still cannot share a marker with an int.
+     */
+    @Test
+    public void testReusedNamedBindVariableWithTimeuuidFunctionArgument() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int, u uuid, tu timeuuid, b blob, PRIMARY KEY (k, u))");
+
+        assertPrepareSucceeds("UPDATE %s SET b = timeuuid_as_blob(:n) WHERE k = 0 AND u = :n");
+        assertPrepareSucceeds("UPDATE %s SET tu = :n, b = timeuuid_as_blob(:n) WHERE k = 0 AND u = :n");
+        assertPrepareSucceeds("UPDATE %s SET b = timeuuid_as_blob(:n), tu = :n WHERE k = 0 AND u = :n");
+
+        assertPrepareRejectsReuseOf("n", "UPDATE %s SET b = timeuuid_as_blob(:n) WHERE k = :n AND u = :u");
+    }
+
+    /**
+     * CASSANDRA-17693: Type pairs that a reused marker rejects or accepts. A marker reused for two types is rejected
+     * unless one of them is value-compatible with the other.
+     */
+    @Test
+    public void testReusedNamedBindVariableTypePairs() throws Throwable
+    {
+        createTable("CREATE TABLE %s (id int PRIMARY KEY, c_int int, c_int2 int, c_bigint bigint, c_smallint smallint, " +
+                    "c_tinyint tinyint, c_varint varint, c_float float, c_double double, c_decimal decimal, c_date date, " +
+                    "c_timestamp timestamp, c_time time, c_uuid uuid, c_timeuuid timeuuid, c_text text, c_ascii ascii, " +
+                    "c_blob blob, c_list list<int>, c_set set<int>)");
+
+        String[][] rejected = { { "c_int", "c_bigint" }, { "c_smallint", "c_int" }, { "c_tinyint", "c_int" },
+                                { "c_tinyint", "c_smallint" }, { "c_smallint", "c_varint" }, { "c_int", "c_float" },
+                                { "c_float", "c_double" }, { "c_double", "c_decimal" }, { "c_varint", "c_decimal" },
+                                { "c_date", "c_timestamp" }, { "c_list", "c_set" }, { "c_int", "c_text" } };
+        for (String[] pair : rejected)
+            assertPrepareRejectsReuseOf("n", "INSERT INTO %s (id, " + pair[0] + ", " + pair[1] + ") VALUES (:id, :n, :n)");
+
+        String[][] accepted = { { "c_int", "c_int2" }, { "c_int", "c_varint" }, { "c_bigint", "c_varint" },
+                                { "c_date", "c_int" }, { "c_timestamp", "c_bigint" }, { "c_time", "c_bigint" },
+                                { "c_uuid", "c_timeuuid" }, { "c_text", "c_ascii" }, { "c_blob", "c_int" },
+                                { "c_blob", "c_text" }, { "c_blob", "c_list" } };
+        for (String[] pair : accepted)
+            assertPrepareSucceeds("INSERT INTO %s (id, " + pair[0] + ", " + pair[1] + ") VALUES (:id, :n, :n)");
+
+        assertPrepareRejectsReuseOf("n", "UPDATE %s USING TTL :n SET c_bigint = :n WHERE id = :id");
+        assertPrepareRejectsReuseOf("n", "UPDATE %s USING TIMESTAMP :n SET c_int = :n WHERE id = :id");
+        assertPrepareRejectsReuseOf("n", "SELECT * FROM %s WHERE c_bigint = :n LIMIT :n ALLOW FILTERING");
+        assertPrepareSucceeds("UPDATE %s USING TTL :n SET c_int = :n WHERE id = :id");
+        assertPrepareSucceeds("UPDATE %s USING TIMESTAMP :n SET c_bigint = :n WHERE id = :id");
+        assertPrepareSucceeds("SELECT * FROM %s WHERE c_int = :n LIMIT :n ALLOW FILTERING");
+
+        createTable("CREATE TABLE %s (id int PRIMARY KEY, c counter)");
+        assertPrepareRejectsReuseOf("n", "UPDATE %s SET c = c + :n WHERE id = :n");
+    }
+
     private void assertPrepareSucceeds(String query)
     {
         ResultMessage.Prepared prepared = QueryProcessor.instance.prepare(formatQuery(query), ClientState.forInternalCalls());
@@ -358,5 +437,23 @@ public class PreparedStatementTest extends CQLTester
             String expected = "Bind variable '" + variable + "' is used for columns of incompatible types";
             Assert.assertTrue(e.getMessage(), e.getMessage().contains(expected));
         }
+    }
+
+    /**
+     * Returns a SELECT binding :n the given number of times, to the given number of different tuple types made of bigint
+     * and timestamp components.
+     */
+    private static String selectWithTupleTypeHints(int types, int occurrences)
+    {
+        assert types <= 32 : "5 components give at most 32 different tuple types";
+        StringBuilder query = new StringBuilder("SELECT ");
+        for (int i = 0; i < occurrences; i++)
+        {
+            query.append(i == 0 ? "(tuple<" : ", (tuple<");
+            for (int component = 0; component < 5; component++)
+                query.append(component == 0 ? "" : ", ").append((((i % types) >> component) & 1) == 0 ? "bigint" : "timestamp");
+            query.append(">) :n AS c").append(i);
+        }
+        return query.append(" FROM %s").toString();
     }
 }

@@ -31,14 +31,20 @@ import javax.annotation.Nullable;
 import com.google.common.collect.ImmutableList;
 
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.LegacyTimeUUIDType;
 import org.apache.cassandra.db.marshal.ListType;
 import org.apache.cassandra.db.marshal.LongType;
+import org.apache.cassandra.db.marshal.UUIDType;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 
 public class VariableSpecifications
 {
+    // The number of different value types a named marker can be bound to. No real statement comes close, and it bounds
+    // the cost of the check: each occurrence of a marker is compared with at most this many types.
+    private static final int MAX_TYPES_PER_MARKER = 16;
+
     private final List<ColumnIdentifier> variableNames;
     private final List<ColumnSpecification> specs;
     private volatile ImmutableList<ColumnSpecification> immutableSpecs;
@@ -47,7 +53,7 @@ public class VariableSpecifications
     private @Nullable Object[] targetOwners;
     // The distinct types bound so far to each of the named markers used more than once in the statement. Computed when
     // the first named marker is added, and empty if no name is reused.
-    private @Nullable Map<ColumnIdentifier, List<AbstractType<?>>> reusedMarkerTypes;
+    private @Nullable Map<ColumnIdentifier, List<BoundType>> reusedMarkerTypes;
 
     public VariableSpecifications(List<ColumnIdentifier> variableNames)
     {
@@ -148,36 +154,45 @@ public class VariableSpecifications
      * registers the markers of its regular columns before those of its primary key columns. The new type is therefore
      * checked against the types of all the occurrences already registered, whatever their position. It is checked
      * against each of them because the compatibility is not transitive: a blob can hold the same value as an int or
-     * as a text, but an int and a text cannot hold the same value.
+     * as a text, but an int and a text cannot hold the same value. A marker bound to more than
+     * {@link #MAX_TYPES_PER_MARKER} different value types is rejected, and the value type of each occurrence is computed
+     * once: each occurrence is then compared with at most {@link #MAX_TYPES_PER_MARKER} types, at a cost bounded by the
+     * size of its own type, which keeps the check linear in the size of the statement.
      */
     private void checkReusedBindMarkerType(ColumnIdentifier name, AbstractType<?> type)
     {
         if (reusedMarkerTypes == null)
             reusedMarkerTypes = findReusedMarkers();
 
-        List<AbstractType<?>> types = reusedMarkerTypes.get(name);
-        if (types == null)
+        List<BoundType> bound = reusedMarkerTypes.get(name);
+        if (bound == null)
             return;
 
-        for (AbstractType<?> other : types)
+        AbstractType<?> valueType = toValueType(type);
+        for (BoundType other : bound)
         {
-            if (!canHoldSameValue(type, other))
+            // An equal value type has already been checked against every type bound to the marker
+            if (other.valueType.equals(valueType))
+                return;
+            if (!canHoldSameValue(valueType, other.valueType))
                 throw new InvalidRequestException(String.format("Bind variable '%s' is used for columns of incompatible types: %s and %s",
-                                                                name, other.asCQL3Type(), type.asCQL3Type()));
+                                                                name, other.type.asCQL3Type(), type.asCQL3Type()));
         }
 
-        if (!types.contains(type))
-            types.add(type);
+        if (bound.size() == MAX_TYPES_PER_MARKER)
+            throw new InvalidRequestException(String.format("Bind variable '%s' is used with more than %d different types",
+                                                            name, MAX_TYPES_PER_MARKER));
+        bound.add(new BoundType(type, valueType));
     }
 
     /**
      * Returns the names of the markers used more than once in the statement, each with an empty list of types, in a
      * single pass over the markers. A statement that does not reuse any name gets the shared empty map.
      */
-    private Map<ColumnIdentifier, List<AbstractType<?>>> findReusedMarkers()
+    private Map<ColumnIdentifier, List<BoundType>> findReusedMarkers()
     {
         Set<ColumnIdentifier> names = new HashSet<>();
-        Map<ColumnIdentifier, List<AbstractType<?>>> reused = new HashMap<>();
+        Map<ColumnIdentifier, List<BoundType>> reused = new HashMap<>();
         for (ColumnIdentifier name : variableNames)
         {
             if (name != null && !names.add(name))
@@ -187,12 +202,11 @@ public class VariableSpecifications
     }
 
     /**
-     * Checks if a single value can be bound to markers of the 2 specified types.
+     * Checks if a single value can be bound to markers of the 2 specified value types, as returned by
+     * {@link #toValueType}.
      */
     private static boolean canHoldSameValue(AbstractType<?> a, AbstractType<?> b)
     {
-        a = toValueType(a);
-        b = toValueType(b);
         return a.isValueCompatibleWith(b) || b.isValueCompatibleWith(a);
     }
 
@@ -201,7 +215,9 @@ public class VariableSpecifications
      * whether a collection or a UDT is frozen, and whether the column is a counter (counter updates bind a bigint).
      * <p>
      * The marker of an IN restriction on a clustering column is a list of the type of the column, so the clustering
-     * order is stripped from the elements of a list too.
+     * order is stripped from the elements of a list too. The legacy timeuuid type, which timeuuid_as_blob and
+     * user-defined functions use for a timeuuid argument, accepts any UUID, as the uuid type does: it is mapped to uuid
+     * at the top level only.
      */
     private static AbstractType<?> toValueType(AbstractType<?> type)
     {
@@ -212,6 +228,8 @@ public class VariableSpecifications
             if (elements.isReversed())
                 type = ListType.getInstance(elements.unwrap(), false);
         }
+        if (type instanceof LegacyTimeUUIDType)
+            return UUIDType.instance;
         return type.isCounter() ? LongType.instance : type.freeze();
     }
 
@@ -219,5 +237,21 @@ public class VariableSpecifications
     public String toString()
     {
         return specs.toString();
+    }
+
+    /**
+     * A type a reused marker is bound to: the type of the receiver, for error messages, and its value type, for
+     * comparisons.
+     */
+    private static final class BoundType
+    {
+        private final AbstractType<?> type;
+        private final AbstractType<?> valueType;
+
+        private BoundType(AbstractType<?> type, AbstractType<?> valueType)
+        {
+            this.type = type;
+            this.valueType = valueType;
+        }
     }
 }
