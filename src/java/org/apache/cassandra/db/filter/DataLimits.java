@@ -904,7 +904,7 @@ public abstract class DataLimits
         @Override
         public DataLimits forShortReadRetry(int toFetch)
         {
-            return new CQLLimits(NO_LIMIT, toFetch, NO_LIMIT, false);
+            return new CQLGroupByLimits(toFetch, groupPerPartitionLimit, bytesLimit, rowLimit, groupBySpec, state);
         }
 
         @Override
