@@ -77,6 +77,7 @@ import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.Future;
 import org.apache.cassandra.utils.concurrent.UncheckedInterruptedException;
 
+import static com.google.common.base.Preconditions.checkState;
 import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFactory;
 
 /**
@@ -333,10 +334,13 @@ public class IndexStatusManager
 
     private void publishLocalIndexStatus(Map<String, Index.Status> statusMap)
     {
+        ClusterMetadata metadata = ClusterMetadata.current();
+        checkState(!shouldWriteToIndexTables(metadata), "Index statuses are not gossiped once the cluster uses the index status table");
+
         // Versions 5.0.0 through 5.0.2 use a much more bloated format that duplicates keyspace names
         // and writes full status names instead of their numeric codes. If the minimum cluster version is
         // unknown or one of those 3 versions, continue to propagate the old format.
-        CassandraVersion minVersion = ClusterMetadata.current().directory.clusterMinVersion.cassandraVersion;
+        CassandraVersion minVersion = metadata.directory.clusterMinVersion.cassandraVersion;
         String newSerializedStatusMap = shouldWriteLegacyStatusFormat(minVersion) ? JsonUtils.writeAsJsonString(statusMap)
                                                                                   : toSerializedFormat(statusMap);
 
@@ -570,8 +574,12 @@ public class IndexStatusManager
 
     private void writeLocalStatus(String keyspace, String index, Index.Status status)
     {
+        ClusterMetadata metadata = ClusterMetadata.current();
+        // Nodes older than 6.0 do not have the table, so it is only written once every node uses it.
+        checkState(shouldWriteToIndexTables(metadata), "Index statuses are not written to the table before the cluster uses it");
+
         String keyspaceIndex = identifier(keyspace, index);
-        NodeId localNodeId = ClusterMetadata.current().myNodeId();
+        NodeId localNodeId = metadata.myNodeId();
         try
         {
             if (status == Index.Status.DROPPED)
