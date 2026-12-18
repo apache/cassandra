@@ -1252,18 +1252,16 @@ public class DatabaseDescriptor
 
         conf.sai_options.validate();
 
-        List<ConsistencyLevel> progressBarrierCLsArr = Arrays.asList(ALL, EACH_QUORUM, LOCAL_QUORUM, QUORUM, ONE, NODE_LOCAL);
-        Set<ConsistencyLevel> progressBarrierCls = new HashSet<>(progressBarrierCLsArr);
-        if (!progressBarrierCls.contains(conf.progress_barrier_min_consistency_level))
+        if (!progressBarrierConsistencyLevels().contains(conf.progress_barrier_min_consistency_level))
         {
             throw new ConfigurationException(String.format("Invalid value for progress_barrier_min_consistency_level %s. Allowed values: %s",
-                                                           conf.progress_barrier_min_consistency_level, progressBarrierCLsArr));
+                                                           conf.progress_barrier_min_consistency_level, progressBarrierConsistencyLevels()));
         }
 
-        if (!progressBarrierCls.contains(conf.progress_barrier_default_consistency_level))
+        if (!progressBarrierConsistencyLevels().contains(conf.progress_barrier_default_consistency_level))
         {
-            throw new ConfigurationException(String.format("Invalid value for.progress_barrier_default_consistency_level %s. Allowed values: %s",
-                                                           conf.progress_barrier_default_consistency_level, progressBarrierCLsArr));
+            throw new ConfigurationException(String.format("Invalid value for progress_barrier_default_consistency_level %s. Allowed values: %s",
+                                                           conf.progress_barrier_default_consistency_level, progressBarrierConsistencyLevels()));
         }
 
         if (conf.cms_reconfiguration_wait_timeout.toMilliseconds() <= 0)
@@ -6437,6 +6435,15 @@ public class DatabaseDescriptor
         conf.metadata_snapshot_frequency = frequency;
     }
 
+    /**
+     * Built on demand rather than held in a static field, to avoid loading ConsistencyLevel during class
+     * initialization (see DatabaseDescriptorRefTest).
+     */
+    private static List<ConsistencyLevel> progressBarrierConsistencyLevels()
+    {
+        return ImmutableList.of(ALL, EACH_QUORUM, QUORUM, LOCAL_QUORUM, ONE, NODE_LOCAL);
+    }
+
     public static ConsistencyLevel getProgressBarrierMinConsistencyLevel()
     {
         return conf.progress_barrier_min_consistency_level;
@@ -6444,6 +6451,9 @@ public class DatabaseDescriptor
 
     public static void setProgressBarrierMinConsistencyLevel(ConsistencyLevel newLevel)
     {
+        if (!progressBarrierConsistencyLevels().contains(newLevel))
+            throw new IllegalArgumentException(String.format("Invalid value for progress_barrier_min_consistency_level %s. Allowed values: %s",
+                                                             newLevel, progressBarrierConsistencyLevels()));
         conf.progress_barrier_min_consistency_level = newLevel;
     }
 
