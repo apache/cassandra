@@ -465,21 +465,20 @@ public class IndexStatusManager
 
 
     /**
-     * Runs the first poll cycle and schedules the rest when the poll interval is above zero. Once the cluster uses the
-     * table, the first cycle loads peer statuses from it and republishes this node's own. Before that, it gossips
-     * statuses set before this node had an id. Called once this node is registered. Waits a bounded time for the
-     * first cycle, then lets it finish in the background.
+     * Runs the first poll cycle and schedules the rest. Once the cluster uses the table, the first cycle loads peer
+     * statuses from it and republishes this node's own. Before that, it gossips statuses set before this node had an
+     * id. Called once this node is registered. Waits a bounded time for the first cycle, then lets it finish in the
+     * background.
      */
     public void start()
     {
         Future<?> initialLoad = statusPropagationExecutor.submit(this::runPollCycle);
 
-        int intervalSeconds = DatabaseDescriptor.getIndexStatusPollIntervalSeconds();
-        if (intervalSeconds > 0)
-            pollFuture = ScheduledExecutors.scheduledTasks.scheduleWithFixedDelay(this::schedulePollCycle,
-                                                                                  intervalSeconds,
-                                                                                  intervalSeconds,
-                                                                                  TimeUnit.SECONDS);
+        long intervalSeconds = DatabaseDescriptor.getIndexStatusPollIntervalSeconds();
+        pollFuture = ScheduledExecutors.scheduledTasks.scheduleWithFixedDelay(this::schedulePollCycle,
+                                                                              intervalSeconds,
+                                                                              intervalSeconds,
+                                                                              TimeUnit.SECONDS);
         try
         {
             initialLoad.get(INITIAL_LOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS);
