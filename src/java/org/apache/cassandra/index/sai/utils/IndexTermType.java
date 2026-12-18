@@ -30,11 +30,16 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 
+import javax.annotation.Nullable;
+
 import com.google.common.base.MoreObjects;
 import com.google.common.collect.ImmutableSet;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.googlecode.concurrenttrees.radix.ConcurrentRadixTree;
 import org.apache.cassandra.cql3.CQL3Type;
@@ -64,6 +69,7 @@ import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.serializers.MarshalException;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FastByteOperations;
+import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 import org.apache.cassandra.utils.bytecomparable.ByteSource;
 import org.apache.cassandra.utils.bytecomparable.ByteSourceInverse;
@@ -91,6 +97,11 @@ public class IndexTermType
     private static final int BIG_INTEGER_APPROXIMATION_BYTES = 20;
     private static final int INET_ADDRESS_SIZE = 16;
     private static final int DEFAULT_FIXED_LENGTH = 16;
+
+    private static final Logger logger = LoggerFactory.getLogger(IndexTermType.class);
+    private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
+    private static final String MAP_ENTRY_OVERSIZE_MESSAGE =
+        "Not indexing a map entry in column {} because its key ({} bytes) or value ({} bytes) is too large to encode";
 
     private enum Capability
     {
@@ -731,7 +742,8 @@ public class IndexTermType
 
         Stream<ByteBuffer> stream = StreamSupport.stream(cellData.spliterator(), false)
                                                  .filter(cell -> cell != null && cell.isLive(nowInSecs))
-                                                 .map(this::cellValue);
+                                                 .map(this::cellValue)
+                                                 .filter(Objects::nonNull);
 
         if (isInetAddress())
             stream = stream.sorted((c1, c2) -> compareInet(encodeInetAddress(c1), encodeInetAddress(c2)));
@@ -757,11 +769,21 @@ public class IndexTermType
                         case VALUES:
                             return cell.buffer();
                         case KEYS_AND_VALUES:
-                            return CompositeType.build(ByteBufferAccessor.instance, cell.path().get(0), cell.buffer());
+                            return mapEntry(cell.path().get(0), cell.buffer());
                     }
             }
         }
         return cell.buffer();
+    }
+
+    @Nullable
+    private ByteBuffer mapEntry(ByteBuffer key, ByteBuffer value)
+    {
+        if (CompositeType.canBuild(ByteBufferAccessor.instance, key, value))
+            return CompositeType.build(ByteBufferAccessor.instance, key, value);
+
+        noSpamLogger.warn(MAP_ENTRY_OVERSIZE_MESSAGE, columnName(), key.remaining(), value.remaining());
+        return null;
     }
 
     private AbstractType<?> collectionCellValueType(AbstractType<?> type, IndexTarget.Type indexType)
