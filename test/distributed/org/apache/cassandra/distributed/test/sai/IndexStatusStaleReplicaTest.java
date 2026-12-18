@@ -22,20 +22,28 @@ import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import org.awaitility.Awaitility;
+import org.junit.After;
+import org.junit.AfterClass;
+import org.junit.BeforeClass;
 import org.junit.Test;
 
+import org.apache.cassandra.cql3.QueryProcessor;
+import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.distributed.Cluster;
+import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.gms.FailureDetector;
 import org.apache.cassandra.index.Index;
+import org.apache.cassandra.locator.EndpointsForToken;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.SystemDistributedKeyspace;
+import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.tcm.ClusterMetadata;
+import org.apache.cassandra.utils.ByteBufferUtil;
 
 import static java.lang.String.format;
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
@@ -45,88 +53,171 @@ import static org.junit.Assert.assertTrue;
 
 public class IndexStatusStaleReplicaTest extends IndexStatusTestBase
 {
-    private static final String TABLE = "t";
-    private static final String INDEX = "v_idx";
-    private static final Pattern REPLICA = Pattern.compile("127\\.0\\.0\\.(\\d+)");
+    private static Cluster cluster;
+
+    @BeforeClass
+    public static void setupCluster() throws Exception
+    {
+        cluster = init(Cluster.build(4)
+                              .withConfig(c -> c.with(GOSSIP, NETWORK).set("hinted_handoff_enabled", false).set("index_status_poll_interval", "1h"))
+                              .start());
+    }
+
+    @AfterClass
+    public static void teardownCluster()
+    {
+        if (cluster != null)
+            cluster.close();
+    }
+
+    // Each test leaves nodes down and replicas stale. Bring every node back, then read the status table at ALL so read
+    // repair brings every replica up to date before the next test.
+    @After
+    public void restoreCluster() throws Exception
+    {
+        cluster.filters().reset();
+        for (int node = 1; node <= cluster.size(); node++)
+        {
+            if (cluster.get(node).isShutdown())
+                cluster.get(node).startup();
+        }
+        for (int observer = 1; observer <= cluster.size(); observer++)
+        {
+            for (int node = 1; node <= cluster.size(); node++)
+            {
+                if (node != observer)
+                    awaitAlive(observer, node, true);
+            }
+        }
+        cluster.coordinator(1).execute(format("SELECT * FROM %s.%s", SchemaConstants.DISTRIBUTED_KEYSPACE_NAME, SystemDistributedKeyspace.INDEX_BUILD_STATUS), ConsistencyLevel.ALL);
+    }
 
     // A reader whose QUORUM poll fails falls back to ONE. If the only live replica of a writer's partition missed the
     // writer's latest status, the reader must not go back to the older status that replica holds.
     @Test
     public void staleReplicaReadAtOneDoesNotRevertPeerStatus() throws Exception
     {
-        try (Cluster cluster = init(Cluster.build(4)
-                                           .withConfig(c -> c.with(GOSSIP, NETWORK).set("hinted_handoff_enabled", false).set("index_status_poll_interval", "1h"))
-                                           .start()))
+        String table = "stale_t";
+        String index = "stale_idx";
+        Roles roles = createIndexAndPickRoles(table, index);
+
+        // The stale replica misses the writer's failure. Hints are off, so it never receives it.
+        cluster.get(roles.stale).shutdown().get();
+        awaitAlive(roles.reader, roles.stale, false);
+        awaitAlive(roles.writer, roles.stale, false);
+        markWriterFailedAndPoll(roles, table, index);
+
+        // The stale replica's own first poll would read at QUORUM and repair itself. Dropping its read requests
+        // makes those reads fall back to ONE, which it serves locally.
+        cluster.filters().verbs(Verb.READ_REQ.id, Verb.RANGE_REQ.id).from(roles.stale).drop();
+        cluster.get(roles.stale).startup();
+        awaitAlive(roles.reader, roles.stale, true);
+        isolateStaleReplica(roles);
+
+        poll(cluster.get(roles.reader));
+        assertEquals("The reader went back to the stale replica's older status", Index.Status.BUILD_FAILED, statusOf(cluster, roles.reader, roles.writer, KEYSPACE, index));
+    }
+
+    // If the only live replica of a writer's partition has no copy of it at all, a reader's version scan at ONE leaves
+    // the writer out. The reader must keep the writer's last status rather than drop it, which would read as UNKNOWN.
+    @Test
+    public void replicaMissingPartitionAtOneDoesNotDropPeerStatus() throws Exception
+    {
+        String table = "missing_t";
+        String index = "missing_idx";
+        Roles roles = createIndexAndPickRoles(table, index);
+        markWriterFailedAndPoll(roles, table, index);
+
+        // Truncating locally leaves the stale replica without the writer's partition and writes no tombstone that
+        // could reach the other replicas.
+        int writerId = cluster.get(roles.writer).callOnInstance(() -> ClusterMetadata.current().myNodeId().id());
+        cluster.get(roles.stale).runOnInstance(() -> {
+            ColumnFamilyStore.getIfExists(SchemaConstants.DISTRIBUTED_KEYSPACE_NAME, SystemDistributedKeyspace.INDEX_BUILD_STATUS)
+                             .truncateBlockingWithoutSnapshot();
+            assertTrue("Precondition: the stale replica has no copy of the writer's partition",
+                       QueryProcessor.executeInternal(format("SELECT * FROM %s.%s WHERE node_id = ?", SchemaConstants.DISTRIBUTED_KEYSPACE_NAME,
+                                                             SystemDistributedKeyspace.INDEX_BUILD_STATUS), writerId).isEmpty());
+        });
+        isolateStaleReplica(roles);
+
+        poll(cluster.get(roles.reader));
+        assertEquals("The reader dropped the writer's status when the stale replica lacked its partition",
+                     Index.Status.BUILD_FAILED, statusOf(cluster, roles.reader, roles.writer, KEYSPACE, index));
+    }
+
+    private static class Roles
+    {
+        final int writer;
+        final int reader;
+        final int stale;
+        final List<Integer> others;
+
+        Roles(int writer, int reader, List<Integer> replicas)
         {
-            cluster.schemaChange(format("CREATE TABLE %s.%s (k int PRIMARY KEY, v int)", KEYSPACE, TABLE));
-            cluster.schemaChange(format("CREATE INDEX %s ON %s.%s (v) USING 'sai'", INDEX, KEYSPACE, TABLE));
-            cluster.forEach(IndexStatusTestBase::poll);
+            this.writer = writer;
+            this.reader = reader;
+            this.stale = replicas.stream().filter(n -> n != writer).findFirst().get();
+            this.others = new ArrayList<>(replicas);
+            this.others.remove(Integer.valueOf(stale));
+        }
+    }
 
-            // A writer, a reader that is not a replica of the writer's partition, and one of its replicas to isolate.
-            int writer = -1, reader = -1;
-            List<Integer> replicas = null;
-            for (int candidate = 1; candidate <= 4 && reader < 0; candidate++)
+    private static Roles createIndexAndPickRoles(String table, String index)
+    {
+        cluster.schemaChange(format("CREATE TABLE %s.%s (k int PRIMARY KEY, v int)", KEYSPACE, table));
+        cluster.schemaChange(format("CREATE INDEX %s ON %s.%s (v) USING 'sai'", index, KEYSPACE, table));
+        cluster.forEach(IndexStatusTestBase::poll);
+
+        Roles roles = null;
+        for (int candidate = 1; candidate <= cluster.size() && roles == null; candidate++)
+        {
+            List<Integer> replicas = statusReplicas(candidate);
+            for (int node = 1; node <= cluster.size() && roles == null; node++)
             {
-                List<Integer> candidateReplicas = statusReplicas(cluster, candidate);
-                for (int node = 1; node <= 4; node++)
-                {
-                    if (node != candidate && !candidateReplicas.contains(node))
-                    {
-                        writer = candidate;
-                        reader = node;
-                        replicas = candidateReplicas;
-                    }
-                }
+                if (node != candidate && !replicas.contains(node))
+                    roles = new Roles(candidate, node, replicas);
             }
-            assertTrue("Precondition: some writer has a partition the reader does not replicate", reader > 0);
-            int writerNode = writer;
-            int stale = replicas.stream().filter(n -> n != writerNode).findFirst().get();
-            List<Integer> others = new ArrayList<>(replicas);
-            others.remove(Integer.valueOf(stale));
+        }
+        assertTrue("Precondition: some writer has a partition the reader does not replicate", roles != null);
+        assertEquals(Index.Status.BUILD_SUCCEEDED, statusOf(cluster, roles.reader, roles.writer, KEYSPACE, index));
+        return roles;
+    }
 
-            assertEquals(Index.Status.BUILD_SUCCEEDED, statusOf(cluster, reader, writer, KEYSPACE, INDEX));
+    private static void markWriterFailedAndPoll(Roles roles, String table, String index)
+    {
+        markIndexFailed(cluster.get(roles.writer), KEYSPACE, table, index);
+        poll(cluster.get(roles.writer));
+        poll(cluster.get(roles.reader));
+        assertEquals("Precondition: the reader sees the failure through QUORUM", Index.Status.BUILD_FAILED, statusOf(cluster, roles.reader, roles.writer, KEYSPACE, index));
+    }
 
-            // The stale replica misses the writer's failure. Hints are off, so it never receives it.
-            cluster.get(stale).shutdown().get();
-            awaitAlive(cluster, reader, stale, false);
-            awaitAlive(cluster, writer, stale, false);
-            markIndexFailed(cluster.get(writer), KEYSPACE, TABLE, INDEX);
-            poll(cluster.get(writer));
-            poll(cluster.get(reader));
-            assertEquals("Precondition: the reader sees the failure through QUORUM", Index.Status.BUILD_FAILED, statusOf(cluster, reader, writer, KEYSPACE, INDEX));
-
-            // The stale replica's own first poll would read at QUORUM and repair itself. Dropping its read requests
-            // makes those reads fall back to ONE, which it serves locally.
-            cluster.filters().verbs(Verb.READ_REQ.id, Verb.RANGE_REQ.id).from(stale).drop();
-
-            // Leave the stale replica as the only live replica of the writer's partition, so QUORUM is unavailable.
-            cluster.get(stale).startup();
-            awaitAlive(cluster, reader, stale, true);
-            for (int node : others)
-            {
-                cluster.get(node).shutdown().get();
-                awaitAlive(cluster, reader, node, false);
-            }
-
-            poll(cluster.get(reader));
-            assertEquals("The reader went back to the stale replica's older status", Index.Status.BUILD_FAILED, statusOf(cluster, reader, writer, KEYSPACE, INDEX));
+    private static void isolateStaleReplica(Roles roles) throws Exception
+    {
+        for (int node : roles.others)
+        {
+            cluster.get(node).shutdown().get();
+            awaitAlive(roles.reader, node, false);
         }
     }
 
     // the nodes that replicate the given node's partition of the status table
-    private static List<Integer> statusReplicas(Cluster cluster, int node)
+    private static List<Integer> statusReplicas(int node)
     {
         int nodeId = cluster.get(node).callOnInstance(() -> ClusterMetadata.current().myNodeId().id());
-        String output = cluster.get(1).nodetoolResult("getendpoints", SchemaConstants.DISTRIBUTED_KEYSPACE_NAME,
-                                                      SystemDistributedKeyspace.INDEX_BUILD_STATUS, String.valueOf(nodeId)).getStdout();
+        List<String> addresses = cluster.get(1).callOnInstance(() -> {
+            EndpointsForToken replicas = StorageService.instance.getNaturalReplicasForToken(SchemaConstants.DISTRIBUTED_KEYSPACE_NAME, ByteBufferUtil.bytes(nodeId));
+            return replicas.endpointList().stream().map(e -> e.getAddress().getHostAddress()).collect(Collectors.toList());
+        });
         List<Integer> replicas = new ArrayList<>();
-        Matcher matcher = REPLICA.matcher(output);
-        while (matcher.find())
-            replicas.add(Integer.parseInt(matcher.group(1)));
+        for (int i = 1; i <= cluster.size(); i++)
+        {
+            if (addresses.contains(cluster.get(i).broadcastAddress().getAddress().getHostAddress()))
+                replicas.add(i);
+        }
         return replicas;
     }
 
-    private static void awaitAlive(Cluster cluster, int observer, int node, boolean alive)
+    private static void awaitAlive(int observer, int node, boolean alive)
     {
         InetSocketAddress address = cluster.get(node).broadcastAddress();
         Awaitility.waitAtMost(1, TimeUnit.MINUTES)

@@ -688,7 +688,7 @@ public class IndexStatusManager
                     else
                         applyPeerStatuses(nodeId, statuses);
                 });
-                removePeersMissingFrom(all.keySet());
+                removePeersMissingFrom(all.keySet(), directory);
                 initialized = true;
                 logger.info("Loaded index statuses from system table for {} nodes", all.size());
                 return;
@@ -712,7 +712,7 @@ public class IndexStatusManager
                 if (isNewer(statuses.version, peerVersions.get(nodeId)))
                     applyPeerStatuses(nodeId, statuses);
             }
-            removePeersMissingFrom(versions.keySet());
+            removePeersMissingFrom(versions.keySet(), directory);
         }
         catch (UncheckedInterruptedException e)
         {
@@ -751,11 +751,13 @@ public class IndexStatusManager
         }
     }
 
-    private void removePeersMissingFrom(Set<NodeId> present)
+    private void removePeersMissingFrom(Set<NodeId> present, Directory directory)
     {
         for (NodeId nodeId : new ArrayList<>(peerVersions.keySet()))
         {
-            if (!present.contains(nodeId))
+            // A read that fell back to ONE can miss a member's partition, so only peers that are no longer members are removed.
+            NodeState state = directory.peerState(nodeId);
+            if (!present.contains(nodeId) && (state == null || state == NodeState.LEFT))
             {
                 peerVersions.remove(nodeId);
                 peerIndexStatus.remove(nodeId);
