@@ -31,11 +31,23 @@ import org.apache.cassandra.index.SecondaryIndexManager;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.SchemaConstants;
+import org.apache.cassandra.schema.SystemDistributedKeyspace;
+import org.apache.cassandra.tcm.ClusterMetadata;
 
 import static org.awaitility.Awaitility.await;
 
 public abstract class IndexStatusTestBase extends TestBaseImpl
 {
+    protected static final String STATUS_TABLE = SchemaConstants.DISTRIBUTED_KEYSPACE_NAME + '.' + SystemDistributedKeyspace.INDEX_BUILD_STATUS;
+    protected static final String CREATE_KEYSPACE = "CREATE KEYSPACE %s WITH replication = {'class': 'SimpleStrategy', 'replication_factor': %d}";
+    protected static final String CREATE_INDEX = "CREATE INDEX %s ON %s.%s(%s) USING 'sai'";
+
+    protected static int nodeId(Cluster cluster, int node)
+    {
+        return cluster.get(node).callOnInstance(() -> ClusterMetadata.current().myNodeId().id());
+    }
+
     /**
      * @return the status of an index on {@code replica} as {@code observer} sees it, or {@link Index.Status#UNKNOWN}
      *         if the index is not in the observer's schema

@@ -31,9 +31,7 @@ import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.api.LogAction;
-import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.index.Index;
-import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.SystemDistributedKeyspace;
 import org.apache.cassandra.tcm.ClusterMetadata;
 
@@ -43,12 +41,10 @@ import static org.apache.cassandra.distributed.test.sai.SAIUtil.waitForIndexQuer
 import static org.awaitility.Awaitility.await;
 import static org.junit.Assert.assertTrue;
 
-public class IndexStatusSingleNodeTest extends TestBaseImpl
+public class IndexStatusSingleNodeTest extends IndexStatusTestBase
 {
-    private static final String CREATE_KEYSPACE = "CREATE KEYSPACE %s WITH replication = {'class': 'SimpleStrategy', 'replication_factor': %d}";
     private static final String CREATE_TABLE = "CREATE TABLE %s.%s (pk text primary key, v1 int, v2 text) " +
                                                "WITH compaction = {'class' : 'SizeTieredCompactionStrategy', 'enabled' : false }";
-    private static final String CREATE_INDEX = "CREATE INDEX %s ON %s.%s(%s) USING 'sai'";
 
     private static Cluster cluster;
 
@@ -99,9 +95,7 @@ public class IndexStatusSingleNodeTest extends TestBaseImpl
         IInvokableInstance node = cluster.get(1);
         // Status writes run on the propagation executor, so wait for the row rather than reading it once.
         await().atMost(30, TimeUnit.SECONDS).until(() -> node.callOnInstance(() -> {
-            UntypedResultSet rows = QueryProcessor.executeInternal(String.format("SELECT status, version FROM %s.%s WHERE node_id = ? AND keyspace_name = ? AND index_name = ?",
-                                                                                 SchemaConstants.DISTRIBUTED_KEYSPACE_NAME,
-                                                                                 SystemDistributedKeyspace.INDEX_BUILD_STATUS),
+            UntypedResultSet rows = QueryProcessor.executeInternal(String.format("SELECT status, version FROM %s WHERE node_id = ? AND keyspace_name = ? AND index_name = ?", STATUS_TABLE),
                                                                    ClusterMetadata.current().myNodeId().id(), ks, index);
             return !rows.isEmpty()
                    && Index.Status.BUILD_SUCCEEDED.toString().equals(rows.one().getString("status"))

@@ -55,10 +55,8 @@ import static org.junit.Assert.assertTrue;
 
 public class IndexAvailabilityTest extends IndexStatusTestBase
 {
-    private static final String CREATE_KEYSPACE = "CREATE KEYSPACE %s WITH replication = {'class': 'SimpleStrategy', 'replication_factor': %d}";
     private static final String CREATE_TABLE = "CREATE TABLE %s.%s (pk text primary key, v1 int, v2 text) " +
                                                "WITH compaction = {'class' : 'SizeTieredCompactionStrategy', 'enabled' : false }";
-    private static final String CREATE_INDEX = "CREATE INDEX %s ON %s.%s(%s) USING 'sai'";
 
     private static final Map<NodeIndex, Index.Status> expectedNodeIndexQueryability = new ConcurrentHashMap<>();
     private List<String> keyspaces;
@@ -295,7 +293,7 @@ public class IndexAvailabilityTest extends IndexStatusTestBase
             waitForIndexQueryable(cluster, ks);
             awaitStatus(cluster, 1, 3, ks, index, Index.Status.BUILD_SUCCEEDED);
 
-            int departed = cluster.get(3).callOnInstance(() -> ClusterMetadata.current().myNodeId().id());
+            int departed = nodeId(cluster, 3);
             cluster.get(3).nodetoolResult("decommission", "--force").asserts().success();
             assertTrue(cluster.get(1).callOnInstance(() -> ClusterMetadata.current().directory.peerState(new NodeId(departed)) == NodeState.LEFT));
 

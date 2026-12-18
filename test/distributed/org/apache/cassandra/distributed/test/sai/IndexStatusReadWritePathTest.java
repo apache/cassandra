@@ -50,10 +50,8 @@ import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.net.Verb;
-import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.SystemDistributedKeyspace;
 import org.apache.cassandra.schema.SystemDistributedKeyspace.NodeIndexStatuses;
-import org.apache.cassandra.tcm.ClusterMetadata;
 import org.apache.cassandra.tcm.membership.NodeId;
 
 import static java.lang.String.format;
@@ -70,9 +68,7 @@ import static org.junit.Assert.assertTrue;
 public class IndexStatusReadWritePathTest extends IndexStatusTestBase
 {
     private static final String TABLE = "t";
-    private static final String CREATE_KEYSPACE = "CREATE KEYSPACE %s WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}";
     private static final String CREATE_TABLE = "CREATE TABLE %s.t (pk int PRIMARY KEY, a int, b int, c int)";
-    private static final String CREATE_INDEX = "CREATE INDEX %s ON %s.t(%s) USING 'sai'";
 
     private static Cluster cluster;
 
@@ -177,10 +173,9 @@ public class IndexStatusReadWritePathTest extends IndexStatusTestBase
         cluster.coordinator(1).execute(format("INSERT INTO %s.t (pk, a, b, c) VALUES (0, 0, 0, 0)", ks), ConsistencyLevel.ALL);
 
         // Simulate a peer status that has no row in index_build_status, e.g. from a peer whose write failed or that has not switched to the table yet.
-        int node2 = cluster.get(2).callOnInstance(() -> ClusterMetadata.current().myNodeId().id());
+        int node2 = nodeId(cluster, 2);
         cluster.get(1).runOnInstance(() -> {
-            QueryProcessor.execute(format("DELETE FROM %s.%s WHERE node_id = ? AND keyspace_name = ? AND index_name = ?",
-                                          SchemaConstants.DISTRIBUTED_KEYSPACE_NAME, SystemDistributedKeyspace.INDEX_BUILD_STATUS),
+            QueryProcessor.execute(format("DELETE FROM %s WHERE node_id = ? AND keyspace_name = ? AND index_name = ?", STATUS_TABLE),
                                    org.apache.cassandra.db.ConsistencyLevel.ALL, node2, ks, index);
             IndexStatusManager.instance.peerIndexStatus.computeIfPresent(new NodeId(node2), (id, statuses) -> {
                 Map<String, Index.Status> remaining = new HashMap<>(statuses);
@@ -234,14 +229,14 @@ public class IndexStatusReadWritePathTest extends IndexStatusTestBase
         String query = format("SELECT pk FROM %s.t WHERE a = 0 AND b = 0", ks);
 
         // The failure counts below assume RF 2 at LOCAL_QUORUM.
-        cluster.schemaChange(format("CREATE KEYSPACE %s WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}", ks));
+        cluster.schemaChange(format(CREATE_KEYSPACE, ks, 2));
         cluster.schemaChange(format(CREATE_TABLE, ks));
         executeOnAllCoordinators(query + " ALLOW FILTERING");
         executeOnAllCoordinators(format("SELECT pk FROM %s.t WHERE b = 0 ALLOW FILTERING", ks));
         executeOnAllCoordinators(format("SELECT pk FROM %s.t WHERE a = 0 ALLOW FILTERING", ks));
 
-        cluster.schemaChange(format(CREATE_INDEX, indexA, ks, "a"));
-        cluster.schemaChange(format(CREATE_INDEX, indexB, ks, "b"));
+        cluster.schemaChange(format(CREATE_INDEX, indexA, ks, TABLE, "a"));
+        cluster.schemaChange(format(CREATE_INDEX, indexB, ks, TABLE, "b"));
         for (int observer = 1; observer <= cluster.size(); observer++)
             for (int replica = 1; replica <= cluster.size(); replica++)
                 awaitStatus(cluster, observer, replica, ks, indexA, Index.Status.BUILD_SUCCEEDED);
@@ -276,10 +271,10 @@ public class IndexStatusReadWritePathTest extends IndexStatusTestBase
 
     private static void createKeyspaceWithIndexes(String ks, String... indexesAndColumns)
     {
-        cluster.schemaChange(format(CREATE_KEYSPACE, ks));
+        cluster.schemaChange(format(CREATE_KEYSPACE, ks, 3));
         cluster.schemaChange(format(CREATE_TABLE, ks));
         for (int i = 0; i < indexesAndColumns.length; i += 2)
-            cluster.schemaChange(format(CREATE_INDEX, indexesAndColumns[i], ks, indexesAndColumns[i + 1]));
+            cluster.schemaChange(format(CREATE_INDEX, indexesAndColumns[i], ks, TABLE, indexesAndColumns[i + 1]));
         waitForIndexQueryable(cluster, ks);
         for (IInvokableInstance instance : cluster)
             instance.runOnInstance(() -> WriteProbe.RECORDS.clear());

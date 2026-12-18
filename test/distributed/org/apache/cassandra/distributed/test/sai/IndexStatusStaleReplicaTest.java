@@ -36,16 +36,13 @@ import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.gms.FailureDetector;
 import org.apache.cassandra.index.Index;
-import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.locator.EndpointsForToken;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.SystemDistributedKeyspace;
 import org.apache.cassandra.service.StorageService;
-import org.apache.cassandra.tcm.ClusterMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
-import org.apache.cassandra.utils.FBUtilities;
 
 import static java.lang.String.format;
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
@@ -91,7 +88,7 @@ public class IndexStatusStaleReplicaTest extends IndexStatusTestBase
                     awaitAlive(observer, node, true);
             }
         }
-        cluster.coordinator(1).execute(format("SELECT * FROM %s.%s", SchemaConstants.DISTRIBUTED_KEYSPACE_NAME, SystemDistributedKeyspace.INDEX_BUILD_STATUS), ConsistencyLevel.ALL);
+        cluster.coordinator(1).execute(format("SELECT * FROM %s", STATUS_TABLE), ConsistencyLevel.ALL);
     }
 
     // A reader whose QUORUM poll fails falls back to ONE. If the only live replica of a writer's partition missed the
@@ -132,13 +129,12 @@ public class IndexStatusStaleReplicaTest extends IndexStatusTestBase
 
         // Truncating locally leaves the stale replica without the writer's partition and writes no tombstone that
         // could reach the other replicas.
-        int writerId = cluster.get(roles.writer).callOnInstance(() -> ClusterMetadata.current().myNodeId().id());
+        int writerId = nodeId(cluster, roles.writer);
         cluster.get(roles.stale).runOnInstance(() -> {
             ColumnFamilyStore.getIfExists(SchemaConstants.DISTRIBUTED_KEYSPACE_NAME, SystemDistributedKeyspace.INDEX_BUILD_STATUS)
                              .truncateBlockingWithoutSnapshot();
             assertTrue("Precondition: the stale replica has no copy of the writer's partition",
-                       QueryProcessor.executeInternal(format("SELECT * FROM %s.%s WHERE node_id = ?", SchemaConstants.DISTRIBUTED_KEYSPACE_NAME,
-                                                             SystemDistributedKeyspace.INDEX_BUILD_STATUS), writerId).isEmpty());
+                       QueryProcessor.executeInternal(format("SELECT * FROM %s WHERE node_id = ?", STATUS_TABLE), writerId).isEmpty());
         });
         isolateStaleReplica(roles);
 
@@ -176,7 +172,7 @@ public class IndexStatusStaleReplicaTest extends IndexStatusTestBase
         others.remove(Integer.valueOf(stale));
         int reader = others.get(0);
         int writerNode = writer;
-        int writerId = cluster.get(writer).callOnInstance(() -> ClusterMetadata.current().myNodeId().id());
+        int writerId = nodeId(cluster, writer);
         assertEquals(Index.Status.BUILD_SUCCEEDED, statusOf(cluster, reader, writer, KEYSPACE, index));
 
         // The stale replica keeps BUILD_SUCCEEDED while the others take BUILD_FAILED.
@@ -203,8 +199,7 @@ public class IndexStatusStaleReplicaTest extends IndexStatusTestBase
         cluster.get(writer).shutdown().get();
         cluster.get(writer).startup();
         poll(cluster.get(writer));
-        assertEquals("Precondition: the writer's index is queryable after restarting", Index.Status.BUILD_SUCCEEDED.name(),
-                     cluster.get(writer).callOnInstance(() -> IndexStatusManager.instance.getIndexStatus(FBUtilities.getBroadcastAddressAndPort(), KEYSPACE, index).name()));
+        assertEquals("Precondition: the writer's index is queryable after restarting", Index.Status.BUILD_SUCCEEDED, statusOf(cluster, writer, writer, KEYSPACE, index));
 
         // With every replica back, a retried write could still correct the table.
         // Read at ALL so read repair settles the partition before the reader polls.
@@ -214,8 +209,7 @@ public class IndexStatusStaleReplicaTest extends IndexStatusTestBase
         for (int node : others)
             awaitAlive(writerNode, node, true);
         poll(cluster.get(writer));
-        cluster.coordinator(reader).execute(format("SELECT * FROM %s.%s WHERE node_id = ?", SchemaConstants.DISTRIBUTED_KEYSPACE_NAME, SystemDistributedKeyspace.INDEX_BUILD_STATUS),
-                                            ConsistencyLevel.ALL, writerId);
+        cluster.coordinator(reader).execute(format("SELECT * FROM %s WHERE node_id = ?", STATUS_TABLE), ConsistencyLevel.ALL, writerId);
         poll(cluster.get(reader));
         assertEquals("The table kept the writer's status from before its restart", Index.Status.BUILD_SUCCEEDED, statusOf(cluster, reader, writer, KEYSPACE, index));
     }
@@ -259,7 +253,7 @@ public class IndexStatusStaleReplicaTest extends IndexStatusTestBase
     private static void createIndex(String table, String index)
     {
         cluster.schemaChange(format("CREATE TABLE %s.%s (k int PRIMARY KEY, v int)", KEYSPACE, table));
-        cluster.schemaChange(format("CREATE INDEX %s ON %s.%s (v) USING 'sai'", index, KEYSPACE, table));
+        cluster.schemaChange(format(CREATE_INDEX, index, KEYSPACE, table, "v"));
         cluster.forEach(IndexStatusTestBase::poll);
     }
 
@@ -283,7 +277,7 @@ public class IndexStatusStaleReplicaTest extends IndexStatusTestBase
     // the nodes that replicate the given node's partition of the status table
     private static List<Integer> statusReplicas(int node)
     {
-        int nodeId = cluster.get(node).callOnInstance(() -> ClusterMetadata.current().myNodeId().id());
+        int nodeId = nodeId(cluster, node);
         List<String> addresses = cluster.get(1).callOnInstance(() -> {
             EndpointsForToken replicas = StorageService.instance.getNaturalReplicasForToken(SchemaConstants.DISTRIBUTED_KEYSPACE_NAME, ByteBufferUtil.bytes(nodeId));
             return replicas.endpointList().stream().map(e -> e.getAddress().getHostAddress()).collect(Collectors.toList());
