@@ -478,6 +478,17 @@ public final class SystemDistributedKeyspace
     }
 
     /**
+     * Deletes the whole partition of a node that has left the cluster.
+     *
+     * @throws RequestExecutionException if the write fails at both QUORUM and ONE
+     */
+    public static void removeNodeIndexStatuses(NodeId nodeId)
+    {
+        String query = format("DELETE FROM %s.%s WHERE node_id = ?", SchemaConstants.DISTRIBUTED_KEYSPACE_NAME, INDEX_BUILD_STATUS);
+        executeWithFallback(query, nodeId.id());
+    }
+
+    /**
      * Reads every row of the index status table. Returns an empty map if the read fails or is interrupted.
      */
     public static Map<NodeId, Map<String, Index.Status>> allIndexStatuses()

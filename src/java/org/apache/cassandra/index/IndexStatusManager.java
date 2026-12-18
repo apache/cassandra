@@ -49,6 +49,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.exceptions.ReadFailureException;
+import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.Gossiper;
@@ -64,7 +65,9 @@ import org.apache.cassandra.serializers.MarshalException;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.tcm.ClusterMetadata;
 import org.apache.cassandra.tcm.ClusterMetadataService;
+import org.apache.cassandra.tcm.membership.Directory;
 import org.apache.cassandra.tcm.membership.NodeId;
+import org.apache.cassandra.tcm.membership.NodeState;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.ExecutorUtils;
 import org.apache.cassandra.utils.FBUtilities;
@@ -674,11 +677,16 @@ public class IndexStatusManager
     {
         try
         {
+            Directory directory = ClusterMetadata.current().directory;
             if (!initialized)
             {
                 Map<NodeId, NodeIndexStatuses> all = SystemDistributedKeyspace.readAllIndexStatuses();
                 all.forEach((nodeId, statuses) -> {
-                    if (!nodeId.equals(localNodeId))
+                    if (nodeId.equals(localNodeId))
+                        return;
+                    if (directory.peerState(nodeId) == NodeState.LEFT)
+                        removeDepartedPeer(nodeId);
+                    else
                         applyPeerStatuses(nodeId, statuses);
                 });
                 removePeersMissingFrom(all.keySet());
@@ -693,6 +701,11 @@ public class IndexStatusManager
                 NodeId nodeId = version.getKey();
                 if (nodeId.equals(localNodeId))
                     continue;
+                if (directory.peerState(nodeId) == NodeState.LEFT)
+                {
+                    removeDepartedPeer(nodeId);
+                    continue;
+                }
                 // An older version than the one already applied may arrive from a replica that missed writes.
                 if (!isNewer(version.getValue(), peerVersions.get(nodeId)))
                     continue;
@@ -723,6 +736,20 @@ public class IndexStatusManager
     {
         peerVersions.put(nodeId, statuses.version);
         peerIndexStatus.put(nodeId, statuses.statuses);
+    }
+
+    private void removeDepartedPeer(NodeId nodeId)
+    {
+        peerVersions.remove(nodeId);
+        peerIndexStatus.remove(nodeId);
+        try
+        {
+            SystemDistributedKeyspace.removeNodeIndexStatuses(nodeId);
+        }
+        catch (RequestExecutionException e)
+        {
+            logger.debug("Unable to remove index statuses of departed node {}, will retry: {}", nodeId, e.getMessage());
+        }
     }
 
     private void removePeersMissingFrom(Set<NodeId> present)

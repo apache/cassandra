@@ -41,6 +41,7 @@ import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.schema.SystemDistributedKeyspace;
 import org.apache.cassandra.tcm.ClusterMetadata;
 import org.apache.cassandra.tcm.membership.NodeId;
+import org.apache.cassandra.tcm.membership.NodeState;
 import org.apache.cassandra.utils.FBUtilities;
 
 import static net.bytebuddy.matcher.ElementMatchers.named;
@@ -277,6 +278,34 @@ public class IndexAvailabilityTest extends IndexStatusTestBase
         }
     }
 
+    @Test
+    public void decommissionedNodeStatusPartitionIsRemoved() throws Exception
+    {
+        try (Cluster cluster = init(Cluster.build(3)
+                                           .withConfig(config -> config.with(GOSSIP).with(NETWORK).set("index_status_poll_interval", "1s"))
+                                           .start()))
+        {
+            String ks = "decommission_ks";
+            String cf = "cf1";
+            String index = "cf1_decommission_idx";
+
+            cluster.schemaChange(String.format(CREATE_KEYSPACE, ks, 2));
+            cluster.schemaChange(String.format(CREATE_TABLE, ks, cf));
+            cluster.schemaChange(String.format(CREATE_INDEX, index, ks, cf, "v1"));
+            waitForIndexQueryable(cluster, ks);
+            awaitStatus(cluster, 1, 3, ks, index, Index.Status.BUILD_SUCCEEDED);
+
+            int departed = cluster.get(3).callOnInstance(() -> ClusterMetadata.current().myNodeId().id());
+            cluster.get(3).nodetoolResult("decommission", "--force").asserts().success();
+            assertTrue(cluster.get(1).callOnInstance(() -> ClusterMetadata.current().directory.peerState(new NodeId(departed)) == NodeState.LEFT));
+
+            await().atMost(30, TimeUnit.SECONDS).until(() -> cluster.get(1).callOnInstance(() -> {
+                IndexStatusManager.instance.pollForTesting();
+                return !SystemDistributedKeyspace.readIndexStatusVersions().containsKey(new NodeId(departed))
+                       && !IndexStatusManager.instance.peerIndexStatus.containsKey(new NodeId(departed));
+            }));
+        }
+    }
 
     @Test
     public void verifyMaxSizeIndexTest() throws Exception
