@@ -41,7 +41,6 @@ import com.datastax.driver.core.Row;
 import com.datastax.driver.core.ServerSideTimestampGenerator;
 import com.datastax.driver.core.Session;
 import com.datastax.driver.core.SimpleStatement;
-import com.datastax.driver.core.Statement;
 import com.datastax.driver.core.exceptions.InvalidQueryException;
 import com.datastax.driver.core.exceptions.UnauthorizedException;
 import com.google.common.collect.Sets;
@@ -67,9 +66,22 @@ import org.apache.cassandra.audit.InMemoryAuditLogger;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.ParameterizedClass;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.ast.CreateRole;
+import org.apache.cassandra.cql3.ast.ListPermissions;
+import org.apache.cassandra.cql3.ast.Literal;
+import org.apache.cassandra.cql3.ast.Mutation;
+import org.apache.cassandra.cql3.ast.PermissionManagement;
+import org.apache.cassandra.cql3.ast.Resource;
+import org.apache.cassandra.cql3.ast.RoleMembership;
+import org.apache.cassandra.cql3.ast.Select;
+import org.apache.cassandra.cql3.ast.Statement;
+import org.apache.cassandra.cql3.ast.Symbol;
 import org.apache.cassandra.db.guardrails.Guardrails;
+import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.distributed.test.log.ClusterMetadataTestHelper;
 import org.apache.cassandra.schema.ReplicationParams;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.CassandraDaemon;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -91,6 +103,18 @@ public class AuthorizationStatefulTest extends CQLTester
     private static final String KS = "auth_ks";
     private static final String TBL = "tbl";
     private static final String ISOLATED_TBL = "tbl_isolated";
+    private static final TableMetadata TBL_METADATA = tableMetadata(TBL);
+    private static final TableMetadata ISOLATED_TBL_METADATA = tableMetadata(ISOLATED_TBL);
+    private static final Symbol COL_ID = new Symbol("id", Int32Type.instance);
+    private static final Symbol COL_VAL = new Symbol("val", UTF8Type.instance);
+
+    private static TableMetadata tableMetadata(String name)
+    {
+        return TableMetadata.builder(KS, name)
+                            .addPartitionKeyColumn("id", Int32Type.instance)
+                            .addRegularColumn("val", UTF8Type.instance)
+                            .build();
+    }
     private static final String USER = "alice";
     private static final String PASSWORD = "alice_password";
     private static final String CLEAR_VAL = "sensitive";
@@ -150,12 +174,12 @@ public class AuthorizationStatefulTest extends CQLTester
         resetGrants();
         executeNet("CREATE KEYSPACE IF NOT EXISTS " + KS + " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}");
         executeNet("CREATE TABLE IF NOT EXISTS " + KS + '.' + TBL + " (id int PRIMARY KEY, val text MASKED WITH mask_replace('" + MASKED_VAL + "'))");
-        executeNet("INSERT INTO " + KS + '.' + TBL + " (id, val) VALUES (1, '" + CLEAR_VAL + "')");
-        executeNet("CREATE ROLE IF NOT EXISTS " + ROLE_A + " WITH LOGIN = true AND PASSWORD = '" + PASSWORD + '\'');
-        executeNet("CREATE ROLE IF NOT EXISTS " + ROLE_B + " WITH LOGIN = false");
-        executeNet("CREATE ROLE IF NOT EXISTS " + SU + " WITH SUPERUSER = true AND LOGIN = true AND PASSWORD = '" + PASSWORD + '\'');
+        executeNet(insertVal(TBL_METADATA, 1, CLEAR_VAL));
+        executeNet(CreateRole.builder(ROLE_A).ifNotExists().login(true).password(PASSWORD).build());
+        executeNet(CreateRole.builder(ROLE_B).ifNotExists().login(false).build());
+        executeNet(CreateRole.builder(SU).ifNotExists().superuser(true).login(true).password(PASSWORD).build());
         executeNet("CREATE TABLE IF NOT EXISTS " + KS + '.' + ISOLATED_TBL + " (id int PRIMARY KEY, val text)");
-        executeNet("CREATE ROLE IF NOT EXISTS " + USER + " WITH LOGIN = true AND PASSWORD = '" + PASSWORD + '\'');
+        executeNet(CreateRole.builder(USER).ifNotExists().login(true).password(PASSWORD).build());
     }
 
     @Test
@@ -253,18 +277,18 @@ public class AuthorizationStatefulTest extends CQLTester
         String role = state.rolesGen.next(rs);
         String grantee = state.rolesGen.next(rs);
         boolean legal = state.model.roles.isLegalGrant(grantee, role);
-        String cql = String.format("GRANT %s TO %s;", role, grantee);
+        RoleMembership stmt = RoleMembership.grant(role, grantee);
 
-        return new Property.SimpleCommand<>(cql + (legal ? "" : " (expect rejection)"), s -> {
+        return new Property.SimpleCommand<>(stmt.toCQL() + (legal ? "" : " (expect rejection)"), s -> {
             useSuperUser();
-            if(legal)
+            if (legal)
             {
-                executeNet(cql);
+                executeNet(stmt);
                 s.model.roles.applyGrant(grantee, role);
             }
             else
             {
-                assertRejected(cql);
+                assertRejected(stmt);
             }
         });
     }
@@ -274,26 +298,26 @@ public class AuthorizationStatefulTest extends CQLTester
         String role = state.rolesGen.next(rs);
         String grantee = state.rolesGen.next(rs);
         boolean legal = state.model.roles.isLegalRevoke(grantee, role);
-        String cql = String.format("REVOKE %s FROM %s;", role, grantee);
+        RoleMembership stmt = RoleMembership.revoke(role, grantee);
 
-        return new Property.SimpleCommand<>(cql + (legal ? "" : " (expect rejection)"), s -> {
+        return new Property.SimpleCommand<>(stmt.toCQL() + (legal ? "" : " (expect rejection)"), s -> {
             useSuperUser();
-            if(legal)
+            if (legal)
             {
-                executeNet(cql);
+                executeNet(stmt);
                 s.model.roles.applyRevoke(grantee, role);
             }
             else
             {
-                assertRejected(cql);
+                assertRejected(stmt);
             }
         });
     }
 
-    private void executeAndValidateGrant(State s, String cql, String grantee, Permission perm, IResource resource)
+    private void executeAndValidateGrant(State s, Statement stmt, String grantee, Permission perm, IResource resource)
     {
         boolean alreadyHad = s.model.permissions.get(grantee).hasDirectGrant(perm, resource);
-        ResultSet res = executeNet(cql);
+        ResultSet res = executeNet(stmt);
         if (alreadyHad)
             assertWarningsEquals(res, String.format("Role '%s' was already granted %s on %s", grantee, perm.name(), resource));
         else
@@ -301,10 +325,10 @@ public class AuthorizationStatefulTest extends CQLTester
                        res.getExecutionInfo().getWarnings().isEmpty());
     }
 
-    private void executeAndValidateRevoke(State s, String cql, String grantee, Permission perm, IResource resource)
+    private void executeAndValidateRevoke(State s, Statement stmt, String grantee, Permission perm, IResource resource)
     {
         boolean had = s.model.permissions.get(grantee).hasDirectGrant(perm, resource);
-        ResultSet res = executeNet(cql);
+        ResultSet res = executeNet(stmt);
         if (!had)
             assertWarningsEquals(res, String.format("Role '%s' was not granted %s on %s", grantee, perm.name(), resource));
         else
@@ -317,11 +341,11 @@ public class AuthorizationStatefulTest extends CQLTester
         Permission perm = state.dataPermsGen.next(rs);
         IResource resource = state.dataResourcesGen.next(rs);
         String grantee = state.rolesGen.next(rs);
-        String cql = String.format("GRANT %s ON %s TO %s;", perm.name(), formatTarget(resource), grantee);
+        PermissionManagement stmt = PermissionManagement.grant(perm, resource, grantee);
 
-        return new Property.SimpleCommand<>(cql, s -> {
+        return new Property.SimpleCommand<>(stmt.toCQL(), s -> {
             useSuperUser();
-            executeAndValidateGrant(s, cql, grantee, perm, resource);
+            executeAndValidateGrant(s, stmt, grantee, perm, resource);
             s.model.permissions.get(grantee).grant(perm, resource);
         });
     }
@@ -331,11 +355,11 @@ public class AuthorizationStatefulTest extends CQLTester
         Permission perm = state.dataPermsGen.next(rs);
         IResource resource = state.dataResourcesGen.next(rs);
         String grantee = state.rolesGen.next(rs);
-        String cql = String.format("REVOKE %s ON %s FROM %s;", perm.name(), formatTarget(resource), grantee);
+        PermissionManagement stmt = PermissionManagement.revoke(perm, resource, grantee);
 
-        return new Property.SimpleCommand<>(cql, s -> {
+        return new Property.SimpleCommand<>(stmt.toCQL(), s -> {
             useSuperUser();
-            executeAndValidateRevoke(s, cql, grantee, perm, resource);
+            executeAndValidateRevoke(s, stmt, grantee, perm, resource);
             s.model.permissions.get(grantee).revoke(perm, resource);
         });
     }
@@ -350,17 +374,17 @@ public class AuthorizationStatefulTest extends CQLTester
                                      && resource.hasParent()
                                      && state.model.isEffectiveSuperuser(((RoleResource) resource).getRoleName())
                                      && !state.model.proxySuperuserEnabled;
-        String cql = String.format("GRANT %s ON %s TO %s;", perm.name(), formatTarget(resource), grantee);
+        PermissionManagement stmt = PermissionManagement.grant(perm, resource, grantee);
 
-        return new Property.SimpleCommand<>(cql + (blockedByGuardrail ? " (expect guardrail rejection)" : ""), s -> {
+        return new Property.SimpleCommand<>(stmt.toCQL() + (blockedByGuardrail ? " (expect guardrail rejection)" : ""), s -> {
             useSuperUser();
             if (blockedByGuardrail)
             {
-                assertRejected(cql);
+                assertRejected(stmt);
             }
             else
             {
-                executeAndValidateGrant(s, cql, grantee, perm, resource);
+                executeAndValidateGrant(s, stmt, grantee, perm, resource);
                 s.model.permissions.get(grantee).grant(perm, resource);
             }
         });
@@ -371,11 +395,11 @@ public class AuthorizationStatefulTest extends CQLTester
         Permission perm = state.rolePermsGen.next(rs);
         IResource resource = state.roleResourcesGen.next(rs);
         String grantee = state.rolesGen.next(rs);
-        String cql = String.format("REVOKE %s ON %s FROM %s;", perm.name(), formatTarget(resource), grantee);
+        PermissionManagement stmt = PermissionManagement.revoke(perm, resource, grantee);
 
-        return new Property.SimpleCommand<>(cql, s -> {
+        return new Property.SimpleCommand<>(stmt.toCQL(), s -> {
             useSuperUser();
-            executeAndValidateRevoke(s, cql, grantee, perm, resource);
+            executeAndValidateRevoke(s, stmt, grantee, perm, resource);
             s.model.permissions.get(grantee).revoke(perm, resource);
         });
     }
@@ -384,11 +408,11 @@ public class AuthorizationStatefulTest extends CQLTester
     {
         IResource resource = rs.nextBoolean() ? state.dataResourcesGen.next(rs) : state.roleResourcesGen.next(rs);
         String grantee = state.rolesGen.next(rs);
-        String cql = String.format("GRANT ALL PERMISSIONS ON %s TO %s;", formatTarget(resource), grantee);
+        PermissionManagement stmt = PermissionManagement.grantAll(resource, grantee);
 
-        return new Property.SimpleCommand<>(cql, s -> {
+        return new Property.SimpleCommand<>(stmt.toCQL(), s -> {
             useSuperUser();
-            ResultSet res = executeNet(cql);
+            ResultSet res = executeNet(stmt);
             assertTrue("Expected no client warnings for ALL but got: " + res.getExecutionInfo().getWarnings(),
                        res.getExecutionInfo().getWarnings().isEmpty());
             s.model.permissions.get(grantee).grantAll(resource);
@@ -400,8 +424,8 @@ public class AuthorizationStatefulTest extends CQLTester
         IResource resource = rs.nextBoolean() ? state.dataResourcesGen.next(rs) : state.roleResourcesGen.next(rs);
         String grantee = state.rolesGen.next(rs);
         String caller = (resource instanceof RoleResource && rs.nextBoolean()) ? state.loginRolesGen.next(rs) : null;
-        String cql = String.format("REVOKE ALL PERMISSIONS ON %s FROM %s;", formatTarget(resource), grantee);
-        String label = caller == null ? cql : String.format("Delegated (%s): %s", caller, cql);
+        PermissionManagement stmt = PermissionManagement.revokeAll(resource, grantee);
+        String label = caller == null ? stmt.toCQL() : String.format("Delegated (%s): %s", caller, stmt.toCQL());
 
         return new Property.SimpleCommand<>(label, s -> {
             boolean authorized = true;
@@ -420,9 +444,9 @@ public class AuthorizationStatefulTest extends CQLTester
                     useUser(caller, PASSWORD);
                 else
                     useSuperUser();
-                ResultSet res = executeNet(cql);
+                ResultSet res = executeNet(stmt);
                 if (!authorized)
-                    fail(String.format("Expected UnauthorizedException: %s should not be able to run %s", caller, cql));
+                    fail(String.format("Expected UnauthorizedException: %s should not be able to run %s", caller, stmt.toCQL()));
                 assertTrue("Expected no client warnings for ALL but got: " + res.getExecutionInfo().getWarnings(),
                            res.getExecutionInfo().getWarnings().isEmpty());
                 s.model.permissions.get(grantee).revokeAll(resource, canRevokeProxy);
@@ -430,7 +454,7 @@ public class AuthorizationStatefulTest extends CQLTester
             catch (UnauthorizedException e)
             {
                 if (authorized)
-                    fail(String.format("Unexpected UnauthorizedException for %s running %s: %s", caller, cql, e.getMessage()));
+                    fail(String.format("Unexpected UnauthorizedException for %s running %s: %s", caller, stmt.toCQL(), e.getMessage()));
             }
             finally
             {
@@ -491,7 +515,7 @@ public class AuthorizationStatefulTest extends CQLTester
         String roleName = state.rolesGen.next(rs);
         IResource resource = state.allResourcesGen.next(rs);
 
-        return new Property.SimpleCommand<>("Query effective permissions for " + roleName + " on " + formatTarget(resource), s  -> {
+        return new Property.SimpleCommand<>("Query effective permissions for " + roleName + " on " + Resource.of(resource).toCQL(), s  -> {
            AuthenticatedUser auth = new AuthenticatedUser(roleName);
            assertPermissions(String.format("Permission mismatch for %s on %s", roleName, resource), s.model, auth, resource);
         });
@@ -543,17 +567,17 @@ public class AuthorizationStatefulTest extends CQLTester
     private void assertListPermissions(AuthModel model, String roleName)
     {
         useSuperUser();
-        assertListedRows("LIST ALL PERMISSIONS OF " + roleName, model.expectedListed(roleName, Permission.ALL));
-        assertListedRows("LIST PROXY OF " + roleName, model.expectedListed(roleName, EnumSet.of(Permission.PROXY)));
-        assertListedRows("LIST SELECT OF " + roleName, model.expectedListed(roleName, EnumSet.of(Permission.SELECT)));
+        assertListedRows(ListPermissions.allOf(roleName), model.expectedListed(roleName, Permission.ALL));
+        assertListedRows(ListPermissions.of(Permission.PROXY, roleName), model.expectedListed(roleName, EnumSet.of(Permission.PROXY)));
+        assertListedRows(ListPermissions.of(Permission.SELECT, roleName), model.expectedListed(roleName, EnumSet.of(Permission.SELECT)));
     }
 
-    private void assertListedRows(String cql, Set<List<String>> expected)
+    private void assertListedRows(ListPermissions stmt, Set<List<String>> expected)
     {
         Set<List<String>> actual = new HashSet<>();
-        for (Row r : executeNet(cql))
+        for (Row r : executeNet(stmt))
             actual.add(List.of(r.getString("role"), r.getString("resource"), r.getString("permission")));
-        assertEquals("Mismatch for " + cql, expected, actual);
+        assertEquals("Mismatch for " + stmt.toCQL(), expected, actual);
     }
 
     private static Queue<AuditLogEntry> auditLog()
@@ -572,7 +596,17 @@ public class AuthorizationStatefulTest extends CQLTester
         AuditLogManager.instance.enable(opts);
     }
 
-    private ResultSet executeAudited(Statement stmt, @Nullable String proxyTarget)
+    private static SimpleStatement toDriverStatement(Statement stmt)
+    {
+        return new SimpleStatement(stmt.toCQL(), stmt.binds());
+    }
+
+    private ResultSet executeNet(Statement stmt)
+    {
+        return executeNet(getDefaultVersion(), stmt);
+    }
+
+    private ResultSet executeAudited(com.datastax.driver.core.Statement stmt, @Nullable String proxyTarget)
     {
         if (proxyTarget != null)
             stmt.setOutgoingPayload(Map.of("ProxyExecute", ByteBufferUtil.bytes(proxyTarget),
@@ -583,9 +617,9 @@ public class AuthorizationStatefulTest extends CQLTester
         return session.execute(stmt);
     }
 
-    private ResultSet executeQuery(String cql, @Nullable String proxyTarget)
+    private ResultSet executeQuery(Statement stmt, @Nullable String proxyTarget)
     {
-        return executeAudited(new SimpleStatement(cql), proxyTarget);
+        return executeAudited(toDriverStatement(stmt), proxyTarget);
     }
 
     private void assertAuditIdentity(AuditLogEntry entry, String caller, @Nullable String expectedExecutedAs, @Nullable InetAddress expectedSource)
@@ -621,7 +655,7 @@ public class AuthorizationStatefulTest extends CQLTester
             try
             {
                 useUser(caller, PASSWORD);
-                executeQuery("SELECT val FROM " + KS + '.' + TBL + " WHERE id = 1", target);
+                executeQuery(selectVal(TBL_METADATA, 1), target);
                 fail(String.format("Expected rejection because %s cannot proxy as %s", caller, target));
             }
             catch (InvalidQueryException e)
@@ -658,7 +692,7 @@ public class AuthorizationStatefulTest extends CQLTester
         try
         {
             useUser(caller, PASSWORD);
-            executeQuery("INSERT INTO " + KS + '.' + TBL + " (id, val) VALUES (2, '" + WRITTEN_VAL + "')", proxyTarget);
+            executeQuery(insertVal(TBL_METADATA, 2, WRITTEN_VAL), proxyTarget);
             if (!canModify)
                 fail(String.format("Expected UnauthorizedException because user %s lacks MODIFY on %s", effectiveUser, targetTbl));
             assertSingleAuditEntry(model, caller, expectedExecutedAs, expectedSource, AuditLogEntryType.UPDATE);
@@ -676,8 +710,8 @@ public class AuthorizationStatefulTest extends CQLTester
         if (canModify)
         {
             assertEquals("Proxied write value mismatch!", WRITTEN_VAL,
-                         executeNet("SELECT val FROM " + KS + '.' + TBL + " WHERE id = 2").one().getString("val"));
-            executeNet("DELETE FROM " + KS + '.' + TBL + " WHERE id = 2");
+                         executeNet(selectVal(TBL_METADATA, 2)).one().getString("val"));
+            executeNet(deleteRow(TBL_METADATA, 2));
         }
     }
 
@@ -689,8 +723,8 @@ public class AuthorizationStatefulTest extends CQLTester
         boolean canModifyBoth = model.expectedPermissions(effectiveUser, tbl1).contains(Permission.MODIFY)
                                 && model.expectedPermissions(effectiveUser, tbl2).contains(Permission.MODIFY);
         BatchStatement batch = new BatchStatement();
-        batch.add(new SimpleStatement("INSERT INTO " + KS + '.' + TBL + " (id, val) VALUES (2, '" + WRITTEN_VAL + "')"));
-        batch.add(new SimpleStatement("INSERT INTO " + KS + '.' + ISOLATED_TBL + " (id, val) VALUES (2, '" + WRITTEN_VAL + "')"));
+        batch.add(toDriverStatement(insertVal(TBL_METADATA, 2, WRITTEN_VAL)));
+        batch.add(toDriverStatement(insertVal(ISOLATED_TBL_METADATA, 2, WRITTEN_VAL)));
         try
         {
             useUser(caller, PASSWORD);
@@ -724,17 +758,17 @@ public class AuthorizationStatefulTest extends CQLTester
         }
         if (canModifyBoth)
         {
-            assertEquals(WRITTEN_VAL, executeNet("SELECT val FROM " + KS + '.' + TBL + " WHERE id = 2").one().getString("val"));
-            assertEquals(WRITTEN_VAL, executeNet("SELECT val FROM " + KS + '.' + ISOLATED_TBL + " WHERE id = 2").one().getString("val"));
-            executeNet("DELETE FROM " + KS + '.' + TBL + " WHERE id = 2");
-            executeNet("DELETE FROM " + KS + '.' + ISOLATED_TBL + " WHERE id = 2");
+            assertEquals(WRITTEN_VAL, executeNet(selectVal(TBL_METADATA, 2)).one().getString("val"));
+            assertEquals(WRITTEN_VAL, executeNet(selectVal(ISOLATED_TBL_METADATA, 2)).one().getString("val"));
+            executeNet(deleteRow(TBL_METADATA, 2));
+            executeNet(deleteRow(ISOLATED_TBL_METADATA, 2));
         }
         else
         {
             assertNull("Denied batch should not have written to " + TBL,
-                       executeNet("SELECT val FROM " + KS + '.' + TBL + " WHERE id = 2").one());
+                       executeNet(selectVal(TBL_METADATA, 2)).one());
             assertNull("Denied batch should not have written to " + ISOLATED_TBL,
-                       executeNet("SELECT val FROM " + KS + '.' + ISOLATED_TBL + " WHERE id = 2").one());
+                       executeNet(selectVal(ISOLATED_TBL_METADATA, 2)).one());
         }
     }
 
@@ -749,7 +783,7 @@ public class AuthorizationStatefulTest extends CQLTester
         {
             useUser(caller, PASSWORD);
 
-            ResultSet rs = executeQuery("SELECT val FROM " + KS + '.' + TBL + " WHERE id = 1", proxyTarget);
+            ResultSet rs = executeQuery(selectVal(TBL_METADATA, 1), proxyTarget);
             if (!perms.contains(Permission.SELECT))
                 fail(String.format("Expected UnauthorizedException because user %s lacks SELECT on %s", effectiveUser, targetTbl));
             assertSingleAuditEntry(model, caller, expectedExecutedAs, expectedSource, AuditLogEntryType.SELECT);
@@ -761,7 +795,12 @@ public class AuthorizationStatefulTest extends CQLTester
             boolean canFilterMasked = perms.contains(Permission.SELECT_MASKED) || perms.contains(Permission.UNMASK);
             try
             {
-                ResultSet filterRs = executeQuery("SELECT val FROM " + KS + '.' + TBL + " WHERE val = '" + CLEAR_VAL + "' ALLOW FILTERING", proxyTarget);
+                Select filteredSelect = Select.builder(TBL_METADATA)
+                                              .columnSelection("val")
+                                              .value(COL_VAL, Literal.of(CLEAR_VAL))
+                                              .allowFiltering()
+                                              .build();
+                ResultSet filterRs = executeQuery(filteredSelect, proxyTarget);
                 if (!canFilterMasked)
                     fail(String.format("Expected UnauthorizedException: user %s lacks SELECT_MASKED or UNMASK to filter on masked column", effectiveUser));
 
@@ -801,12 +840,35 @@ public class AuthorizationStatefulTest extends CQLTester
         return effective;
     }
 
-    private void assertRejected(String cql)
+    private static Select selectVal(TableMetadata table, int id)
+    {
+        return Select.builder(table)
+                     .columnSelection("val")
+                     .value(COL_ID, Literal.of(id))
+                     .build();
+    }
+
+    private static Mutation.Insert insertVal(TableMetadata table, int id, String val)
+    {
+        return Mutation.insert(table)
+                       .value(COL_ID, Literal.of(id))
+                       .value(COL_VAL, Literal.of(val))
+                       .build();
+    }
+
+    private static Mutation.Delete deleteRow(TableMetadata table, int id)
+    {
+        return Mutation.delete(table)
+                       .value(COL_ID, Literal.of(id))
+                       .build();
+    }
+
+    private void assertRejected(Statement stmt)
     {
         try
         {
-            executeNet(cql);
-            fail("Expected Cassandra to reject illegal operation: " + cql);
+            executeNet(stmt);
+            fail("Expected Cassandra to reject illegal operation: " + stmt.toCQL());
         }
         catch (InvalidQueryException expected)
         {
@@ -814,44 +876,26 @@ public class AuthorizationStatefulTest extends CQLTester
         }
     }
 
-    private static String formatTarget(IResource res)
-    {
-        if (res instanceof DataResource)
-        {
-            DataResource d = (DataResource) res;
-            return d.isRootLevel() ? "ALL KEYSPACES"
-                                   : d.isKeyspaceLevel() ? "KEYSPACE " + d.getKeyspace()
-                                                         : d.isAllTablesLevel() ? "ALL TABLES IN KEYSPACE " + d.getKeyspace()
-                                                                                : "TABLE " + d.getKeyspace() + '.' + d.getTable();
-        }
-        else if (res instanceof RoleResource)
-        {
-            RoleResource r = (RoleResource) res;
-            return !r.hasParent() ? "ALL ROLES" : "ROLE " + r.getRoleName();
-        }
-        throw new IllegalArgumentException("Unknown resource: " + res);
-    }
-
     private void resetGrants()
     {
         useSuperUser();
         for (String role : ALL_ROLES)
             for (IResource target : ALL_RESOURCES)
-                executeIgnoringInvalid("REVOKE ALL PERMISSIONS ON " + formatTarget(target) + " FROM " + role);
+                executeIgnoringInvalid(PermissionManagement.revokeAll(target, role));
 
         for (String r1 : ALL_ROLES)
             for (String r2 : ALL_ROLES)
                 if (!r1.equals(r2))
-                    executeIgnoringInvalid("REVOKE " + r1 + " FROM " + r2);
+                    executeIgnoringInvalid(RoleMembership.revoke(r1, r2));
 
         auditLog().clear();
     }
 
-    private void executeIgnoringInvalid(String cql)
+    private void executeIgnoringInvalid(Statement stmt)
     {
         try
         {
-            executeNet(cql);
+            executeNet(stmt);
         }
         catch (InvalidQueryException ignored)
         {
