@@ -25,6 +25,9 @@ import javax.annotation.Nullable;
 
 import com.google.common.collect.ImmutableList;
 
+import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.ListType;
+import org.apache.cassandra.db.marshal.LongType;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
@@ -123,23 +126,61 @@ public class VariableSpecifications
         // Use the user name, if there is one
         if (bindMarkerName != null)
         {
-            for (int i = 0; i < bindIndex; i++)
-            {
-                ColumnIdentifier prevName = variableNames.get(i);
-                if (prevName != null && prevName.equals(bindMarkerName))
-                {
-                    ColumnSpecification prevSpec = specs.get(i);
-                    if (prevSpec != null && !prevSpec.type.isCompatibleWith(spec.type))
-                    {
-                        throw new InvalidRequestException(
-                            String.format("Bind variable '%s' is used for columns of incompatible types: %s and %s",
-                                bindMarkerName, prevSpec.type.asCQL3Type(), spec.type.asCQL3Type()));
-                    }
-                }
-            }
+            checkReusedBindMarkerType(bindIndex, bindMarkerName, spec.type);
             spec = new ColumnSpecification(spec.ksName, spec.cfName, bindMarkerName, spec.type);
         }
         specs.set(bindIndex, spec);
+    }
+
+    /**
+     * Checks that a named bind marker used several times in a statement is always used with types that can hold a
+     * common value, as all its occurrences are bound to the same value.
+     * <p>
+     * Markers are not always registered in the order in which they appear in the statement: an INSERT, for example,
+     * registers the markers of its regular columns before those of its primary key columns. The new occurrence is
+     * therefore checked against all the occurrences already registered, whatever their position.
+     */
+    private void checkReusedBindMarkerType(int bindIndex, ColumnIdentifier name, AbstractType<?> type)
+    {
+        for (int i = 0, size = variableNames.size(); i < size; i++)
+        {
+            if (i == bindIndex || !name.equals(variableNames.get(i)))
+                continue;
+
+            ColumnSpecification other = specs.get(i);
+            if (other != null && !canHoldSameValue(type, other.type))
+                throw new InvalidRequestException(String.format("Bind variable '%s' is used for columns of incompatible types: %s and %s",
+                                                                name, other.type.asCQL3Type(), type.asCQL3Type()));
+        }
+    }
+
+    /**
+     * Checks if a single value can be bound to markers of the 2 specified types.
+     */
+    private static boolean canHoldSameValue(AbstractType<?> a, AbstractType<?> b)
+    {
+        a = toValueType(a);
+        b = toValueType(b);
+        return a.isValueCompatibleWith(b) || b.isValueCompatibleWith(a);
+    }
+
+    /**
+     * Strips from the type what has no impact on the values that can be bound to a marker: the clustering order,
+     * whether a collection or a UDT is frozen, and whether the column is a counter (counter updates bind a bigint).
+     * <p>
+     * The marker of an IN restriction on a clustering column is a list of the type of the column, so the clustering
+     * order is stripped from the elements of a list too.
+     */
+    private static AbstractType<?> toValueType(AbstractType<?> type)
+    {
+        type = type.unwrap();
+        if (type instanceof ListType)
+        {
+            AbstractType<?> elements = ((ListType<?>) type).getElementsType();
+            if (elements.isReversed())
+                type = ListType.getInstance(elements.unwrap(), false);
+        }
+        return type.isCounter() ? LongType.instance : type.freeze();
     }
 
     @Override
