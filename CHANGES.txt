@@ -1,4 +1,5 @@
 4.0.22
+ * Make the full query log write only a batch value's readable bytes and leave its buffer unchanged (CASSANDRA-21977)
  * Remove the previous owner of vnode tokens when a newer node takes all of them (CASSANDRA-21933)
  * Release the buffers of a multi-frame native protocol request once it is processed (CASSANDRA-21884)
  * Fix handling of native protocol errors (CASSANDRA-21956)

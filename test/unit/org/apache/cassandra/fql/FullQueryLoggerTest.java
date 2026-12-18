@@ -19,6 +19,7 @@ package org.apache.cassandra.fql;
 
 import java.io.File;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -59,6 +60,7 @@ import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.utils.ObjectSizes;
 import org.apache.cassandra.utils.binlog.BinLogTest;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -502,8 +504,66 @@ public class FullQueryLoggerTest extends CQLTester
         assertRoundTripBatch(null);
     }
 
+    @Test
+    public void testLoggingBatchLogsOnlyValueBytesAndKeepsByteOrder() throws Exception
+    {
+        configureFQL();
+        ByteBuffer heapValue = ByteBuffer.wrap(new byte[]{ 0x11 });
+        ByteBuffer directValue = ByteBuffer.allocateDirect(2);
+        directValue.put(0, (byte) 0x21);
+        directValue.put(1, (byte) 0x22);
+        ByteBuffer slicedHeapValue = ByteBuffer.wrap(new byte[]{ 0x7f, 0x31, 0x32 }, 1, 2).slice();
+        ByteBuffer positionedHeapValue = positionedValue(ByteBuffer.allocate(4), 0x41, 0x42);
+        ByteBuffer positionedDirectValue = positionedValue(ByteBuffer.allocateDirect(4), 0x51, 0x52);
+        logBatch(Type.UNLOGGED,
+                 Arrays.asList("foo1", "foo2"),
+                 Arrays.asList(Arrays.asList(heapValue, directValue, slicedHeapValue,
+                                             positionedHeapValue, positionedDirectValue),
+                               Collections.emptyList()),
+                 QueryOptions.DEFAULT,
+                 queryState(),
+                 1);
+
+        Util.spinAssertEquals(true, () ->
+        {
+            try (ChronicleQueue queue = SingleChronicleQueueBuilder.single(tempDir.toFile())
+                                                                   .rollCycle(RollCycles.TEST_SECONDLY)
+                                                                   .build())
+            {
+                return queue.createTailer().readingDocument().isPresent();
+            }
+        }, 60);
+
+        assertEquals(ByteOrder.BIG_ENDIAN, heapValue.order());
+        assertEquals(ByteOrder.BIG_ENDIAN, directValue.order());
+        assertEquals(ByteOrder.BIG_ENDIAN, slicedHeapValue.order());
+        assertEquals(ByteOrder.BIG_ENDIAN, positionedHeapValue.order());
+        assertEquals(ByteOrder.BIG_ENDIAN, positionedDirectValue.order());
+        assertRoundTripBatch(null, Arrays.asList(new byte[]{ 0x11 },
+                                                 new byte[]{ 0x21, 0x22 },
+                                                 new byte[]{ 0x31, 0x32 },
+                                                 new byte[]{ 0x41, 0x42 },
+                                                 new byte[]{ 0x51, 0x52 }));
+    }
+
+    // Fills a 4 byte buffer with 0x7f, first, second, 0x7e and narrows it to the middle two bytes.
+    private static ByteBuffer positionedValue(ByteBuffer buffer, int first, int second)
+    {
+        buffer.put(0, (byte) 0x7f);
+        buffer.put(1, (byte) first);
+        buffer.put(2, (byte) second);
+        buffer.put(3, (byte) 0x7e);
+        buffer.position(1);
+        buffer.limit(3);
+        return buffer;
+    }
 
     private void assertRoundTripBatch(@Nullable String keyspace)
+    {
+        assertRoundTripBatch(keyspace, Arrays.asList(new byte[1], new byte[2]));
+    }
+
+    private void assertRoundTripBatch(@Nullable String keyspace, List<byte[]> expectedFirstValues)
     {
         try (ChronicleQueue queue = SingleChronicleQueueBuilder.single(tempDir.toFile()).rollCycle(RollCycles.TEST_SECONDLY).build())
         {
@@ -530,9 +590,11 @@ public class FullQueryLoggerTest extends CQLTester
                 assertEquals("foo2", in.text());
                 in = wire.read(VALUES);
                 assertEquals(2, in.int32());
-                assertEquals(2, in.int32());
-                assertTrue(Arrays.equals(new byte[1], in.bytes()));
-                assertTrue(Arrays.equals(new byte[2], in.bytes()));
+                assertEquals(expectedFirstValues.size(), in.int32());
+                for (byte[] expected : expectedFirstValues)
+                {
+                    assertArrayEquals(expected, in.bytes());
+                }
                 assertEquals(0, in.int32());
             }));
         }
