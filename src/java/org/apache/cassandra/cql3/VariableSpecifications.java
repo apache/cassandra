@@ -17,9 +17,14 @@
  */
 package org.apache.cassandra.cql3;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import javax.annotation.Nullable;
 
@@ -40,6 +45,9 @@ public class VariableSpecifications
     private final ColumnMetadata[] targetColumns;
     // TODO (desired): this is an ugly way to figure out which sub statement we're using as a key in transactions, but path of least resistance...
     private @Nullable Object[] targetOwners;
+    // The distinct types bound so far to each of the named markers used more than once in the statement. Computed when
+    // the first named marker is added, and empty if no name is reused.
+    private @Nullable Map<ColumnIdentifier, List<AbstractType<?>>> reusedMarkerTypes;
 
     public VariableSpecifications(List<ColumnIdentifier> variableNames)
     {
@@ -126,7 +134,7 @@ public class VariableSpecifications
         // Use the user name, if there is one
         if (bindMarkerName != null)
         {
-            checkReusedBindMarkerType(bindIndex, bindMarkerName, spec.type);
+            checkReusedBindMarkerType(bindMarkerName, spec.type);
             spec = new ColumnSpecification(spec.ksName, spec.cfName, bindMarkerName, spec.type);
         }
         specs.set(bindIndex, spec);
@@ -137,21 +145,45 @@ public class VariableSpecifications
      * common value, as all its occurrences are bound to the same value.
      * <p>
      * Markers are not always registered in the order in which they appear in the statement: an INSERT, for example,
-     * registers the markers of its regular columns before those of its primary key columns. The new occurrence is
-     * therefore checked against all the occurrences already registered, whatever their position.
+     * registers the markers of its regular columns before those of its primary key columns. The new type is therefore
+     * checked against the types of all the occurrences already registered, whatever their position. It is checked
+     * against each of them because the compatibility is not transitive: a blob can hold the same value as an int or
+     * as a text, but an int and a text cannot hold the same value.
      */
-    private void checkReusedBindMarkerType(int bindIndex, ColumnIdentifier name, AbstractType<?> type)
+    private void checkReusedBindMarkerType(ColumnIdentifier name, AbstractType<?> type)
     {
-        for (int i = 0, size = variableNames.size(); i < size; i++)
-        {
-            if (i == bindIndex || !name.equals(variableNames.get(i)))
-                continue;
+        if (reusedMarkerTypes == null)
+            reusedMarkerTypes = findReusedMarkers();
 
-            ColumnSpecification other = specs.get(i);
-            if (other != null && !canHoldSameValue(type, other.type))
+        List<AbstractType<?>> types = reusedMarkerTypes.get(name);
+        if (types == null)
+            return;
+
+        for (AbstractType<?> other : types)
+        {
+            if (!canHoldSameValue(type, other))
                 throw new InvalidRequestException(String.format("Bind variable '%s' is used for columns of incompatible types: %s and %s",
-                                                                name, other.type.asCQL3Type(), type.asCQL3Type()));
+                                                                name, other.asCQL3Type(), type.asCQL3Type()));
         }
+
+        if (!types.contains(type))
+            types.add(type);
+    }
+
+    /**
+     * Returns the names of the markers used more than once in the statement, each with an empty list of types, in a
+     * single pass over the markers. A statement that does not reuse any name gets the shared empty map.
+     */
+    private Map<ColumnIdentifier, List<AbstractType<?>>> findReusedMarkers()
+    {
+        Set<ColumnIdentifier> names = new HashSet<>();
+        Map<ColumnIdentifier, List<AbstractType<?>>> reused = new HashMap<>();
+        for (ColumnIdentifier name : variableNames)
+        {
+            if (name != null && !names.add(name))
+                reused.computeIfAbsent(name, n -> new ArrayList<>(1));
+        }
+        return reused.isEmpty() ? Collections.emptyMap() : reused;
     }
 
     /**

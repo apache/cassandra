@@ -301,6 +301,45 @@ public class PreparedStatementTest extends CQLTester
         assertPrepareSucceeds("INSERT INTO %s (id, col_text, col_int) VALUES (?, ?, ?)");
     }
 
+    /**
+     * CASSANDRA-17693: The compatibility of the types is not transitive. A blob can hold the same value as an int or
+     * as a text, so a type must be checked against all the types already bound to the marker and not only the first.
+     */
+    @Test
+    public void testReusedNamedBindVariableWithNonTransitiveCompatibility() throws Throwable
+    {
+        createTable("CREATE TABLE %s (id int PRIMARY KEY, col_blob blob, col_int int, col_text text)");
+
+        assertPrepareSucceeds("INSERT INTO %s (id, col_blob, col_int) VALUES (:id, :a, :a)");
+        assertPrepareSucceeds("INSERT INTO %s (id, col_blob, col_text) VALUES (:id, :a, :a)");
+
+        assertPrepareRejectsReuseOf("a", "INSERT INTO %s (id, col_blob, col_int, col_text) VALUES (:id, :a, :a, :a)");
+        assertPrepareRejectsReuseOf("a", "INSERT INTO %s (id, col_blob, col_text, col_int) VALUES (:id, :a, :a, :a)");
+        assertPrepareRejectsReuseOf("a", "INSERT INTO %s (id, col_int, col_blob, col_text) VALUES (:id, :a, :a, :a)");
+        assertPrepareRejectsReuseOf("a", "INSERT INTO %s (id, col_int, col_text, col_blob) VALUES (:id, :a, :a, :a)");
+        assertPrepareRejectsReuseOf("a", "INSERT INTO %s (id, col_text, col_blob, col_int) VALUES (:id, :a, :a, :a)");
+        assertPrepareRejectsReuseOf("a", "INSERT INTO %s (id, col_text, col_int, col_blob) VALUES (:id, :a, :a, :a)");
+    }
+
+    /**
+     * CASSANDRA-17693: The statements of a batch share their bind markers, so the check applies across them.
+     */
+    @Test
+    public void testReusedNamedBindVariableAcrossBatchStatements() throws Throwable
+    {
+        createTable("CREATE TABLE %s (id int PRIMARY KEY, col_text text, col_int int)");
+
+        assertPrepareRejectsReuseOf("a", "BEGIN BATCH " +
+                                         "UPDATE %1$s SET col_text = :a WHERE id = :id; " +
+                                         "UPDATE %1$s SET col_int = :a WHERE id = :id; " +
+                                         "APPLY BATCH");
+
+        assertPrepareSucceeds("BEGIN BATCH " +
+                              "UPDATE %1$s SET col_int = :a WHERE id = :id; " +
+                              "INSERT INTO %1$s (id, col_int) VALUES (:id, :a); " +
+                              "APPLY BATCH");
+    }
+
     private void assertPrepareSucceeds(String query)
     {
         ResultMessage.Prepared prepared = QueryProcessor.instance.prepare(formatQuery(query), ClientState.forInternalCalls());
