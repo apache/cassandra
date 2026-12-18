@@ -29,15 +29,10 @@ import org.awaitility.Awaitility;
 import org.junit.Test;
 
 import org.apache.cassandra.distributed.Cluster;
-import org.apache.cassandra.distributed.api.IInvokableInstance;
-import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.gms.FailureDetector;
 import org.apache.cassandra.index.Index;
-import org.apache.cassandra.index.IndexStatusManager;
-import org.apache.cassandra.index.SecondaryIndexManager;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.Verb;
-import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.SystemDistributedKeyspace;
 import org.apache.cassandra.tcm.ClusterMetadata;
@@ -48,7 +43,7 @@ import static org.apache.cassandra.distributed.api.Feature.NETWORK;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
-public class IndexStatusStaleReplicaTest extends TestBaseImpl
+public class IndexStatusStaleReplicaTest extends IndexStatusTestBase
 {
     private static final String TABLE = "t";
     private static final String INDEX = "v_idx";
@@ -65,7 +60,7 @@ public class IndexStatusStaleReplicaTest extends TestBaseImpl
         {
             cluster.schemaChange(format("CREATE TABLE %s.%s (k int PRIMARY KEY, v int)", KEYSPACE, TABLE));
             cluster.schemaChange(format("CREATE INDEX %s ON %s.%s (v) USING 'sai'", INDEX, KEYSPACE, TABLE));
-            pollAll(cluster);
+            cluster.forEach(IndexStatusTestBase::poll);
 
             // A writer, a reader that is not a replica of the writer's partition, and one of its replicas to isolate.
             int writer = -1, reader = -1;
@@ -89,16 +84,16 @@ public class IndexStatusStaleReplicaTest extends TestBaseImpl
             List<Integer> others = new ArrayList<>(replicas);
             others.remove(Integer.valueOf(stale));
 
-            assertEquals(Index.Status.BUILD_SUCCEEDED.name(), statusOf(cluster, reader, writer));
+            assertEquals(Index.Status.BUILD_SUCCEEDED, statusOf(cluster, reader, writer, KEYSPACE, INDEX));
 
             // The stale replica misses the writer's failure. Hints are off, so it never receives it.
             cluster.get(stale).shutdown().get();
             awaitAlive(cluster, reader, stale, false);
             awaitAlive(cluster, writer, stale, false);
-            setQueryable(cluster.get(writer), false);
+            markIndexFailed(cluster.get(writer), KEYSPACE, TABLE, INDEX);
             poll(cluster.get(writer));
             poll(cluster.get(reader));
-            assertEquals("Precondition: the reader sees the failure through QUORUM", Index.Status.BUILD_FAILED.name(), statusOf(cluster, reader, writer));
+            assertEquals("Precondition: the reader sees the failure through QUORUM", Index.Status.BUILD_FAILED, statusOf(cluster, reader, writer, KEYSPACE, INDEX));
 
             // The stale replica's own first poll would read at QUORUM and repair itself. Dropping its read requests
             // makes those reads fall back to ONE, which it serves locally.
@@ -114,7 +109,7 @@ public class IndexStatusStaleReplicaTest extends TestBaseImpl
             }
 
             poll(cluster.get(reader));
-            assertEquals("The reader went back to the stale replica's older status", Index.Status.BUILD_FAILED.name(), statusOf(cluster, reader, writer));
+            assertEquals("The reader went back to the stale replica's older status", Index.Status.BUILD_FAILED, statusOf(cluster, reader, writer, KEYSPACE, INDEX));
         }
     }
 
@@ -129,34 +124,6 @@ public class IndexStatusStaleReplicaTest extends TestBaseImpl
         while (matcher.find())
             replicas.add(Integer.parseInt(matcher.group(1)));
         return replicas;
-    }
-
-    private static void setQueryable(IInvokableInstance node, boolean queryable)
-    {
-        node.runOnInstance(() -> {
-            SecondaryIndexManager sim = Schema.instance.getKeyspaceInstance(KEYSPACE).getColumnFamilyStore(TABLE).indexManager;
-            Index index = sim.getIndexByName(INDEX);
-            if (queryable)
-                sim.makeIndexQueryable(index, Index.Status.BUILD_SUCCEEDED);
-            else
-                sim.makeIndexNonQueryable(index, Index.Status.BUILD_FAILED);
-        });
-    }
-
-    private static void pollAll(Cluster cluster)
-    {
-        cluster.forEach(IndexStatusStaleReplicaTest::poll);
-    }
-
-    private static void poll(IInvokableInstance node)
-    {
-        node.runOnInstance(() -> IndexStatusManager.instance.pollForTesting());
-    }
-
-    private static String statusOf(Cluster cluster, int observer, int node)
-    {
-        InetSocketAddress address = cluster.get(node).broadcastAddress();
-        return cluster.get(observer).callOnInstance(() -> IndexStatusManager.instance.getIndexStatus(InetAddressAndPort.getByAddress(address), KEYSPACE, INDEX).name());
     }
 
     private static void awaitAlive(Cluster cluster, int observer, int node, boolean alive)
