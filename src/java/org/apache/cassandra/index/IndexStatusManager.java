@@ -298,7 +298,8 @@ public class IndexStatusManager
                 return;
             }
 
-            Map<String, Index.Status> statusMap = peerIndexStatus.computeIfAbsent(localNodeId, k -> new ConcurrentHashMap<>());
+            // Statuses set before this node had an id are older than this one, so apply them first.
+            Map<String, Index.Status> statusMap = adoptPendingLocalStatuses(localNodeId);
             Index.Status previous = status == Index.Status.DROPPED ? statusMap.remove(keyspaceIndex)
                                                                    : statusMap.put(keyspaceIndex, status);
             if (shouldWriteToIndexTables(metadata))
@@ -611,8 +612,7 @@ public class IndexStatusManager
             publishLocalIndexStatus(statusMap);
     }
 
-    @GuardedBy("this")
-    private Map<String, Index.Status> adoptPendingLocalStatuses(NodeId localNodeId)
+    private synchronized Map<String, Index.Status> adoptPendingLocalStatuses(NodeId localNodeId)
     {
         Map<String, Index.Status> statusMap = peerIndexStatus.computeIfAbsent(localNodeId, k -> new ConcurrentHashMap<>());
         statusMap.putAll(pendingLocalStatuses);
@@ -622,11 +622,7 @@ public class IndexStatusManager
 
     private void republishToTable(NodeId localNodeId)
     {
-        Map<String, Index.Status> localStatuses;
-        synchronized (this)
-        {
-            localStatuses = new HashMap<>(adoptPendingLocalStatuses(localNodeId));
-        }
+        Map<String, Index.Status> localStatuses = new HashMap<>(adoptPendingLocalStatuses(localNodeId));
 
         try
         {

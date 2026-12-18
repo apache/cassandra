@@ -47,6 +47,7 @@ import org.apache.cassandra.tcm.ClusterMetadataService;
 import org.apache.cassandra.tcm.Epoch;
 import org.apache.cassandra.tcm.StubClusterMetadataService;
 import org.apache.cassandra.tcm.membership.Directory;
+import org.apache.cassandra.tcm.membership.NodeId;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 
@@ -135,6 +136,48 @@ public class IndexStatusManagerGossipModeNodeIdTest extends CQLTester
                    SystemDistributedKeyspace.readNodeIndexStatuses(afterRestart.myNodeId()).statuses.containsKey(KS + '.' + INDEX));
         assertEquals(Index.Status.BUILD_FAILED, IndexStatusManager.instance.getIndexStatus(node2, KS, INDEX));
         assertNotEquals(Index.Status.BUILD_FAILED, IndexStatusManager.instance.getIndexStatus(node3, KS, INDEX));
+    }
+
+    // Statuses set before this node has an id wait for the first poll cycle. A status set after registration but before
+    // that cycle is newer, so adopting the waiting statuses must not overwrite it.
+    @Test
+    public void statusSetAfterRegistrationIsNotOverwrittenByEarlierStatus()
+    {
+        String index = "pending_idx";
+        ClusterMetadata real = ClusterMetadata.current();
+        NodeId self = real.myNodeId();
+        InetAddressAndPort selfAddress = FBUtilities.getBroadcastAddressAndPort();
+        ClusterMetadata unregistered = withDirectory(real, Directory.EMPTY, Epoch.UPGRADE_GOSSIP);
+
+        StubClusterMetadataService stub = StubClusterMetadataService.forTesting(withDirectory(real, Directory.EMPTY, Epoch.EMPTY));
+        original = ClusterMetadataService.unsetInstance();
+        ClusterMetadataService.setInstance(stub);
+        try
+        {
+            // Before registration, as on a node's first start. The poll leaves table mode, so the next cycle switches back.
+            stub.setMetadata(unregistered);
+            assertEquals(NodeId.UNREGISTERED, ClusterMetadata.current().myNodeId());
+            IndexStatusManager.instance.pollForTesting();
+            IndexStatusManager.instance.propagateLocalIndexStatus(KS, index, Index.Status.FULL_REBUILD_STARTED);
+
+            // Registered, but the first poll cycle has not run yet. The index finishes building.
+            stub.setMetadata(real);
+            IndexStatusManager.instance.propagateLocalIndexStatus(KS, index, Index.Status.BUILD_SUCCEEDED);
+
+            // The first cycle adopts the statuses set before registration and republishes.
+            IndexStatusManager.instance.pollForTesting();
+
+            // The table and in-memory statuses should agree:
+            assertEquals(Index.Status.BUILD_SUCCEEDED, IndexStatusManager.instance.getIndexStatus(selfAddress, KS, index));
+            assertEquals(Index.Status.BUILD_SUCCEEDED, SystemDistributedKeyspace.readNodeIndexStatuses(self).statuses.get(KS + '.' + index));
+        }
+        finally
+        {
+            Map<String, Index.Status> local = IndexStatusManager.instance.peerIndexStatus.get(self);
+            if (local != null)
+                local.remove(KS + '.' + index);
+            QueryProcessor.executeInternal(format("DELETE FROM %s.%s WHERE node_id = ?", SchemaConstants.DISTRIBUTED_KEYSPACE_NAME, SystemDistributedKeyspace.INDEX_BUILD_STATUS), self.id());
+        }
     }
 
     // The directory decides NodeIds and versions. The real placements keep table reads and writes on this node.
