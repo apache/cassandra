@@ -177,7 +177,6 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.Vector;
 import java.util.WeakHashMap;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -279,8 +278,6 @@ public final class UDFSandboxPolicy
     }
 
     private final Map<String, Entry> entries;
-    private final Map<String, Boolean> methodCache = new ConcurrentHashMap<>();
-    private final Map<String, Boolean> fieldCache = new ConcurrentHashMap<>();
 
     private UDFSandboxPolicy(boolean extraInsecure)
     {
@@ -451,19 +448,6 @@ public final class UDFSandboxPolicy
      */
     public boolean isMethodAllowed(String owner, String name, String desc)
     {
-        return methodCache.computeIfAbsent(owner + '.' + name + desc, k -> computeMethodAllowed(owner, name, desc));
-    }
-
-    /**
-     * @return true if UDF code may read the field {@code owner.name} with descriptor {@code desc}
-     */
-    public boolean isFieldAllowed(String owner, String name, String desc)
-    {
-        return fieldCache.computeIfAbsent(owner + '.' + name + ':' + desc, k -> computeFieldAllowed(owner, name, desc));
-    }
-
-    private boolean computeMethodAllowed(String owner, String name, String desc)
-    {
         Entry entry = entries.get(owner);
         if (entry == null || entry.excludes(name))
             return false;
@@ -481,32 +465,9 @@ public final class UDFSandboxPolicy
     }
 
     /**
-     * {@code desc} is a method descriptor or a field descriptor.
-     * @return the internal name of the declaring class, or null if the owner is not listed or has no such member
+     * @return true if UDF code may read the field {@code owner.name} with descriptor {@code desc}
      */
-    @VisibleForTesting
-    String declaringClass(String owner, String name, String desc)
-    {
-        Entry entry = entries.get(owner);
-        if (entry == null)
-            return null;
-        if (desc.startsWith("("))
-        {
-            Executable member = findMethod(entry.type, name, desc);
-            return member == null ? null : Type.getInternalName(member.getDeclaringClass());
-        }
-        try
-        {
-            Field field = entry.type.getField(name);
-            return Type.getDescriptor(field.getType()).equals(desc) ? Type.getInternalName(field.getDeclaringClass()) : null;
-        }
-        catch (NoSuchFieldException e)
-        {
-            return null;
-        }
-    }
-
-    private boolean computeFieldAllowed(String owner, String name, String desc)
+    public boolean isFieldAllowed(String owner, String name, String desc)
     {
         Entry entry = entries.get(owner);
         if (entry == null || entry.excludes(name) || !isTypeAllowed(Type.getType(desc)))
@@ -538,7 +499,8 @@ public final class UDFSandboxPolicy
         return owner.kind == Kind.ALL; // such as AbstractStringBuilder
     }
 
-    private static Executable findMethod(Class<?> owner, String name, String desc)
+    @VisibleForTesting
+    static Executable findMethod(Class<?> owner, String name, String desc)
     {
         if (INIT.equals(name))
         {
