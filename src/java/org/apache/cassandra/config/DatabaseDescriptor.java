@@ -1256,6 +1256,9 @@ public class DatabaseDescriptor
         if (conf.cms_reconfiguration_wait_timeout.toMilliseconds() <= 0)
             throw new ConfigurationException("cms_reconfiguration_wait_timeout must be positive, but was " + conf.cms_reconfiguration_wait_timeout, false);
 
+        if (conf.index_status_poll_interval.toSeconds() <= 0)
+            throw new ConfigurationException("index_status_poll_interval must be positive, but was " + conf.index_status_poll_interval, false);
+
         if (conf.native_transport_min_backoff_on_queue_overload.toMilliseconds() <= 0)
             throw new ConfigurationException(" be positive");
 
@@ -4976,6 +4979,11 @@ public class DatabaseDescriptor
     public static void setDefaultSecondaryIndexEnabled(boolean enabled)
     {
         conf.default_secondary_index_enabled = enabled;
+    }
+
+    public static long getIndexStatusPollIntervalSeconds()
+    {
+        return conf.index_status_poll_interval.toSeconds();
     }
 
     public static boolean isTransientReplicationEnabled()
