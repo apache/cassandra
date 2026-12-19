@@ -22,10 +22,12 @@ import org.apache.commons.lang3.builder.ToStringStyle;
 
 import org.apache.cassandra.audit.AuditLogContext;
 import org.apache.cassandra.audit.AuditLogEntryType;
+import org.apache.cassandra.auth.Roles;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.RoleName;
 import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestValidationException;
+import org.apache.cassandra.exceptions.UnauthorizedException;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.transport.messages.ResultMessage;
 
@@ -34,6 +36,18 @@ public class GrantRoleStatement extends RoleManagementStatement
     public GrantRoleStatement(RoleName name, RoleName grantee)
     {
         super(name, grantee);
+    }
+
+    @Override
+    public void authorize(ClientState state) throws UnauthorizedException
+    {
+        super.authorize(state);
+
+        if (state.getUser().isSuper())
+            return;
+
+        if (DatabaseDescriptor.getRoleManager().isExistingRole(role) && Roles.hasSuperuserStatus(role))
+            throw new UnauthorizedException("Only superusers can grant a role with superuser status");
     }
 
     public ResultMessage execute(ClientState state) throws RequestValidationException, RequestExecutionException
