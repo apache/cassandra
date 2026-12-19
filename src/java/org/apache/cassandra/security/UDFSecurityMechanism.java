@@ -48,7 +48,7 @@ public enum UDFSecurityMechanism
     static final int FIRST_JDK_WITHOUT_SECURITY_MANAGER = 24;
     static final String AUTO = "auto";
 
-    private static volatile UDFSecurityMechanism current;
+    private static UDFSecurityMechanism current;
     private static boolean installed;
 
     public final String value;
@@ -95,22 +95,11 @@ public enum UDFSecurityMechanism
      * @return the mechanism of this JVM, resolved on first use from the system property and the Java version
      * @throws ConfigurationException if the property is invalid for this JVM
      */
-    public static UDFSecurityMechanism current()
+    public static synchronized UDFSecurityMechanism current()
     {
-        UDFSecurityMechanism mechanism = current;
-        if (mechanism == null)
-        {
-            synchronized (UDFSecurityMechanism.class)
-            {
-                mechanism = current;
-                if (mechanism == null)
-                {
-                    mechanism = resolve(UDF_SECURITY_MECHANISM.getString(), Runtime.version().feature());
-                    current = mechanism;
-                }
-            }
-        }
-        return mechanism;
+        if (current == null)
+            current = resolve(UDF_SECURITY_MECHANISM.getString(), Runtime.version().feature());
+        return current;
     }
 
     /**
@@ -120,19 +109,12 @@ public enum UDFSecurityMechanism
     {
         if (installed)
             return;
-        install(current(), ThreadAwareSecurityManager::install);
-        LoggingSupportFactory.getLoggingSupport().onStartup();
-        installed = true;
-    }
-
-    @VisibleForTesting
-    static void install(UDFSecurityMechanism mechanism, Runnable securityManagerInstaller)
-    {
+        UDFSecurityMechanism mechanism = current();
         if (mechanism == SECURITY_MANAGER)
         {
             try
             {
-                securityManagerInstaller.run();
+                ThreadAwareSecurityManager.install();
             }
             catch (UnsupportedOperationException | SecurityException e)
             {
@@ -142,9 +124,8 @@ public enum UDFSecurityMechanism
                                                                "or set %s=%s.", e, UDF_SECURITY_MECHANISM.getKey(), BYTECODE.value), e);
             }
         }
-        if (AUTO.equals(normalize(UDF_SECURITY_MECHANISM.getString())))
-            logger.info("Using the {} UDF sandbox, the default on Java {}", mechanism.value, Runtime.version().feature());
-        else
-            logger.info("Using the {} UDF sandbox", mechanism.value);
+        logger.info("Using the {} UDF sandbox", mechanism.value);
+        LoggingSupportFactory.getLoggingSupport().onStartup();
+        installed = true;
     }
 }

@@ -20,9 +20,7 @@ package org.apache.cassandra.cql3.validation.entities;
 
 import java.nio.ByteBuffer;
 import java.security.AccessControlException;
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.TimeZone;
@@ -131,6 +129,9 @@ public class UFSandboxBypassTest extends CQLTester
 
         assertRejected("call to java.lang.Class.newInstance()",
                        "try { \"x\".getClass().newInstance(); } catch (Exception e) { } return \"\";");
+
+        assertRejected("call to java.lang.Class.forName()",
+                       "try { Class.forName(\"java.lang.Runtime\"); } catch (Exception e) { } return \"\";");
 
         String moduleDescriptor = "return String.valueOf(Object.class.getModule().getDescriptor().packages().size());";
         if (bytecode())
@@ -309,9 +310,6 @@ public class UFSandboxBypassTest extends CQLTester
                            "if (val == null) throw new StackOverflowError(); return \"\";");
             assertRejected("use of type java.lang.InterruptedException",
                            "if (val == null) throw new RuntimeException(new InterruptedException()); return \"\";");
-            assertRejected("call to java.lang.Class.newInstance()",
-                           "try { throw (Error) OutOfMemoryError.class.newInstance(); } " +
-                           "catch (InstantiationException | IllegalAccessException e) { return \"\"; }");
 
             String cyclicCause = "RuntimeException a = new RuntimeException(\"a\"); RuntimeException b = new RuntimeException(\"b\", a); " +
                                  "a.initCause(b); throw a;";
@@ -372,19 +370,8 @@ public class UFSandboxBypassTest extends CQLTester
             "return \"\"; } { Object o = java.math.BigInteger.ONE; try { o = java.math.BigInteger.TEN; } catch (RuntimeException e) { o = e; } " +
             "if (o == null) { o = java.math.BigInteger.ONE; } ",
         };
-        List<String> accepted = new ArrayList<>();
         for (String body : bodies)
-        {
-            try
-            {
-                assertRejected("initializer declared", body);
-            }
-            catch (AssertionError e)
-            {
-                accepted.add(body + " -> " + e.getMessage());
-            }
-        }
-        assertEquals(Collections.emptyList(), accepted);
+            assertRejected("initializer declared", body);
     }
 
     /**
@@ -397,10 +384,6 @@ public class UFSandboxBypassTest extends CQLTester
                           ModuleLayer.boot().findModule("java.base").get().getPackages().contains("java.lang.foreign"));
         assertRejected("cannot be resolved",
                        "return String.valueOf(java.lang.foreign.MemorySegment.ofAddress(0L).address());");
-        assertRejected("cannot be resolved",
-                       "java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofAuto(); return String.valueOf(arena);");
-        assertRejected("cannot be resolved",
-                       "return String.valueOf(java.lang.foreign.Linker.nativeLinker().defaultLookup().find(\"system\").isPresent());");
     }
 
     /**

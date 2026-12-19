@@ -42,6 +42,7 @@ public class UFSecurityTest extends CQLTester
 
         // Java UDFs
 
+        // the UDF source and expected diagnostic intentionally name the prohibited API
         String getPropertySource = "System.getProperty(\"foo.bar.baz\"); return 0d;"; // checkstyle: suppress nearby 'blockSystemPropertyUsage'
         if (UDFSecurityMechanism.current() == UDFSecurityMechanism.BYTECODE)
         {

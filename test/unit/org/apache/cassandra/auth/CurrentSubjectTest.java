@@ -28,7 +28,6 @@ import javax.security.auth.Subject;
 import org.junit.Assume;
 import org.junit.Test;
 
-import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 
@@ -37,12 +36,6 @@ public class CurrentSubjectTest
     private static Subject subject(String name)
     {
         return new Subject(true, Collections.singleton(new CassandraPrincipal(name)), Collections.emptySet(), Collections.emptySet());
-    }
-
-    @Test
-    public void testUsesSubjectCurrentWhenAvailable()
-    {
-        assertEquals(Runtime.version().feature() >= 18, CurrentSubject.usesSubjectCurrent());
     }
 
     @Test

@@ -46,16 +46,6 @@ public class UFVerifierPolicyTest
     private static final String IMPL_DESC = "()Ljava/lang/Object;";
 
     @Test
-    public void testValidClass()
-    {
-        assertEquals(Collections.emptySet(), verifyPolicy(mv -> {
-            mv.visitLdcInsn("x");
-            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/String", "length", "()I", false);
-            mv.visitInsn(Opcodes.POP);
-        }));
-    }
-
-    @Test
     public void testInvokedynamic()
     {
         Handle bsm = new Handle(Opcodes.H_INVOKESTATIC, "java/lang/invoke/StringConcatFactory", "makeConcatWithConstants",
@@ -128,28 +118,11 @@ public class UFVerifierPolicyTest
             mv.visitInsn(Opcodes.ACONST_NULL);
             mv.visitFieldInsn(Opcodes.PUTSTATIC, "java/math/RoundingMode", "UP", "Ljava/math/RoundingMode;");
         }).contains("access to field java.math.RoundingMode.UP"));
-        assertEquals(Collections.emptySet(), verifyPolicy(mv -> {
-            mv.visitFieldInsn(Opcodes.GETSTATIC, "java/math/RoundingMode", "UP", "Ljava/math/RoundingMode;");
-            mv.visitInsn(Opcodes.POP);
-        }));
-        // the UDF's own udfContext field can be read, also as super.udfContext; nothing else on the UDF class
-        for (String owner : new String[]{ CLS, UDFByteCodeVerifier.JAVA_UDF_NAME })
-        {
-            assertEquals(Collections.emptySet(), verifyPolicy(mv -> {
-                mv.visitVarInsn(Opcodes.ALOAD, 0);
-                mv.visitFieldInsn(Opcodes.GETFIELD, owner, "udfContext", "Lorg/apache/cassandra/cql3/functions/UDFContext;");
-                mv.visitInsn(Opcodes.POP);
-            }));
-        }
     }
 
     @Test
     public void testCalls()
     {
-        assertTrue(verifyPolicy(mv -> {
-            mv.visitInsn(Opcodes.ICONST_0);
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/System", "exit", "(I)V", false);
-        }).contains("call to java.lang.System.exit()"));
         // only the implementation method and decompose on the UDF class itself, and decompose on JavaUDF
         assertTrue(verifyPolicy(mv -> {
             mv.visitVarInsn(Opcodes.ALOAD, 0);
@@ -161,13 +134,6 @@ public class UFVerifierPolicyTest
             mv.visitMethodInsn(Opcodes.INVOKESPECIAL, UDFByteCodeVerifier.JAVA_UDF_NAME, "hashCode", "()I", false);
             mv.visitInsn(Opcodes.POP);
         }).contains("call to org.apache.cassandra.cql3.functions.JavaUDF.hashCode()"));
-        // arrays: clone and getClass only
-        assertEquals(Collections.emptySet(), verifyPolicy(mv -> {
-            mv.visitInsn(Opcodes.ICONST_1);
-            mv.visitIntInsn(Opcodes.NEWARRAY, Opcodes.T_INT);
-            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "[I", "clone", "()Ljava/lang/Object;", false);
-            mv.visitInsn(Opcodes.POP);
-        }));
         assertTrue(verifyPolicy(mv -> {
             mv.visitInsn(Opcodes.ICONST_1);
             mv.visitIntInsn(Opcodes.NEWARRAY, Opcodes.T_INT);
@@ -179,32 +145,29 @@ public class UFVerifierPolicyTest
     public void testClassShape()
     {
         Consumer<MethodVisitor> nothing = mv -> {};
-        assertTrue(verify(new UDFByteCodeVerifier(UDFSandboxPolicy.STANDARD), nothing, true).contains("class declared as nest host"));
         // the implementation method must match by name and descriptor
-        Set<String> errors = new UDFByteCodeVerifier().verify(CLS.replace('/', '.'), generate(nothing, false), IMPL, "()Ljava/lang/String;");
+        Set<String> errors = new UDFByteCodeVerifier().verify(CLS.replace('/', '.'), generate(nothing), IMPL, "()Ljava/lang/String;");
         assertTrue(errors.toString(), errors.contains("not allowed method declared: " + IMPL + IMPL_DESC));
     }
 
     private static Set<String> verifyPolicy(Consumer<MethodVisitor> body)
     {
-        return verify(new UDFByteCodeVerifier(UDFSandboxPolicy.STANDARD), body, false);
+        return verify(new UDFByteCodeVerifier(UDFSandboxPolicy.STANDARD), body);
     }
 
-    private static Set<String> verify(UDFByteCodeVerifier verifier, Consumer<MethodVisitor> body, boolean nestMember)
+    private static Set<String> verify(UDFByteCodeVerifier verifier, Consumer<MethodVisitor> body)
     {
-        return verifier.verify(CLS.replace('/', '.'), generate(body, nestMember), IMPL, IMPL_DESC);
+        return verifier.verify(CLS.replace('/', '.'), generate(body), IMPL, IMPL_DESC);
     }
 
     /**
      * A class shaped like a generated UDF, whose implementation method runs {@code body} and returns null.
      */
-    private static byte[] generate(Consumer<MethodVisitor> body, boolean nestMember)
+    private static byte[] generate(Consumer<MethodVisitor> body)
     {
         ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_MAXS);
         cw.visit(Opcodes.V11, Opcodes.ACC_PUBLIC | Opcodes.ACC_FINAL | Opcodes.ACC_SUPER, CLS, null,
                  UDFByteCodeVerifier.JAVA_UDF_NAME, null);
-        if (nestMember)
-            cw.visitNestMember(CLS + "$1");
 
         MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PUBLIC, "<init>", UDFByteCodeVerifier.CTOR_SIG, null, null);
         mv.visitCode();

@@ -22,10 +22,7 @@ import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.nio.channels.ClosedByInterruptException;
 import java.util.Arrays;
-import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.Iterator;
-import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -39,6 +36,7 @@ import javax.annotation.Nonnull;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Iterables;
+import com.google.common.collect.Sets;
 
 import org.apache.cassandra.io.FSReadError;
 import org.apache.cassandra.io.FSWriteError;
@@ -91,27 +89,23 @@ public final class Throwables
      */
     public static Iterable<Throwable> causeChain(Throwable t)
     {
-        return () -> new Iterator<Throwable>()
+        return () -> new AbstractIterator<Throwable>()
         {
             private Throwable next = t;
             private Set<Throwable> seen; // identity, since Throwable.equals can be overridden
 
-            public boolean hasNext()
-            {
-                return next != null;
-            }
-
-            public Throwable next()
+            @Override
+            protected Throwable computeNext()
             {
                 if (next == null)
-                    throw new NoSuchElementException();
+                    return endOfData();
                 Throwable current = next;
                 next = current.getCause();
                 if (next != null)
                 {
                     if (seen == null)
                     {
-                        seen = Collections.newSetFromMap(new IdentityHashMap<>());
+                        seen = Sets.newIdentityHashSet();
                         seen.add(current);
                     }
                     if (!seen.add(next))

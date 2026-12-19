@@ -26,8 +26,6 @@ import java.security.AccessController;
 import javax.annotation.Nullable;
 import javax.security.auth.Subject;
 
-import com.google.common.annotations.VisibleForTesting;
-
 import org.apache.cassandra.utils.Throwables;
 
 /**
@@ -57,12 +55,6 @@ public final class CurrentSubject
         {
             throw Throwables.throwAsUncheckedException(t);
         }
-    }
-
-    @VisibleForTesting
-    static boolean usesSubjectCurrent()
-    {
-        return CURRENT != null;
     }
 
     @SuppressWarnings("removal")

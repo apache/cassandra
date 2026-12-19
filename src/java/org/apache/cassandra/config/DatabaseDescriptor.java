@@ -1112,7 +1112,13 @@ public class DatabaseDescriptor
         if (conf.user_defined_functions_fail_timeout.toMilliseconds() < conf.user_defined_functions_warn_timeout.toMilliseconds())
             throw new ConfigurationException("user_defined_functions_warn_timeout must less than user_defined_function_fail_timeout", false);
 
-        applyUdfSandboxValidations(conf);
+        if (!conf.allow_insecure_udfs && !conf.user_defined_functions_threads_enabled)
+            throw new ConfigurationException("To be able to set enable_user_defined_functions_threads: false you need to set allow_insecure_udfs: true - this is an unsafe configuration and is not recommended.");
+
+        if (conf.allow_extra_insecure_udfs)
+            logger.warn("Allowing java.lang.System.* access in UDFs is dangerous and not recommended. Set allow_extra_insecure_udfs: false to disable.");
+
+        UDFSecurityMechanism.current();
 
         if (conf.scripted_user_defined_functions_enabled)
             throw new ConfigurationException("JavaScript user-defined functions were removed in CASSANDRA-18252. " +
@@ -1382,18 +1388,6 @@ public class DatabaseDescriptor
     {
         if (config.repair_command_pool_size < 1)
             config.repair_command_pool_size = config.concurrent_validations;
-    }
-
-    @VisibleForTesting
-    static void applyUdfSandboxValidations(Config conf)
-    {
-        if (!conf.allow_insecure_udfs && !conf.user_defined_functions_threads_enabled)
-            throw new ConfigurationException("To be able to set enable_user_defined_functions_threads: false you need to set allow_insecure_udfs: true - this is an unsafe configuration and is not recommended.");
-
-        if (conf.allow_extra_insecure_udfs)
-            logger.warn("Allowing java.lang.System.* access in UDFs is dangerous and not recommended. Set allow_extra_insecure_udfs: false to disable.");
-
-        UDFSecurityMechanism.current();
     }
 
     @VisibleForTesting

@@ -243,21 +243,6 @@ public final class UDFByteCodeVerifier
                 errors.add("class declared as inner class");
             super.visitInnerClass(name, outerName, innerName, access);
         }
-
-        // With a policy only. JavaBasedUDFunction rejects any class besides the UDF class in either case.
-        @Override
-        public void visitNestHost(String nestHost)
-        {
-            if (policy != null)
-                errors.add("class declared as nest member");
-        }
-
-        @Override
-        public void visitNestMember(String nestMember)
-        {
-            if (policy != null)
-                errors.add("class declared as nest host");
-        }
     }
 
     private class ExecuteImplVisitor extends MethodVisitor

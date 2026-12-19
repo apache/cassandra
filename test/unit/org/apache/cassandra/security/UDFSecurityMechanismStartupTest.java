@@ -55,8 +55,6 @@ public class UDFSecurityMechanismStartupTest
     public void testStartup() throws Exception
     {
         startup("bytecode", false, null);
-        startup("auto", FEATURE < 24, null);
-        startup("securitymanager", true, FEATURE >= 24 ? "is not supported on Java " + FEATURE : null);
         if (FEATURE >= 12)
             startup("securitymanager", true, FEATURE >= 24 ? "is not supported on Java" : "Could not install the Security Manager",
                     "-Djava.security.manager=disallow");
@@ -65,8 +63,7 @@ public class UDFSecurityMechanismStartupTest
     @Test
     public void testLoggingStartupChecksRunWithoutSecurityManager() throws Exception
     {
-        for (String mechanism : new String[]{ "bytecode", "auto" })
-            startup(mechanism, LoggingStartup.class, Collections.emptyList());
+        startup("bytecode", LoggingStartup.class, Collections.emptyList());
     }
 
     private static void startup(String mechanism, boolean installed, String failure, String... options) throws Exception

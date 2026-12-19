@@ -80,29 +80,4 @@ public class UDFSecurityMechanismTest
             }
         }
     }
-
-    @Test
-    public void testInstallWhereTheSecurityManagerIsDisabled()
-    {
-        Runnable disabled = () -> {
-            throw new UnsupportedOperationException("The Security Manager is deprecated");
-        };
-        assertThatThrownBy(() -> UDFSecurityMechanism.install(SECURITY_MANAGER, disabled))
-        .isInstanceOf(ConfigurationException.class)
-        .hasMessageContaining("-Djava.security.manager=allow")
-        .hasMessageContaining("cassandra.udf.security_mechanism=bytecode");
-    }
-
-    @Test
-    public void testInstallRefusedByAnotherSecurityManager()
-    {
-        SecurityException refusal = new SecurityException("setSecurityManager denied");
-        Runnable refused = () -> {
-            throw refusal;
-        };
-        assertThatThrownBy(() -> UDFSecurityMechanism.install(SECURITY_MANAGER, refused))
-        .isInstanceOf(ConfigurationException.class)
-        .hasCause(refusal)
-        .hasMessageContaining("setSecurityManager denied");
-    }
 }

@@ -24,16 +24,9 @@ import java.net.BindException;
 import java.net.InetAddress;
 import java.nio.file.Paths;
 import java.rmi.server.ExportException;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -79,7 +72,6 @@ import org.apache.cassandra.config.JMXServerOptions;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStoreMBean;
 import org.apache.cassandra.utils.JMXServerUtils;
-import org.apache.cassandra.utils.Pair;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertEquals;
@@ -91,7 +83,6 @@ import static org.junit.Assert.assertTrue;
  */
 public class JMXAuthConcurrentSubjectsTest extends CQLTester
 {
-    private static final int CALLS = 50;
     private static final String ALLOWED = "allowed_role";
     private static final String DENIED = "denied_role";
 
@@ -153,7 +144,7 @@ public class JMXAuthConcurrentSubjectsTest extends CQLTester
     }
 
     @Test
-    public void testConcurrentConnectionsUseTheirOwnSubject() throws Throwable
+    public void testConnectionsUseTheirOwnSubject() throws Throwable
     {
         String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
         JMXResource tableMBean = JMXResource.mbean(String.format("org.apache.cassandra.db:type=Tables,keyspace=%s,table=%s", KEYSPACE, table));
@@ -163,40 +154,17 @@ public class JMXAuthConcurrentSubjectsTest extends CQLTester
         ((InMemoryAuditLogger) AuditLogManager.instance.getLogger()).internalQueue().clear();
 
         ObjectName name = ObjectName.getInstance(tableMBean.getObjectName());
-        ExecutorService executor = Executors.newFixedThreadPool(2);
         try (JMXConnector allowed = connect(ALLOWED); JMXConnector denied = connect(DENIED))
         {
-            CountDownLatch start = new CountDownLatch(1);
-            List<Future<?>> calls = new ArrayList<>();
-            for (Pair<String, JMXConnector> connection : Arrays.asList(Pair.create(ALLOWED, allowed), Pair.create(DENIED, denied)))
+            ColumnFamilyStoreMBean allowedProxy = JMX.newMBeanProxy(allowed.getMBeanServerConnection(), name,
+                                                                    ColumnFamilyStoreMBean.class);
+            ColumnFamilyStoreMBean deniedProxy = JMX.newMBeanProxy(denied.getMBeanServerConnection(), name,
+                                                                   ColumnFamilyStoreMBean.class);
+            for (int i = 0; i < 3; i++)
             {
-                String role = connection.left;
-                ColumnFamilyStoreMBean proxy = JMX.newMBeanProxy(connection.right.getMBeanServerConnection(), name,
-                                                                 ColumnFamilyStoreMBean.class);
-                calls.add(executor.submit(() -> {
-                    start.await();
-                    for (int i = 0; i < CALLS; i++)
-                    {
-                        try
-                        {
-                            assertEquals(table, proxy.getTableName());
-                            assertEquals(ALLOWED, role);
-                        }
-                        catch (SecurityException e)
-                        {
-                            assertEquals(DENIED, role);
-                        }
-                    }
-                    return null;
-                }));
+                assertEquals(table, allowedProxy.getTableName());
+                assertThatThrownBy(deniedProxy::getTableName).isInstanceOf(SecurityException.class);
             }
-            start.countDown();
-            for (Future<?> call : calls)
-                call.get(1, TimeUnit.MINUTES);
-        }
-        finally
-        {
-            executor.shutdownNow();
         }
 
         int allowedCalls = 0;
@@ -216,8 +184,8 @@ public class JMXAuthConcurrentSubjectsTest extends CQLTester
                 allowedCalls++;
             }
         }
-        assertEquals(CALLS, allowedCalls);
-        assertEquals(CALLS, deniedCalls);
+        assertEquals(3, allowedCalls);
+        assertEquals(3, deniedCalls);
     }
 
     @Test

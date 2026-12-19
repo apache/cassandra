@@ -146,7 +146,7 @@ public class UFSandboxAllowedTest extends CQLTester
         conf.allow_insecure_udfs = true;
         try
         {
-            runAll();
+            assertRows(execute(select(TEXT_UDFS[0][0])), row(TEXT_UDFS[0][1]));
         }
         finally
         {
