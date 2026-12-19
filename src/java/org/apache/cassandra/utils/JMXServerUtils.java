@@ -193,7 +193,10 @@ public class JMXServerUtils
     private static Map<String, Object> configureSecureCredentials()
     {
         Map<String, Object> env = new HashMap<>();
-        env.put("jmx.remote.rmi.server.credentials.filter.pattern", String.class.getName() + ";!*");
+        // the credentials are a username and a password; the limits bound what reading them allocates
+        env.put("jmx.remote.rmi.server.credentials.filter.pattern", "maxarray=16;maxdepth=2;maxbytes=65536;" + String.class.getName() + ";!*");
+        // limits only for the parameters of calls, as MBean operations can take any type
+        env.put("jmx.remote.rmi.server.serial.filter.pattern", CassandraRelevantProperties.CASSANDRA_JMX_SERIAL_FILTER.getString());
         return env;
     }
 

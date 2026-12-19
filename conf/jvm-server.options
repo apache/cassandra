@@ -126,6 +126,11 @@
 # securitymanager up to Java 23 and bytecode on Java 24 and later.
 #-Dcassandra.udf.security_mechanism=auto
 
+# JMX operation parameters use the JDK serialization filter pattern below by default.
+# Larger arrays or deeper object graphs can cause a call to fail.
+# This setting does not change the separate limits on login credentials.
+#-Dcassandra.jmx.serial_filter=maxarray=4194304;maxdepth=64
+
 ########################
 # GENERAL JVM SETTINGS #
 ########################

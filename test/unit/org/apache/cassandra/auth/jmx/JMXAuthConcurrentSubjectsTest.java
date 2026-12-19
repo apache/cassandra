@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.auth.jmx;
 
+import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.net.BindException;
 import java.net.InetAddress;
@@ -315,6 +316,47 @@ public class JMXAuthConcurrentSubjectsTest extends CQLTester
         }
     }
 
+    @Test
+    public void testDeserializationLimits() throws Throwable
+    {
+        assertThatThrownBy(() -> connect(new String[17])).hasStackTraceContaining("REJECTED");
+
+        String role = "array_role";
+        ObjectName name = new ObjectName("org.apache.cassandra.test:type=ArrayTaker");
+        ManagementFactory.getPlatformMBeanServer().registerMBean(new ArrayTaker(), name);
+        try (JMXConnector connector = connect(role))
+        {
+            DatabaseDescriptor.getAuthorizer().grant(AuthenticatedUser.SYSTEM_USER, ImmutableSet.of(Permission.EXECUTE),
+                                                     JMXResource.mbean(name.getCanonicalName()), RoleResource.role(role));
+            // after an IOException the client checks the connection with getDefaultDomain
+            DatabaseDescriptor.getAuthorizer().grant(AuthenticatedUser.SYSTEM_USER, ImmutableSet.of(Permission.DESCRIBE),
+                                                     JMXResource.root(), RoleResource.role(role));
+            MBeanServerConnection connection = connector.getMBeanServerConnection();
+            String[] signature = { byte[].class.getName() };
+            assertEquals(4, connection.invoke(name, "length", new Object[]{ new byte[4] }, signature));
+            // the server can close the connection before the client has sent the whole call
+            assertThatThrownBy(() -> connection.invoke(name, "length", new Object[]{ new byte[4194305] }, signature))
+            .isInstanceOf(IOException.class);
+        }
+        finally
+        {
+            ManagementFactory.getPlatformMBeanServer().unregisterMBean(name);
+        }
+    }
+
+    public interface ArrayTakerMBean
+    {
+        int length(byte[] bytes);
+    }
+
+    public static class ArrayTaker implements ArrayTakerMBean
+    {
+        public int length(byte[] bytes)
+        {
+            return bytes.length;
+        }
+    }
+
     private static void grant(String role, ObjectName name)
     {
         DatabaseDescriptor.getAuthorizer().grant(AuthenticatedUser.SYSTEM_USER, ImmutableSet.of(Permission.DESCRIBE),
@@ -355,7 +397,12 @@ public class JMXAuthConcurrentSubjectsTest extends CQLTester
 
     private static JMXConnector connect(String role) throws Exception
     {
-        return AbstractJMXAuthTest.connect(port, new String[]{ role, "unused" });
+        return connect(new String[]{ role, "unused" });
+    }
+
+    private static JMXConnector connect(String[] credentials) throws Exception
+    {
+        return AbstractJMXAuthTest.connect(port, credentials);
     }
 
     /** Authenticates every login as the role named by the username. */
