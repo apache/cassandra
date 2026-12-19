@@ -59,6 +59,7 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.audit.AuditLogManager;
 import org.apache.cassandra.auth.jmx.AuthenticationProxy;
+import org.apache.cassandra.auth.jmx.AuthorizationProxy;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.JMXServerOptions;
 import org.apache.cassandra.exceptions.ConfigurationException;
@@ -69,6 +70,8 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.JAVA_RMI_S
 public class JMXServerUtils
 {
     private static final Logger logger = LoggerFactory.getLogger(JMXServerUtils.class);
+
+    private static final String NOTIFICATION_ACCESS_CONTROLLER = "com.sun.jmx.remote.notification.access.controller";
 
     /**
      * Creates a server programmatically. This allows us to set parameters which normally are
@@ -257,6 +260,8 @@ public class JMXServerUtils
         if (authzProxyClass != null)
         {
             final InvocationHandler handler = FBUtilities.construct(authzProxyClass, "JMX authz proxy", InvocationHandler.class);
+            if (handler instanceof AuthorizationProxy)
+                env.put(NOTIFICATION_ACCESS_CONTROLLER, ((AuthorizationProxy) handler).notificationAccessController());
             final Class[] interfaces = { MBeanServerForwarder.class };
 
             Object proxy = Proxy.newProxyInstance(MBeanServerForwarder.class.getClassLoader(), interfaces, handler);

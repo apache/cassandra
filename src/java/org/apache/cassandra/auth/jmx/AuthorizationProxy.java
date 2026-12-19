@@ -31,12 +31,16 @@ import java.util.stream.Collectors;
 
 import javax.management.InstanceNotFoundException;
 import javax.management.MBeanServer;
+import javax.management.MBeanServerNotification;
 import javax.management.MalformedObjectNameException;
+import javax.management.Notification;
+import javax.management.NotificationBroadcaster;
 import javax.management.ObjectName;
 import javax.security.auth.Subject;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableSet;
+import com.sun.jmx.remote.security.NotificationAccessController;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -261,6 +265,76 @@ public class AuthorizationProxy implements InvocationHandler
             return authorizeMBeanMethod(userResource, methodName, args);
         else
             return authorizeMBeanServerMethod(userResource, methodName);
+    }
+
+    /**
+     * Returns the NotificationAccessController that the connector server calls with the client's Subject. Adding a
+     * notification listener to an MBean requires what isInstanceOf on that MBean requires.
+     */
+    public NotificationAccessController notificationAccessController()
+    {
+        return new NotificationAccess(this);
+    }
+
+    private static class NotificationAccess implements NotificationAccessController
+    {
+        private static final Method ADD_NOTIFICATION_LISTENER;
+        static
+        {
+            try
+            {
+                ADD_NOTIFICATION_LISTENER = NotificationAccessController.class.getMethod("addNotificationListener",
+                                                                                         String.class,
+                                                                                         ObjectName.class,
+                                                                                         Subject.class);
+            }
+            catch (NoSuchMethodException e)
+            {
+                throw new RuntimeException(e);
+            }
+        }
+
+        private final AuthorizationProxy authzProxy;
+
+        private NotificationAccess(AuthorizationProxy authzProxy)
+        {
+            this.authzProxy = authzProxy;
+        }
+
+        @Override
+        public void addNotificationListener(String connectionId, ObjectName name, Subject subject)
+        {
+            if (!mayObserve(subject, name))
+            {
+                SecurityException e = new SecurityException("Access Denied");
+                authzProxy.listener.onFailure(subject, ADD_NOTIFICATION_LISTENER, new Object[]{ name }, e);
+                throw e;
+            }
+        }
+
+        @Override
+        public void removeNotificationListener(String connectionId, ObjectName name, Subject subject)
+        {
+        }
+
+        /**
+         * Called before each notification is delivered to a listener of the client; a SecurityException drops it for
+         * that listener. Checking here stops the notifications of a subscription when the permission is revoked.
+         */
+        @Override
+        public void fetchNotification(String connectionId, ObjectName name, Notification notification, Subject subject)
+        {
+            if (!mayObserve(subject, name))
+                throw new SecurityException("Access Denied");
+            // the MBeanServerDelegate announces the registration and unregistration of every MBean
+            if (notification instanceof MBeanServerNotification && !mayObserve(subject, ((MBeanServerNotification) notification).getMBeanName()))
+                throw new SecurityException("Access Denied");
+        }
+
+        private boolean mayObserve(Subject subject, ObjectName name)
+        {
+            return authzProxy.authorize(subject, "isInstanceOf", new Object[]{ name, NotificationBroadcaster.class.getName() });
+        }
     }
 
     /**

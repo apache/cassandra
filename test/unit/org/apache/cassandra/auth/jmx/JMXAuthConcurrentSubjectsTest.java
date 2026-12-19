@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -37,6 +38,8 @@ import java.util.concurrent.TimeUnit;
 
 import javax.management.JMX;
 import javax.management.MBeanServerConnection;
+import javax.management.MBeanServerDelegate;
+import javax.management.MBeanServerNotification;
 import javax.management.Notification;
 import javax.management.NotificationBroadcasterSupport;
 import javax.management.NotificationListener;
@@ -54,7 +57,6 @@ import javax.security.auth.spi.LoginModule;
 import com.google.common.collect.ImmutableSet;
 
 import org.junit.AfterClass;
-import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
@@ -225,8 +227,8 @@ public class JMXAuthConcurrentSubjectsTest extends CQLTester
         ManagementFactory.getPlatformMBeanServer().registerMBean(notifier, name);
         try
         {
-            DatabaseDescriptor.getAuthorizer().grant(AuthenticatedUser.SYSTEM_USER, ImmutableSet.of(Permission.DESCRIBE),
-                                                     JMXResource.mbean(name.getCanonicalName()), RoleResource.role(ALLOWED));
+            // without DESCRIBE on the MBeanServerDelegate, which the client also subscribes to
+            grant(ALLOWED, name);
             BlockingQueue<Notification> received = new LinkedBlockingQueue<>();
             NotificationListener listener = (notification, handback) -> received.add(notification);
             try (JMXConnector connector = connect(ALLOWED))
@@ -247,17 +249,95 @@ public class JMXAuthConcurrentSubjectsTest extends CQLTester
     }
 
     @Test
-    public void testNotificationSubscriptionRequiresDescribeFromJava24() throws Throwable
+    public void testNotificationsStopWhenDescribeIsRevoked() throws Throwable
     {
-        Assume.assumeTrue(Runtime.version().feature() >= 24);
+        String role = "revoked_role";
+        ObjectName name = new ObjectName("org.apache.cassandra.test:type=RevokedNotifier");
+        ObjectName other = new ObjectName("org.apache.cassandra.test:type=OtherNotifier");
+        Notifier notifier = new Notifier();
+        Notifier otherNotifier = new Notifier();
+        ManagementFactory.getPlatformMBeanServer().registerMBean(notifier, name);
+        ManagementFactory.getPlatformMBeanServer().registerMBean(otherNotifier, other);
+        try
+        {
+            grant(role, name);
+            grant(role, other);
+            BlockingQueue<Notification> received = new LinkedBlockingQueue<>();
+            try (JMXConnector connector = connect(role))
+            {
+                MBeanServerConnection connection = connector.getMBeanServerConnection();
+                connection.addNotificationListener(name, (notification, handback) -> received.add(notification), null, null);
+                connection.addNotificationListener(other, (notification, handback) -> received.add(notification), null, null);
+                notifier.sendNotification(new Notification("before", name, 1));
+                assertEquals("before", received.poll(1, TimeUnit.MINUTES).getType());
+
+                DatabaseDescriptor.getAuthorizer().revoke(AuthenticatedUser.SYSTEM_USER, ImmutableSet.of(Permission.DESCRIBE),
+                                                          JMXResource.mbean(name.getCanonicalName()), RoleResource.role(role));
+                notifier.sendNotification(new Notification("revoked", name, 2));
+                // delivered after the notification above would have been
+                otherNotifier.sendNotification(new Notification("other", other, 3));
+                assertEquals("other", received.poll(1, TimeUnit.MINUTES).getType());
+
+                grant(role, name);
+                notifier.sendNotification(new Notification("granted", name, 4));
+                assertEquals("granted", received.poll(1, TimeUnit.MINUTES).getType());
+            }
+        }
+        finally
+        {
+            ManagementFactory.getPlatformMBeanServer().unregisterMBean(name);
+            ManagementFactory.getPlatformMBeanServer().unregisterMBean(other);
+        }
+    }
+
+    @Test
+    public void testDelegateNotificationsNameOnlyDescribedMBeans() throws Throwable
+    {
+        String role = "delegate_role";
+        ObjectName hidden = new ObjectName("org.apache.cassandra.test:type=HiddenNotifier");
+        ObjectName visible = new ObjectName("org.apache.cassandra.test:type=VisibleNotifier");
+        grant(role, MBeanServerDelegate.DELEGATE_NAME);
+        grant(role, visible);
+        BlockingQueue<ObjectName> registered = new LinkedBlockingQueue<>();
+        try (JMXConnector connector = connect(role))
+        {
+            NotificationListener listener = (notification, handback) -> registered.add(((MBeanServerNotification) notification).getMBeanName());
+            connector.getMBeanServerConnection().addNotificationListener(MBeanServerDelegate.DELEGATE_NAME, listener, null, null);
+            ManagementFactory.getPlatformMBeanServer().registerMBean(new Notifier(), hidden);
+            // announced after the registration above would have been
+            ManagementFactory.getPlatformMBeanServer().registerMBean(new Notifier(), visible);
+            assertEquals(visible, registered.poll(1, TimeUnit.MINUTES));
+        }
+        finally
+        {
+            ManagementFactory.getPlatformMBeanServer().unregisterMBean(hidden);
+            ManagementFactory.getPlatformMBeanServer().unregisterMBean(visible);
+        }
+    }
+
+    private static void grant(String role, ObjectName name)
+    {
+        DatabaseDescriptor.getAuthorizer().grant(AuthenticatedUser.SYSTEM_USER, ImmutableSet.of(Permission.DESCRIBE),
+                                                 JMXResource.mbean(name.getCanonicalName()), RoleResource.role(role));
+    }
+
+    @Test
+    public void testNotificationSubscriptionRequiresDescribe() throws Throwable
+    {
         ObjectName name = new ObjectName("org.apache.cassandra.test:type=UndescribedNotifier");
         ManagementFactory.getPlatformMBeanServer().registerMBean(new Notifier(), name);
+        AuditLogManager.instance.enable(DatabaseDescriptor.getAuditLoggingOptions());
+        Queue<AuditLogEntry> auditLog = ((InMemoryAuditLogger) AuditLogManager.instance.getLogger()).internalQueue();
+        auditLog.clear();
         try (JMXConnector connector = connect(DENIED))
         {
             MBeanServerConnection connection = connector.getMBeanServerConnection();
             assertThatThrownBy(() -> connection.addNotificationListener(name, (notification, handback) -> {}, null, null))
             .isInstanceOf(SecurityException.class)
             .hasMessage("Access Denied");
+            assertTrue(auditLog.stream().anyMatch(entry -> entry.getOperation().startsWith("JMX FAILURE")
+                                                           && entry.getOperation().contains(name.toString())
+                                                           && entry.getUser().contains(DENIED)));
         }
         finally
         {
