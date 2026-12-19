@@ -38,7 +38,6 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import com.google.common.base.Objects;
 import com.google.common.collect.Lists;
@@ -629,11 +628,18 @@ public abstract class UDFunction extends UserFunction implements ScalarFunction
     /**
      * @return the functions the bytecode sandbox would reject, each with the reasons
      */
-    public static List<String> rejectedByBytecodeSandbox(Stream<UDFunction> functions)
+    public static List<String> rejectedByBytecodeSandbox(UserFunctions functions)
     {
-        return functions.filter(f -> !f.bytecodeSandboxErrors().isEmpty())
-                        .map(f -> f.signature() + ": " + f.bytecodeSandboxErrors())
-                        .collect(Collectors.toList());
+        List<String> rejected = new ArrayList<>();
+        for (UserFunction function : functions)
+        {
+            if (!(function instanceof UDFunction))
+                continue;
+            Set<String> errors = ((UDFunction) function).bytecodeSandboxErrors();
+            if (!errors.isEmpty())
+                rejected.add(((UDFunction) function).signature() + ": " + errors);
+        }
+        return rejected;
     }
 
     public boolean isCalledOnNullInput()

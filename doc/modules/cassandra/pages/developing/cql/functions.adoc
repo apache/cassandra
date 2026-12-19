@@ -656,7 +656,7 @@ With threads, `allow_extra_insecure_udfs` has no effect.
 A node cannot always load a function that is in the schema, for example because user-defined functions are disabled on it, or because its sandbox rejects the function.
 The node keeps the function and keeps applying schema changes, but the function cannot be used on that node.
 If the sandbox rejected it, calling it fails with `Function '...' exists but hasn't been loaded successfully`.
-At startup the node logs a warning that names these functions.
+The node logs a warning for each of these functions.
 They can be dropped as usual.
 
 A state or final function used by an aggregate cannot be dropped while the aggregate exists.

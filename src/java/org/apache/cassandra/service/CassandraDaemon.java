@@ -24,6 +24,7 @@ import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -36,7 +37,6 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import javax.management.StandardMBean;
@@ -85,6 +85,7 @@ import org.apache.cassandra.locator.Locator;
 import org.apache.cassandra.metrics.CassandraMetricsRegistry;
 import org.apache.cassandra.metrics.DefaultNameFactory;
 import org.apache.cassandra.net.StartupClusterConnectivityChecker;
+import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.security.UDFSecurityMechanism;
@@ -240,18 +241,9 @@ public class CassandraDaemon
 
     private static void logUnusableFunctions()
     {
-        List<String> broken = Schema.instance.distributedKeyspaces()
-                                             .stream()
-                                             .flatMap(ksm -> ksm.userFunctions.udfs())
-                                             .filter(UDFunction::isBroken)
-                                             .map(UDFunction::signature)
-                                             .collect(Collectors.toList());
-        if (!broken.isEmpty())
-            logger.warn("The following user-defined functions cannot be used on this node; see earlier log messages for the reasons: {}", broken);
-
-        List<String> rejected = UDFunction.rejectedByBytecodeSandbox(Schema.instance.distributedKeyspaces()
-                                                                                    .stream()
-                                                                                    .flatMap(ksm -> ksm.userFunctions.udfs()));
+        List<String> rejected = new ArrayList<>();
+        for (KeyspaceMetadata ksm : Schema.instance.distributedKeyspaces())
+            rejected.addAll(UDFunction.rejectedByBytecodeSandbox(ksm.userFunctions));
         if (!rejected.isEmpty())
             logger.warn("The bytecode UDF sandbox used on Java 24 and later would reject the following user-defined functions: {}", rejected);
     }

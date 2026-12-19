@@ -387,7 +387,7 @@ public class UFSandboxBypassTest extends CQLTester
                                   "Function " + KEYSPACE + ".sm_only(double) would be rejected by the bytecode UDF sandbox " +
                                   "used on Java 24 and later: " + error);
             assertEquals(Collections.singletonList(KEYSPACE + ".sm_only(double): " + error),
-                         UDFunction.rejectedByBytecodeSandbox(Schema.instance.getKeyspaceMetadata(KEYSPACE).userFunctions.udfs()));
+                         UDFunction.rejectedByBytecodeSandbox(Schema.instance.getKeyspaceMetadata(KEYSPACE).userFunctions));
         }
 
         ResultSet rs = executeNet("CREATE FUNCTION " + KEYSPACE + ".both_mechanisms(val double) CALLED ON NULL INPUT RETURNS text " +

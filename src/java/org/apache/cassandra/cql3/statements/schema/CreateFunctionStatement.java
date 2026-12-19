@@ -20,7 +20,6 @@ package org.apache.cassandra.cql3.statements.schema;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.stream.Stream;
 
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
@@ -40,6 +39,7 @@ import org.apache.cassandra.cql3.functions.FunctionName;
 import org.apache.cassandra.cql3.functions.UDFunction;
 import org.apache.cassandra.cql3.functions.UserFunction;
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.schema.Diff;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata.KeyspaceDiff;
 import org.apache.cassandra.schema.Keyspaces;
@@ -197,16 +197,26 @@ public final class CreateFunctionStatement extends AlterSchemaStatement
             if (!keyspaceDiff.after.name.equals(keyspaceName))
                 continue;
             FunctionsDiff<UDFunction> udfsDiff = keyspaceDiff.udfs;
-            Stream.concat(udfsDiff.created.udfs(), udfsDiff.altered.stream().map(altered -> altered.after))
-                  .filter(function -> function.name().name.equals(functionName) && !function.bytecodeSandboxErrors().isEmpty())
-                  .forEach(function -> {
-                      String warning = String.format("Function %s would be rejected by the bytecode UDF sandbox used on Java 24 and later: %s",
-                                                     function.signature(), function.bytecodeSandboxErrors());
-                      logger.warn(warning);
-                      warnings.add(warning);
-                  });
+            for (UserFunction function : udfsDiff.created)
+                addSandboxWarning(function, warnings);
+            for (Diff.Altered<UDFunction> altered : udfsDiff.altered)
+                addSandboxWarning(altered.after, warnings);
         }
         return warnings;
+    }
+
+    private void addSandboxWarning(UserFunction function, Set<String> warnings)
+    {
+        if (!(function instanceof UDFunction) || !function.name().name.equals(functionName))
+            return;
+        UDFunction udf = (UDFunction) function;
+        Set<String> errors = udf.bytecodeSandboxErrors();
+        if (errors.isEmpty())
+            return;
+        String warning = String.format("Function %s would be rejected by the bytecode UDF sandbox used on Java 24 and later: %s",
+                                       udf.signature(), errors);
+        logger.warn(warning);
+        warnings.add(warning);
     }
 
     public void authorize(ClientState client)
