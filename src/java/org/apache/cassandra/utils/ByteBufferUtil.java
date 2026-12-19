@@ -242,7 +242,7 @@ public class ByteBufferUtil
      */
     public static byte[] getArrayUnsafe(ByteBuffer buffer, int position, int length)
     {
-        if (buffer.hasArray() && position == 0 && buffer.arrayOffset() == 0 && length == buffer.capacity())
+        if (buffer.hasArray() && position == 0 && buffer.arrayOffset() == 0 && length == buffer.array().length)
             return buffer.array();
 
         return getArray(buffer, position, length);

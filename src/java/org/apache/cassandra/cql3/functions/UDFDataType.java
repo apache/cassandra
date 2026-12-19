@@ -37,6 +37,7 @@ import org.apache.cassandra.cql3.functions.types.TypeCodec.PrimitiveShortCodec;
 import org.apache.cassandra.cql3.functions.types.exceptions.InvalidTypeException;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.transport.ProtocolVersion;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.JavaDriverUtils;
 
 /**
@@ -65,6 +66,11 @@ public final class UDFDataType
     private final TypeToken<?> javaType;
 
     /**
+     * {@code true} if the Java values of this type can hold the buffer they are deserialized from.
+     */
+    private final boolean holdsBuffer;
+
+    /**
      * Creates a new {@code UDFDataType} corresponding to the specified Cassandra type.
      *
      * @param abstractType the Cassandra type
@@ -76,6 +82,33 @@ public final class UDFDataType
         this.typeCodec = JavaDriverUtils.codecFor(abstractType);
         TypeToken<?> token = typeCodec.getJavaType();
         this.javaType = usePrimitive ? token.unwrap() : token;
+        this.holdsBuffer = holdsBuffer(typeCodec.getCqlType());
+    }
+
+    // Decided from the driver type, which selects the Java type: timeuuid arguments, for example, reach the UDF as a
+    // ByteBuffer, because their type is LegacyTimeUUIDType, which the driver handles as a custom type
+    private static boolean holdsBuffer(DataType type)
+    {
+        switch (type.getName())
+        {
+            case BLOB:
+            case CUSTOM:
+            case UDT:
+            case TUPLE:
+                return true;
+            case LIST:
+            case SET:
+            case MAP:
+            case VECTOR:
+                for (DataType argument : type.getTypeArguments())
+                {
+                    if (holdsBuffer(argument))
+                        return true;
+                }
+                return false;
+            default:
+                return false;
+        }
     }
 
     /**
@@ -94,6 +127,15 @@ public final class UDFDataType
     public Class<?> toJavaClass()
     {
         return typeCodec.getJavaType().getRawType();
+    }
+
+    /**
+     * @return the raw Java class used for this type in generated UDF source, a primitive class if
+     * {@link #isPrimitive()}.
+     */
+    Class<?> toJavaRawType()
+    {
+        return javaType.getRawType();
     }
 
     /**
@@ -181,6 +223,10 @@ public final class UDFDataType
         if (buffer == null || (buffer.remaining() == 0 && abstractType.isEmptyValueMeaningless()))
             return null;
 
+        // a copy, as UDFs can write to it
+        if (holdsBuffer)
+            buffer = ByteBufferUtil.clone(buffer);
+
         return typeCodec.deserialize(buffer, protocolVersion);
     }
 
@@ -200,7 +246,12 @@ public final class UDFDataType
         if (!toJavaClass().isAssignableFrom(value.getClass()))
             throw new InvalidTypeException("Invalid value for CQL type " + toDataType().getName());
 
-        return ((TypeCodec<Object>) typeCodec).serialize(value, protocolVersion);
+        ByteBuffer serialized = ((TypeCodec<Object>) typeCodec).serialize(value, protocolVersion);
+        // a read-only heap buffer returned by the UDF has no accessible array, and FastByteOperations would read it
+        // as a direct buffer
+        if (holdsBuffer && serialized != null && !serialized.hasArray() && !serialized.isDirect())
+            serialized = ByteBufferUtil.clone(serialized);
+        return serialized;
     }
 
     /**

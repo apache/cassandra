@@ -43,8 +43,10 @@ import javax.management.remote.JMXAuthenticator;
 import javax.management.remote.JMXConnectorServer;
 import javax.management.remote.JMXServiceURL;
 import javax.management.remote.MBeanServerForwarder;
+import javax.management.remote.rmi.RMIConnectionImpl;
 import javax.management.remote.rmi.RMIConnectorServer;
 import javax.management.remote.rmi.RMIJRMPServerImpl;
+import javax.management.remote.rmi.RMIServerImpl;
 import javax.net.ssl.SSLException;
 import javax.security.auth.Subject;
 
@@ -57,6 +59,7 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.audit.AuditLogManager;
 import org.apache.cassandra.auth.jmx.AuthenticationProxy;
+import org.apache.cassandra.auth.jmx.AuthorizationProxy;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.JMXServerOptions;
 import org.apache.cassandra.exceptions.ConfigurationException;
@@ -67,6 +70,8 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.JAVA_RMI_S
 public class JMXServerUtils
 {
     private static final Logger logger = LoggerFactory.getLogger(JMXServerUtils.class);
+
+    private static final String NOTIFICATION_ACCESS_CONTROLLER = "com.sun.jmx.remote.notification.access.controller";
 
     /**
      * Creates a server programmatically. This allows us to set parameters which normally are
@@ -132,16 +137,35 @@ public class JMXServerUtils
                                                          (RMIClientSocketFactory) env.get(RMIConnectorServer.RMI_CLIENT_SOCKET_FACTORY_ATTRIBUTE),
                                                          (RMIServerSocketFactory) env.get(RMIConnectorServer.RMI_SERVER_SOCKET_FACTORY_ATTRIBUTE),
                                                          env);
-        JMXServiceURL serviceURL = new JMXServiceURL("rmi", hostname, rmiPort);
-        RMIConnectorServer jmxServer = new RMIConnectorServer(serviceURL, env, server, ManagementFactory.getPlatformMBeanServer());
+        RMIConnectorServer jmxServer;
+        try
+        {
+            createNotificationBuffer(server, env);
+            JMXServiceURL serviceURL = new JMXServiceURL("rmi", hostname, rmiPort);
+            jmxServer = new RMIConnectorServer(serviceURL, env, server, ManagementFactory.getPlatformMBeanServer());
 
-        // If a custom authz proxy was created, attach it to the server now.
-        if (authzProxy != null)
-            jmxServer.setMBeanServerForwarder(authzProxy);
-        else
-            jmxServer.setMBeanServerForwarder(AuditLogManager.instance.getMBeanServerForwarder());
+            // If a custom authz proxy was created, attach it to the server now.
+            if (authzProxy != null)
+                jmxServer.setMBeanServerForwarder(authzProxy);
+            else
+                jmxServer.setMBeanServerForwarder(AuditLogManager.instance.getMBeanServerForwarder());
 
-        jmxServer.start();
+            jmxServer.start();
+        }
+        catch (IOException | RuntimeException e)
+        {
+            // closing the server disposes of the notification buffer and its listeners
+            try
+            {
+                server.close();
+            }
+            catch (IOException | RuntimeException closeFailure)
+            {
+                e.addSuppressed(closeFailure);
+            }
+            registry.close();
+            throw e;
+        }
 
         registry.setRemoteServerStub(server.toStub());
         logJmxServiceUrl(serverAddress, options.jmx_port);
@@ -153,10 +177,26 @@ public class JMXServerUtils
         return createJMXServer(serverOptions, null);
     }
 
+    /**
+     * Creates the notification buffer that all clients share, on the platform MBeanServer and without a Subject.
+     * Otherwise the first client to subscribe creates it through the authorization proxy with that client's Subject.
+     */
+    private static void createNotificationBuffer(RMIServerImpl server, Map<String, Object> env) throws IOException
+    {
+        Map<String, Object> bufferEnv = new HashMap<>(env);
+        bufferEnv.put("jmx.remote.x.server.connection.timeout", Long.MAX_VALUE); // no connection timeout thread
+        server.setMBeanServer(ManagementFactory.getPlatformMBeanServer());
+        // left open, so that the shared notification buffer stays alive
+        new RMIConnectionImpl(server, "notification-buffer", null, null, bufferEnv).fetchNotifications(0, 0, 0); // NOSONAR
+    }
+
     private static Map<String, Object> configureSecureCredentials()
     {
         Map<String, Object> env = new HashMap<>();
-        env.put("jmx.remote.rmi.server.credentials.filter.pattern", String.class.getName() + ";!*");
+        // the credentials are a username and a password; the limits bound what reading them allocates
+        env.put("jmx.remote.rmi.server.credentials.filter.pattern", "maxarray=16;maxdepth=2;maxbytes=65536;" + String.class.getName() + ";!*");
+        // limits only for the parameters of calls, as MBean operations can take any type
+        env.put("jmx.remote.rmi.server.serial.filter.pattern", CassandraRelevantProperties.CASSANDRA_JMX_SERIAL_FILTER.getString());
         return env;
     }
 
@@ -223,6 +263,8 @@ public class JMXServerUtils
         if (authzProxyClass != null)
         {
             final InvocationHandler handler = FBUtilities.construct(authzProxyClass, "JMX authz proxy", InvocationHandler.class);
+            if (handler instanceof AuthorizationProxy)
+                env.put(NOTIFICATION_ACCESS_CONTROLLER, ((AuthorizationProxy) handler).notificationAccessController());
             final Class[] interfaces = { MBeanServerForwarder.class };
 
             Object proxy = Proxy.newProxyInstance(MBeanServerForwarder.class.getClassLoader(), interfaces, handler);

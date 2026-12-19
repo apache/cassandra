@@ -122,6 +122,8 @@ public enum CassandraRelevantProperties
     CASSANDRA_JMX_REMOTE_LOGIN_CONFIG("cassandra.jmx.remote.login.config"),
     /** Cassandra jmx remote and local port */
     CASSANDRA_JMX_REMOTE_PORT("cassandra.jmx.remote.port"),
+    /** Serial filter, in the syntax of jdk.serialFilter, for the parameters of calls on a JMX connection */
+    CASSANDRA_JMX_SERIAL_FILTER("cassandra.jmx.serial_filter", "maxarray=4194304;maxdepth=64"),
     CASSANDRA_MAX_HINT_TTL("cassandra.maxHintTTL", convertToString(Integer.MAX_VALUE)),
     CASSANDRA_MINIMUM_REPLICATION_FACTOR("cassandra.minimum_replication_factor"),
     CASSANDRA_NETTY_USE_HEAP_ALLOCATOR("cassandra.netty_use_heap_allocator"),
@@ -786,6 +788,8 @@ public enum CassandraRelevantProperties
     UCS_SURVIVAL_FACTOR("unified_compaction.survival_factor", "1"),
     UCS_TARGET_SSTABLE_SIZE("unified_compaction.target_sstable_size", "1GiB"),
     UDF_EXECUTOR_THREAD_KEEPALIVE_MS("cassandra.udf_executor_thread_keepalive_ms", "30000"),
+    /** Selects the Java UDF sandbox, see {@link org.apache.cassandra.security.UDFSecurityMechanism}. */
+    UDF_SECURITY_MECHANISM("cassandra.udf.security_mechanism"),
     UNSAFE_SYSTEM("cassandra.unsafesystem"),
     /** User's home directory. */
     USER_HOME("user.home"),
