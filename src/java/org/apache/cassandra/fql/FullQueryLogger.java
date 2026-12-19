@@ -424,7 +424,12 @@ public class FullQueryLogger implements QueryEvents.Listener
             {
                 valueOut.int32(subValues.size());
                 for (ByteBuffer value : subValues)
-                    valueOut.bytes(value == null ? null : BytesStore.wrap(value));
+                {
+                    // BytesStore.wrap ignores the buffer's position and limit, and since chronicle-bytes 2.24 it also
+                    // sets the wrapped buffer to native byte order. These buffers are shared with the batch's mutations,
+                    // so wrap a slice holding only the value's bytes and leave the caller's buffer untouched.
+                    valueOut.bytes(value == null ? null : BytesStore.wrap(value.slice()));
+                }
             }
         }
 
