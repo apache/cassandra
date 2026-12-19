@@ -94,9 +94,20 @@ New features
       deployments that authenticate over mutual TLS. PasswordDefaultRoleInitializer
       remains the default and produces the historical behaviour. See CASSANDRA-21546
       for more information.
+    - Amazon Corretto Crypto Provider is installed on macOS 15 or later on Apple silicon, as well as on Linux on
+      x86_64 and aarch64. (CASSANDRA-21941)
 
 Upgrading
 ---------
+    - Amazon Corretto Crypto Provider is upgraded to 2.6.0, which needs glibc 2.34 or later on Linux and macOS 15
+      or later. On older systems the provider is not installed and the node uses the JRE's providers, or does
+      not start when fail_on_missing_provider is true. The provider also provides AES/CBC, AES/CTR and AES/CFB
+      instead of SunJCE, including AES/CBC/PKCS5Padding used by default for transparent data encryption
+      (ciphertext is unchanged). (CASSANDRA-21941)
+    - Netty and netty-tcnative are upgraded to 4.1.142.Final and 2.0.87.Final. With OpenSSL enabled (the
+      default when available), TLS 1.3 now prefers the hybrid post-quantum key exchange group X25519MLKEM768
+      before x25519 when supported by both peers. Pass -Djdk.tls.namedGroups at startup to override the
+      enabled named groups. (CASSANDRA-21941)
     - native_transport_max_message_size_in_bytes, the 4.0 name of native_transport_max_message_size, is accepted as a
       deprecated name and read in bytes. (CASSANDRA-21956)
     - Do not set the UnifiedCompactionStrategy table option max_sstables_per_shard_factor until every node runs
