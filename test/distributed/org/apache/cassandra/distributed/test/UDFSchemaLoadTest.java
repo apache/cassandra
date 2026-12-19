@@ -72,17 +72,19 @@ public class UDFSchemaLoadTest extends TestBaseImpl
     }
 
     @Test
-    public void testCmsRejectsFunctionItCannotCompile() throws IOException
+    public void testCmsRejectsFunctionItCannotCompile() throws Exception
     {
-        // node 1, the CMS, has UDFs disabled
+        assumeSecurityManagerSandbox();
         try (Cluster cluster = init(Cluster.build(2)
-                                           .withConfig(c -> c.set("user_defined_functions_enabled", c.num() == 2))
+                                           .withConfig(c -> c.set("user_defined_functions_enabled", true))
                                            .start()))
         {
+            // node 1, the CMS, uses the bytecode sandbox and node 2 the Security Manager sandbox
+            restartWithBytecodeSandbox(cluster.get(1));
             cluster.schemaChange(withKeyspace("CREATE TABLE %s.t (k int PRIMARY KEY, v double)"));
             assertThatThrownBy(() -> cluster.coordinator(2).execute(withKeyspace("CREATE FUNCTION %s.f(v double) CALLED ON NULL INPUT " +
-                                                                                 "RETURNS double LANGUAGE java AS 'return v;'"), ALL))
-            .hasMessageContaining("User-defined functions are disabled");
+                                                                                 "RETURNS double LANGUAGE java AS '" + BYTECODE_REJECTED_BODY + "'"), ALL))
+            .hasMessageContaining("Java UDF validation failed");
             cluster.schemaChange(withKeyspace("CREATE TABLE %s.t2 (k int PRIMARY KEY)"), false, cluster.get(2));
             ClusterUtils.waitForCMSToQuiesce(cluster, cluster.get(1));
 
@@ -169,13 +171,15 @@ public class UDFSchemaLoadTest extends TestBaseImpl
                                               "LANGUAGE java AS 'return v * 2;'"));
 
             // (a) the functions are in the persisted metadata log
+            long mark = node.logs().mark();
             restartWithBytecodeSandbox(node);
-            assertRejectedFunctionBroken(cluster);
+            assertRejectedFunctionBroken(cluster, mark);
 
             // (b) the functions are only in a metadata snapshot
             node.nodetoolResult("cms", "snapshot").asserts().success();
+            mark = node.logs().mark();
             restartWithBytecodeSandbox(node);
-            assertRejectedFunctionBroken(cluster);
+            assertRejectedFunctionBroken(cluster, mark);
         }
     }
 
@@ -195,16 +199,16 @@ public class UDFSchemaLoadTest extends TestBaseImpl
         assertEquals(UDFSecurityMechanism.BYTECODE.name(), mechanism(node));
     }
 
-    private static void assertRejectedFunctionBroken(Cluster cluster)
+    private static void assertRejectedFunctionBroken(Cluster cluster, long logMark)
     {
         IInvokableInstance node = cluster.get(1);
         assertTrue(isBroken(node, "rejected"));
         assertFalse(isBroken(node, "accepted"));
         assertRows(cluster.coordinator(1).execute(withKeyspace("SELECT %1$s.accepted(v) FROM %1$s.t WHERE k = 1"), ALL), row(4d));
         assertThatThrownBy(() -> cluster.coordinator(1).execute(withKeyspace("SELECT %1$s.rejected(v) FROM %1$s.t WHERE k = 1"), ALL))
-        .hasMessageContaining(NOT_LOADED);
-        // the per-function warning; in-JVM instances do not log CassandraDaemon's startup summary
-        assertThat(node.logs().grep("Function " + KEYSPACE + "\\.rejected\\(double\\) cannot be used on this node").getResult()).isNotEmpty();
+        .hasMessageContaining(NOT_LOADED)
+        .hasMessageContaining("Java UDF validation failed");
+        assertThat(node.logs().grep(logMark, "Function " + KEYSPACE + "\\.rejected\\(double\\) cannot be used on this node").getResult()).isNotEmpty();
     }
 
     private static void assertTableExists(IInvokableInstance node, String table)
