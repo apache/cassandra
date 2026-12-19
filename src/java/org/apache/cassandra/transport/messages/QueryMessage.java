@@ -19,6 +19,7 @@ package org.apache.cassandra.transport.messages;
 
 import com.google.common.collect.ImmutableMap;
 
+import org.apache.cassandra.auth.ProxyExecution;
 import org.apache.cassandra.cql3.CQLStatement;
 import org.apache.cassandra.cql3.QueryEvents;
 import org.apache.cassandra.cql3.QueryHandler;
@@ -105,6 +106,8 @@ public class QueryMessage extends Message.Request
         CQLStatement statement = null;
         try
         {
+            state = ProxyExecution.resolve(state, getCustomPayload());
+
             if (options.getPageSize().getSize() == 0)
                 throw new ProtocolException("The page size cannot be 0");
 

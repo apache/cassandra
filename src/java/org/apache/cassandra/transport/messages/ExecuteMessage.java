@@ -23,6 +23,7 @@ import java.util.concurrent.TimeUnit;
 
 import com.google.common.collect.ImmutableMap;
 
+import org.apache.cassandra.auth.ProxyExecution;
 import org.apache.cassandra.cql3.CQLStatement;
 import org.apache.cassandra.cql3.ColumnSpecification;
 import org.apache.cassandra.cql3.QueryEvents;
@@ -136,6 +137,9 @@ public class ExecuteMessage extends Message.Request
         {
             QueryHandler handler = ClientState.getCQLQueryHandler();
             prepared = handler.getPrepared(statementId);
+
+            state = ProxyExecution.resolve(state, getCustomPayload());
+
             if (prepared == null)
                 throw new PreparedQueryNotFoundException(statementId);
 

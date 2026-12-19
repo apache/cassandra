@@ -1720,6 +1720,7 @@ syntax_rules += r'''
                | "EXECUTE"
                | "UNMASK"
                | "SELECT_MASKED"
+               | "PROXY"
                ;
 
 <permissionExpr> ::= ( [newpermission]=<permission> "PERMISSION"? ( "," [newpermission]=<permission> "PERMISSION"? )* )

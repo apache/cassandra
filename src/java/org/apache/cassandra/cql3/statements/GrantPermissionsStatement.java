@@ -27,8 +27,11 @@ import org.apache.cassandra.auth.DataResource;
 import org.apache.cassandra.auth.IAuthorizer;
 import org.apache.cassandra.auth.IResource;
 import org.apache.cassandra.auth.Permission;
+import org.apache.cassandra.auth.RoleResource;
+import org.apache.cassandra.auth.Roles;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.RoleName;
+import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestValidationException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
@@ -39,9 +42,9 @@ import org.apache.cassandra.transport.messages.ResultMessage;
 
 public class GrantPermissionsStatement extends PermissionsManagementStatement
 {
-    public GrantPermissionsStatement(Set<Permission> permissions, IResource resource, RoleName grantee)
+    public GrantPermissionsStatement(Set<Permission> permissions, IResource resource, RoleName grantee, boolean isAll)
     {
-        super(permissions, resource, grantee);
+        super(permissions, resource, grantee, isAll);
     }
 
     public void validate(ClientState state) throws RequestValidationException
@@ -59,6 +62,12 @@ public class GrantPermissionsStatement extends PermissionsManagementStatement
                                                 "this operation is not permitted");
             }
         }
+        else if (permissions.contains(Permission.PROXY) && resource instanceof RoleResource)
+        {
+            RoleResource role = (RoleResource) resource;
+            if (role.hasParent() && Roles.hasSuperuserStatus(role))
+                Guardrails.proxySuperuserEnabled.ensureEnabled(null);
+        }
     }
 
     public ResultMessage execute(ClientState state) throws RequestValidationException, RequestExecutionException
@@ -68,7 +77,7 @@ public class GrantPermissionsStatement extends PermissionsManagementStatement
 
         // We want to warn the client if all the specified permissions have not been granted and the client did
         // not specify ALL in the query.
-        if (!granted.equals(permissions) && !permissions.equals(resource.applicablePermissions()))
+        if (!granted.equals(permissions) && !isAll)
         {
             String permissionsStr = permissions.stream()
                                                .filter(permission -> !granted.contains(permission))

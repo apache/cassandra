@@ -1427,12 +1427,12 @@ truncateStatement returns [TruncateStatement stmt]
  */
 grantPermissionsStatement returns [GrantPermissionsStatement stmt]
     : K_GRANT
-          permissionOrAll
+          p=permissionOrAll
       K_ON
           resource
       K_TO
           grantee=userOrRoleName
-      { $stmt = new GrantPermissionsStatement(filterPermissions($permissionOrAll.perms, $resource.res), $resource.res, grantee); }
+      { $stmt = new GrantPermissionsStatement(filterPermissions($p.isAll ? Permission.ALL_FOR_GRANT : $p.perms, $resource.res), $resource.res, grantee, $p.isAll); }
     ;
 
 /**
@@ -1440,12 +1440,12 @@ grantPermissionsStatement returns [GrantPermissionsStatement stmt]
  */
 revokePermissionsStatement returns [RevokePermissionsStatement stmt]
     : K_REVOKE
-          permissionOrAll
+          p=permissionOrAll
       K_ON
           resource
       K_FROM
           revokee=userOrRoleName
-      { $stmt = new RevokePermissionsStatement(filterPermissions($permissionOrAll.perms, $resource.res), $resource.res, revokee); }
+      { $stmt = new RevokePermissionsStatement(filterPermissions($p.perms, $resource.res), $resource.res, revokee, $p.isAll); }
     ;
 
 /**
@@ -1485,13 +1485,13 @@ listPermissionsStatement returns [ListPermissionsStatement stmt]
     ;
 
 permission returns [Permission perm]
-    : p=(K_CREATE | K_ALTER | K_DROP | K_SELECT | K_MODIFY | K_AUTHORIZE | K_DESCRIBE | K_EXECUTE | K_UNMASK | K_SELECT_MASKED)
+    : p=(K_CREATE | K_ALTER | K_DROP | K_SELECT | K_MODIFY | K_AUTHORIZE | K_DESCRIBE | K_EXECUTE | K_UNMASK | K_SELECT_MASKED | K_PROXY)
     { $perm = Permission.valueOf(LocalizeString.toUpperCaseLocalized($p.text)); }
     ;
 
-permissionOrAll returns [Set<Permission> perms]
-    : K_ALL ( K_PERMISSIONS )?       { $perms = Permission.ALL; }
-    | p=permission ( K_PERMISSION )? { $perms = EnumSet.of($p.perm); } ( ',' p=permission ( K_PERMISSION )? { $perms.add($p.perm); } )*
+permissionOrAll returns [Set<Permission> perms, boolean isAll]
+    : K_ALL ( K_PERMISSIONS )?       { $perms = Permission.ALL; $isAll = true; }
+    | p=permission ( K_PERMISSION )? { $perms = EnumSet.of($p.perm); $isAll = false; } ( ',' p=permission ( K_PERMISSION )? { $perms.add($p.perm); } )*
     ;
 
 resource returns [IResource res]
@@ -2482,6 +2482,7 @@ basic_unreserved_keyword returns [String str]
         | K_MASKED
         | K_UNMASK
         | K_SELECT_MASKED
+        | K_PROXY
         | K_VECTOR
         | K_ANN
         | K_BETWEEN

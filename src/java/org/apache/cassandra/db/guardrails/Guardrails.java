@@ -741,6 +741,12 @@ public final class Guardrails implements GuardrailsMBean
                    state -> CONFIG_PROVIDER.getOrCreate(state).getUnsetTrainingMinFrequencyEnabled(),
                    "unset minimum frequency of training for dictionary compressor");
 
+    public static final EnableFlag proxySuperuserEnabled =
+    (EnableFlag) new EnableFlag("proxy_superuser_enabled",
+                                "Proxying as a superuser role is disabled by default to prevent accidental privilege escalation",
+                                state -> CONFIG_PROVIDER.getOrCreate(state).getProxySuperuserEnabled(),
+                                "Proxy execution as a superuser").throwOnNullClientState(true);
+
     public static final PreparedStatementParameterRequirementGuardrail preparedStatementsRequireParameters =
     new PreparedStatementParameterRequirementGuardrail();
 
@@ -1599,6 +1605,18 @@ public final class Guardrails implements GuardrailsMBean
     public boolean getVectorTypeEnabled()
     {
         return DEFAULT_CONFIG.getVectorTypeEnabled();
+    }
+
+    @Override
+    public void setProxySuperuserEnabled(boolean enabled)
+    {
+        DEFAULT_CONFIG.setProxySuperuserEnabled(enabled);
+    }
+
+    @Override
+    public boolean getProxySuperuserEnabled()
+    {
+        return DEFAULT_CONFIG.getProxySuperuserEnabled();
     }
 
     @Override

@@ -202,4 +202,46 @@ public class AuditLogFilterTest
         excludeSet.add("b");
         Assert.assertFalse(isFiltered(null, includeSet, excludeSet));
     }
+
+    @Test
+    public void testIncludedUsersMatchEitherIdentityOfProxiedEntry()
+    {
+        AuditLogFilter filter = AuditLogFilter.create(new AuditLogOptions.Builder().withIncludedUsers("alice")
+                                                                                   .withEnabled(true)
+                                                                                   .build());
+
+        Assert.assertFalse(filter.isFiltered(direct("alice")));
+        Assert.assertFalse(filter.isFiltered(proxied("proxy_svc", "alice")));
+        Assert.assertTrue(filter.isFiltered(proxied("proxy_svc", "bob")));
+        Assert.assertTrue(filter.isFiltered(direct("proxy_svc")));
+    }
+
+    @Test
+    public void testExcludedUsersMatchEitherIdentityOfProxiedEntry()
+    {
+        AuditLogFilter excludeTarget = AuditLogFilter.create(new AuditLogOptions.Builder().withExcludedUsers("alice")
+                                                                                          .withEnabled(true)
+                                                                                          .build());
+        Assert.assertTrue(excludeTarget.isFiltered(direct("alice")));
+        Assert.assertTrue(excludeTarget.isFiltered(proxied("proxy_svc", "alice")));
+        Assert.assertFalse(excludeTarget.isFiltered(proxied("proxy_svc", "bob")));
+        Assert.assertFalse(excludeTarget.isFiltered(direct("proxy_svc")));
+
+        AuditLogFilter excludeProxy = AuditLogFilter.create(new AuditLogOptions.Builder().withExcludedUsers("proxy_svc")
+                                                                                         .withEnabled(true)
+                                                                                         .build());
+        Assert.assertTrue(excludeProxy.isFiltered(proxied("proxy_svc", "alice")));
+        Assert.assertFalse(excludeProxy.isFiltered(direct("alice")));
+    }
+
+    private static AuditLogEntry direct(String user)
+    {
+        return new AuditLogEntry.Builder(AuditLogEntryType.SELECT).setUser(user).build();
+    }
+
+    private static AuditLogEntry proxied(String user, String executedAs)
+    {
+        return new AuditLogEntry.Builder(AuditLogEntryType.SELECT).setUser(user).setExecutedAs(executedAs).build();
+    }
+
 }

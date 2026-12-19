@@ -1447,6 +1447,21 @@ public class GuardrailsOptions implements GuardrailsConfig
     }
 
     @Override
+    public boolean getProxySuperuserEnabled()
+    {
+        return config.proxy_superuser_enabled;
+    }
+
+    @Override
+    public void setProxySuperuserEnabled(boolean enabled)
+    {
+        updatePropertyWithLogging("proxy_superuser_enabled",
+                                  enabled,
+                                  () -> config.proxy_superuser_enabled,
+                                  x -> config.proxy_superuser_enabled = x);
+    }
+
+    @Override
     public Map<String, String> getMinimumClientDriverVersionsWarned()
     {
         return config.minimum_client_driver_versions_warned;

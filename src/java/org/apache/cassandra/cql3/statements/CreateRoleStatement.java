@@ -19,6 +19,8 @@ package org.apache.cassandra.cql3.statements;
 
 import java.util.Map;
 
+import com.google.common.collect.Sets;
+
 import org.apache.commons.lang3.builder.ToStringBuilder;
 import org.apache.commons.lang3.builder.ToStringStyle;
 
@@ -161,12 +163,13 @@ public class CreateRoleStatement extends AuthenticationStatement
         // * the user is not anonymous
         // * the configured IAuthorizer supports granting of permissions (not all do, AllowAllAuthorizer doesn't and
         //   custom external implementations may not)
+        // PROXY is never auto-granted: acting as a role must be granted explicitly
         if (!state.getUser().isAnonymous())
         {
             try
             {
                 DatabaseDescriptor.getAuthorizer().grant(AuthenticatedUser.SYSTEM_USER,
-                                                         roleResource.applicablePermissions(),
+                                                         Sets.difference(roleResource.applicablePermissions(), Permission.EXPLICIT_GRANT_ONLY),
                                                          roleResource,
                                                          RoleResource.role(state.getUser().getName()));
             }

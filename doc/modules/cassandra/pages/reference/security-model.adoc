@@ -346,6 +346,9 @@ authorization.
   statements scoped to specific keyspaces, tables, or MBeans.
 * *Role Separation*: Administrative (superuser), operational (JMX), and application roles are separated.
   Cassandra's role hierarchy (`GRANT role TO role`) is used to manage permissions cleanly.
+* *Proxy Execution Controls*: `PROXY` is excluded from `GRANT ALL` and `GRANT PROXY ON ALL ROLES`
+  excludes superuser targets. Non-superuser proxying as a superuser is disabled by default
+  (`proxy_superuser_enabled: false`) and requires an explicit per-role grant when enabled.
 * *Unified JMX Authorization*: Cassandra integrated JMX auth (`CassandraLogin` JAAS config +
   `AuthorizationProxy`) unifies CQL and JMX access control with fine-grained MBean permissions.
 * *Inter-node Encryption*: Mutual TLS prevents unauthorized manipulation of `system_auth` tables via
