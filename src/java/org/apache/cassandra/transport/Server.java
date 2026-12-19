@@ -28,10 +28,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import com.google.common.annotations.VisibleForTesting;
 
@@ -46,6 +47,7 @@ import org.apache.cassandra.cql3.functions.UDFunction;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.UserType;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.metrics.ClientMetrics;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaChangeListener;
@@ -56,10 +58,12 @@ import org.apache.cassandra.service.NativeTransportService;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.transport.messages.EventMessage;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.JVMStabilityInspector;
 
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.EventLoopGroup;
+import io.netty.channel.ServerChannel;
 import io.netty.channel.epoll.EpollEventLoopGroup;
 import io.netty.channel.group.ChannelGroup;
 import io.netty.channel.group.ChannelMatcher;
@@ -82,6 +86,7 @@ public class Server implements CassandraDaemon.Server
     private static final boolean useEpoll = NativeTransportService.useEpoll();
 
     private final ConnectionTracker connectionTracker;
+    private Channel bindChannel;
 
     private final Connection.Factory connectionFactory = new Connection.Factory()
     {
@@ -93,7 +98,16 @@ public class Server implements CassandraDaemon.Server
 
     public final InetSocketAddress socket;
     public final EncryptionOptions.TlsEncryptionPolicy tlsEncryptionPolicy;
-    private final AtomicBoolean isRunning = new AtomicBoolean(false);
+    /**
+     * RUNNING: every request is served.
+     * DRAINING: a graceful disconnect is in progress. Only connections subscribed to GRACEFUL_DISCONNECT are served;
+     * others get OverloadedException, as when graceful disconnect is disabled.
+     * STOPPED: no request is served.
+     */
+    enum State { STOPPED, RUNNING, DRAINING }
+
+    private final AtomicReference<State> state = new AtomicReference<>(State.STOPPED);
+
     private final PipelineConfigurator pipelineConfigurator;
     private final EventLoopGroup workerGroup;
     private final Dispatcher dispatcher;
@@ -122,7 +136,7 @@ public class Server implements CassandraDaemon.Server
                                                           dispatcher);
 
         EventNotifier notifier = builder.eventNotifier != null ? builder.eventNotifier : new EventNotifier();
-        connectionTracker = new ConnectionTracker(isRunning::get);
+        connectionTracker = new ConnectionTracker(state::get);
         notifier.registerConnectionTracker(connectionTracker);
         StorageService.instance.register(notifier);
         Schema.instance.registerListener(notifier);
@@ -134,20 +148,71 @@ public class Server implements CassandraDaemon.Server
         return connectionTracker.allChannels;
     }
 
+    public ChannelGroup getChannelsSubscribedToGracefulDisconnect()
+    {
+        return connectionTracker.groups.get(Event.Type.GRACEFUL_DISCONNECT);
+    }
+
     public void stop()
     {
         stop(false);
     }
 
-    public void stop(boolean force)
+    public synchronized void stop(boolean force)
     {
-         if (isRunning.compareAndSet(true, false))
-             close(force);
+        if (state.get() != State.RUNNING)
+            return;
+
+        boolean graceful = !force && DatabaseDescriptor.getGracefulDisconnectEnabled();
+        state.set(graceful ? State.DRAINING : State.STOPPED);
+        close(force, graceful);
+    }
+
+    private void gracefulDisconnect()
+    {
+        stopAcceptingNewConnections();
+
+        List<Channel> snapshot = new ArrayList<>(getChannelsSubscribedToGracefulDisconnect());
+        ClientMetrics.instance.startDraining(snapshot.size());
+        ChannelGroup draining = new DefaultChannelGroup(Event.Type.GRACEFUL_DISCONNECT.toString(), GlobalEventExecutor.INSTANCE);
+        for (Channel channel : snapshot)
+        {
+            channel.closeFuture().addListener(future -> ClientMetrics.instance.decrementConnectionsDraining());
+            draining.add(channel);
+        }
+
+        connectionTracker.send(new Event.GracefulDisconnect(), draining);
+
+        int forcedDisconnects = awaitGracefulDisconnect(draining, DatabaseDescriptor.getGracefulDisconnectGracePeriod());
+        if (forcedDisconnects > 0)
+            logger.warn("Graceful disconnect grace period expired with {} client(s) still connected; " +
+                        "forcing disconnect", forcedDisconnects);
+        ClientMetrics.instance.markForcedDisconnect(forcedDisconnects);
+    }
+
+    /**
+     * Waits for all channels in {@code channels} to close on their own (e.g. in response to a
+     * {@link Event.GracefulDisconnect}) up to {@code gracePeriodMillis}, then force-closes whatever
+     * is left.
+     * @return the number of channels that had to be force-closed
+     */
+    @VisibleForTesting
+    static int awaitGracefulDisconnect(ChannelGroup channels, long gracePeriodMillis)
+    {
+        if (channels.isEmpty())
+            return 0;
+
+        if (channels.newCloseFuture().awaitUninterruptibly(gracePeriodMillis, TimeUnit.MILLISECONDS))
+            return 0;
+
+        int stillOpen = channels.size();
+        channels.close();
+        return stillOpen;
     }
 
     public boolean isRunning()
     {
-        return isRunning.get();
+        return state.get() == State.RUNNING;
     }
 
     public synchronized void start()
@@ -157,12 +222,22 @@ public class Server implements CassandraDaemon.Server
 
         // Configure the server.
         ChannelFuture bindFuture = pipelineConfigurator.initializeChannel(workerGroup, socket, connectionFactory);
+        bindChannel = bindFuture.channel();
         if (!bindFuture.awaitUninterruptibly().isSuccess())
             throw new IllegalStateException(String.format("Failed to bind port %d on %s.", socket.getPort(), socket.getAddress().getHostAddress()),
                                             bindFuture.cause());
 
         connectionTracker.allChannels.add(bindFuture.channel());
-        isRunning.set(true);
+        state.set(State.RUNNING);
+    }
+
+    private void stopAcceptingNewConnections()
+    {
+        if (bindChannel != null && bindChannel.isOpen())
+        {
+            logger.info("Stopping native transport acceptor on {}", bindChannel.localAddress());
+            bindChannel.close().syncUninterruptibly();
+        }
     }
 
     public int countConnectedClients()
@@ -206,16 +281,37 @@ public class Server implements CassandraDaemon.Server
         connectionTracker.protocolVersionTracker.clear();
     }
 
-    private void close(boolean force)
+    private void close(boolean force, boolean graceful)
     {
         if (!force)
         {
             long deadline = nanoTime() + DatabaseDescriptor.getNativeTransportTimeout(TimeUnit.NANOSECONDS);
+
+            if (graceful)
+            {
+                try
+                {
+                    gracefulDisconnect();
+                }
+                catch (Throwable t)
+                {
+                    // Graceful disconnect is best-effort: fall back to a normal stop.
+                    JVMStabilityInspector.inspectThrowable(t);
+                    logger.warn("Graceful disconnect failed; stopping the native transport without it", t);
+                }
+                finally
+                {
+                    // Subscribed connections stop being served once the grace period is over, or graceful disconnect failed.
+                    state.compareAndSet(State.DRAINING, State.STOPPED);
+                }
+            }
+
             while (!dispatcher.isDone())
             {
                 if (nanoTime() > deadline)
                 {
-                    logger.warn("Some connections took longer than the native transport timeout to complete");
+                    if (countConnectedClients() > 0)
+                        logger.warn("Some connections took longer than the native transport timeout to complete");
                     break;
                 }
                 LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(100));
@@ -314,13 +410,18 @@ public class Server implements CassandraDaemon.Server
         public final ChannelGroup allChannels = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
         private final EnumMap<Event.Type, ChannelGroup> groups = new EnumMap<>(Event.Type.class);
         private final ProtocolVersionTracker protocolVersionTracker = new ProtocolVersionTracker();
-        private final BooleanSupplier isRunning;
+        private final Supplier<State> state;
 
         public ConnectionTracker(BooleanSupplier isRunning)
         {
+            this(() -> isRunning.getAsBoolean() ? State.RUNNING : State.STOPPED);
+        }
+
+        ConnectionTracker(Supplier<State> state)
+        {
             for (Event.Type type : Event.Type.values())
                 groups.put(type, new DefaultChannelGroup(type.toString(), GlobalEventExecutor.INSTANCE));
-            this.isRunning = isRunning;
+            this.state = state;
         }
 
         public void addConnection(Channel ch, Connection connection)
@@ -333,17 +434,37 @@ public class Server implements CassandraDaemon.Server
 
         public boolean isRunning()
         {
-            return isRunning.getAsBoolean();
+            return state.get() == State.RUNNING;
+        }
+
+        @Override
+        public boolean isAcceptingRequests(Channel channel)
+        {
+            switch (state.get())
+            {
+                case RUNNING:
+                    return true;
+                case DRAINING:
+                    return groups.get(Event.Type.GRACEFUL_DISCONNECT).contains(channel);
+                default:
+                    return false;
+            }
         }
 
         public void register(Event.Type type, Channel ch)
         {
+            if (type == Event.Type.GRACEFUL_DISCONNECT && !DatabaseDescriptor.getGracefulDisconnectEnabled())
+                return;
             groups.get(type).add(ch);
         }
 
         public void send(Event event)
         {
-            ChannelGroup registered = groups.get(event.type);
+            send(event, groups.get(event.type));
+        }
+
+        public void send(Event event, ChannelGroup registered)
+        {
             EventMessage message = new EventMessage(event);
 
             // Deliver event to pre-v5 channels
@@ -360,14 +481,18 @@ public class Server implements CassandraDaemon.Server
             allChannels.flush().close().awaitUninterruptibly();
         }
 
+        /**
+         * @return the number of client connections, not counting the server's own bind channel
+         */
         int countConnectedClients()
         {
-            /*
-              - When server is running: allChannels contains all clients' connections (channels)
-                plus one additional channel used for the server's own bootstrap.
-               - When server is stopped: the size is 0
-            */
-            return allChannels.size() != 0 ? allChannels.size() - 1 : 0;
+            int count = 0;
+            for (Channel c : allChannels)
+            {
+                if (!(c instanceof ServerChannel))
+                    count++;
+            }
+            return count;
         }
 
         int countConnectedClients(Predicate<ServerConnection> predicate)
