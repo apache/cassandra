@@ -207,7 +207,7 @@ public class UFSandboxBypassTest extends CQLTester
     {
         // the inet codec parses address literals only, with either sandbox
         String codec = "org.apache.cassandra.cql3.functions.types.TypeCodec.inet()";
-        for (String rejected : new String[]{ "localhost", "fe80::1%lo0", "1.2.3.4.5", "256.1", "[1.2.3.4]" })
+        for (String rejected : new String[]{ "localhost", "fe80::1%lo0", "1.2.3.4.5", "256.1", "[1.2.3.4]", "::ffff:1.2.3", "::ffff:192.168.001.0010" })
             assertFailsWhenRun(InvalidTypeException.class, "return " + codec + ".format(" + codec + ".parse(\"'" + rejected + "'\"));");
 
         String[][] literals = { { "127.0.0.1", "127.0.0.1" },
@@ -215,6 +215,7 @@ public class UFSandboxBypassTest extends CQLTester
                                 { "2130706433", "127.0.0.1" },
                                 { "", "127.0.0.1" },
                                 { "[::1]", "0:0:0:0:0:0:0:1" },
+                                { "::ffff:192.168.001.010", "192.168.1.10" },
                                 { "fe80::1%4", "fe80:0:0:0:0:0:0:1%4" },
                                 { "[fe80::1%4]", "fe80:0:0:0:0:0:0:1%4" } };
         for (String[] literal : literals)

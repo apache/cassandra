@@ -1531,16 +1531,28 @@ public abstract class TypeCodec<T>
                 String scope = literal.substring(zone + 1);
                 if (!NUMERIC_ZONE.matcher(scope).matches())
                     throw new IllegalArgumentException(scope);
-                byte[] address = InetAddresses.forString(literal.substring(0, zone)).getAddress();
+                byte[] address = InetAddresses.forString(normalizeIPv4Tail(literal.substring(0, zone))).getAddress();
                 return Inet6Address.getByAddress(null, address, Integer.parseInt(scope));
             }
 
-            byte[] ipv4 = parseIPv4(literal);
-            return ipv4 != null ? InetAddress.getByAddress(ipv4) : InetAddresses.forString(literal);
+            byte[] ipv4 = parseIPv4(literal, false);
+            return ipv4 != null ? InetAddress.getByAddress(ipv4) : InetAddresses.forString(normalizeIPv4Tail(literal));
+        }
+
+        // Normalize leading zeros in a 4-part dotted IPv4 tail of an IPv6 literal, which InetAddress accepts but Guava rejects
+        private static String normalizeIPv4Tail(String literal)
+        {
+            int tail = literal.lastIndexOf(':') + 1;
+            if (tail == 0 || literal.length() - tail > 15 || literal.indexOf('.', tail) < 0)
+                return literal;
+            byte[] ipv4 = parseIPv4(literal.substring(tail), true);
+            return ipv4 == null ? literal
+                                : literal.substring(0, tail) + (ipv4[0] & 0xff) + '.' + (ipv4[1] & 0xff) + '.'
+                                  + (ipv4[2] & 0xff) + '.' + (ipv4[3] & 0xff);
         }
 
         // One to four decimal parts, the last filling the remaining bytes, so "127.1" and "2130706433" are 127.0.0.1
-        private static byte[] parseIPv4(String literal)
+        private static byte[] parseIPv4(String literal, boolean fourParts)
         {
             if (literal.length() > 15)
                 return null;
@@ -1569,7 +1581,7 @@ public abstract class TypeCodec<T>
                     return null;
                 }
             }
-            if (empty || value >= 1L << ((4 - part) * 8))
+            if (empty || (fourParts && part != 3) || value >= 1L << ((4 - part) * 8))
                 return null;
             for (int i = 3; i >= part; i--, value >>= 8)
                 address[i] = (byte) value;
