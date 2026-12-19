@@ -485,6 +485,14 @@ public class AuthorizationProxyTest
         }
     }
 
+    @Test
+    public void getObjectInstanceRequiresDescribe() throws Throwable
+    {
+        Object[] args = new Object[]{ objectName(osBean) };
+        assertTrue(proxyWith(permission(role1, osBean, Permission.DESCRIBE)).authorize(subject(role1.getRoleName()), "getObjectInstance", args));
+        assertFalse(proxyWith(permission(role1, osBean, Permission.SELECT)).authorize(subject(role1.getRoleName()), "getObjectInstance", args));
+    }
+
     private AuthorizationProxy proxyWith(PermissionDetails... granted)
     {
         Map<RoleResource, Set<PermissionDetails>> permissions = ImmutableMap.of(role1, ImmutableSet.copyOf(granted));

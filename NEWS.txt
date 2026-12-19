@@ -124,7 +124,8 @@ Upgrading
       (CASSANDRA-21670)
     - With JMX authorization by AuthorizationProxy, queryNames and queryMBeans with a query expression also require
       SELECT on the queried MBeans (on the root MBean for a null name), because the MBeanServer evaluates the
-      expression by reading attributes. nodetool does not use query expressions. (CASSANDRA-21670)
+      expression by reading attributes. nodetool does not use query expressions. getObjectInstance now requires
+      DESCRIBE on the MBean instead of being denied to roles that are not superusers. (CASSANDRA-21670)
     - CREATE FUNCTION looks for an existing function before it compiles the body. With IF NOT EXISTS it does nothing
       when the function exists, and without IF NOT EXISTS or OR REPLACE it reports that the function exists, even if
       the new body does not compile. (CASSANDRA-21670)
