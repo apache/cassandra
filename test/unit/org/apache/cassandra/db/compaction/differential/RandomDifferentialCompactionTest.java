@@ -202,7 +202,8 @@ public class RandomDifferentialCompactionTest extends DifferentialCompactionTest
         assertTrue("no cursor read of a token range compared an input sstable over " + EXAMPLES + " examples (run seed " +
                    runner.startSeed + ')', boundedReads > 0);
         logger.info("schema changes in this run: {}", schemaChanges);
-        // the first examples of a run force these: their schemas hold static columns, and half drop with data in the memtable
+        // the first examples of a run force these: each holds a static column with no UDT, which SchemaChange.addable
+        // keeps, so dropAndAdd drops a static in examples 0, 2 and 4, and half drop with data in the memtable
         requiredSchemaChanges.add("a static column dropped");
         requiredSchemaChanges.add("a column dropped while the memtable holds data");
         requiredSchemaChanges.add("a drop above the oldest write in the sstables");
@@ -255,26 +256,27 @@ public class RandomDifferentialCompactionTest extends DifferentialCompactionTest
         timestampRanges.add(timestamps.range());
         Example example = new Example(metadata, qtRandom, workload, timestamps, allowsEmptyValues(seed));
         SchemaChange schemaChange = new SchemaChange(example, seed, exampleIndex);
-        example.writeRounds(schemaChange);
-        schemaChange.dropAfterLastRound();
-
-        // test/conf sets corrupted_tombstone_strategy to exception, but production runs with disabled, which
-        // turns the checks off on both paths.  The first two examples take one each, and the rest draw it.
-        CorruptedTombstoneStrategy originalStrategy = DatabaseDescriptor.getCorruptedTombstoneStrategy();
-        CorruptedTombstoneStrategy strategy = exampleIndex < 2 ? STRATEGIES[exampleIndex]
-                                                               : STRATEGIES[new Random(seed ^ 0x5EEDL).nextInt(STRATEGIES.length)];
-        logger.info("seed={} corrupted_tombstone_strategy={}", seed, strategy);
-        strategies.add(strategy);
-        DatabaseDescriptor.setCorruptedTombstoneStrategy(strategy);
-        // set column_index_size for the compaction only, so the row index under test is the one compaction built
-        int originalColumnIndexSizeKiB = DatabaseDescriptor.getColumnIndexSizeInKiB();
-        DatabaseDescriptor.setColumnIndexSizeInKiB(example.columnIndexSizeKiB);
-        // A wide clustering with a 1KiB column index makes a BIG row index entry larger than the test
-        // config's 8MiB read limit, and the SELECT of assertDesignatedTieResolved then fails.  Raise the limit for the example.
+        // A wide clustering makes a BIG row index entry larger than the test config's 8MiB read limit.  The
+        // reads during the writes and the SELECT of assertDesignatedTieResolved need the raise, so it comes first.
         DataStorageSpec.LongBytesBound originalRowIndexReadFail = DatabaseDescriptor.getRowIndexReadSizeFailThreshold();
+        CorruptedTombstoneStrategy originalStrategy = DatabaseDescriptor.getCorruptedTombstoneStrategy();
+        int originalColumnIndexSizeKiB = DatabaseDescriptor.getColumnIndexSizeInKiB();
         DatabaseDescriptor.setRowIndexReadSizeFailThreshold(new DataStorageSpec.LongBytesBound("1GiB"));
         try
         {
+            example.writeRounds(schemaChange);
+            schemaChange.dropAfterLastRound();
+
+            // test/conf sets corrupted_tombstone_strategy to exception, but production runs with disabled, which
+            // turns the checks off on both paths.  The first two examples take one each, and the rest draw it.
+            CorruptedTombstoneStrategy strategy = exampleIndex < 2 ? STRATEGIES[exampleIndex]
+                                                                   : STRATEGIES[new Random(seed ^ 0x5EEDL).nextInt(STRATEGIES.length)];
+            logger.info("seed={} corrupted_tombstone_strategy={}", seed, strategy);
+            strategies.add(strategy);
+            DatabaseDescriptor.setCorruptedTombstoneStrategy(strategy);
+            // set column_index_size for the compaction only, so the row index under test is the one compaction built
+            DatabaseDescriptor.setColumnIndexSizeInKiB(example.columnIndexSizeKiB);
+
             // its own random source, so this check does not change the later draws of a replayed seed.  The
             // sstables are sorted by their keys and size, because their ids, and so the set order, change between runs.
             Random rangeDraws = new Random(seed ^ 0xB0B0L);
@@ -452,11 +454,21 @@ public class RandomDifferentialCompactionTest extends DifferentialCompactionTest
                        .withStaticColumnsBetween(forceComplexColumns ? 1 : 0, 2)
                        .build(qtRandom);
         }
-        // reject unsupported metadata, and invalid CQL: static columns require clustering columns
+        // reject unsupported metadata, and invalid CQL: static columns require clustering columns.  The first
+        // examples also need a static column without a UDT, the only kind SchemaChange can drop and add again.
         while (CursorCompactor.unsupportedMetadata(metadata)
-               || (metadata.clusteringColumns().isEmpty() && !metadata.staticColumns().isEmpty()));
+               || (metadata.clusteringColumns().isEmpty() && !metadata.staticColumns().isEmpty())
+               || (forceComplexColumns && !hasStaticWithoutUDT(metadata)));
 
         return metadata;
+    }
+
+    private static boolean hasStaticWithoutUDT(TableMetadata metadata)
+    {
+        for (ColumnMetadata column : metadata.staticColumns())
+            if (column.type.expandUserTypes().equals(column.type))
+                return true;
+        return false;
     }
 
     /** Non-frozen sets, lists, maps and UDTs; their elements and fields are frozen. */
