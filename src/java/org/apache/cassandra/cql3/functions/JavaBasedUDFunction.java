@@ -268,7 +268,16 @@ public final class JavaBasedUDFunction extends UDFunction
                                              compilerOptions,
                                              compilationUnit,
                                              problemFactory);
-            compiler.compile(new ICompilationUnit[]{ compilationUnit });
+            try
+            {
+                compiler.compile(new ICompilationUnit[]{ compilationUnit });
+            }
+            catch (StackOverflowError e)
+            {
+                // depends on the thread's stack and the JIT, so another node may compile the same source; reported as a
+                // compilation failure so that tryCreate() loads the function as broken
+                throw new InvalidRequestException(String.format("Could not compile function '%s' from Java source: it is nested too deeply", name));
+            }
 
             checkCompilationProblems(compilationUnit.problemList, lineOffset, javaSource);
 
