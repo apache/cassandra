@@ -154,7 +154,7 @@ public class BigFormatPartitionWriter extends SortedTablePartitionWriter
         else
         {
             if (columnIndexCount >= indexOffsets.length)
-                indexOffsets = Arrays.copyOf(indexOffsets, indexOffsets.length + 10);
+                indexOffsets = Arrays.copyOf(indexOffsets, indexOffsets.length * 2);
 
             //the 0th element is always 0
             if (columnIndexCount == 0)
