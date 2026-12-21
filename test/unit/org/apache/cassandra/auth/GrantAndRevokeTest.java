@@ -787,7 +787,7 @@ public class GrantAndRevokeTest extends CQLTester
             assertUnauthorizedQuery("Only superusers can revoke a role with superuser status",
                                     String.format("REVOKE %s FROM %s", superRole, inheritsSuper));
             assertUnauthorizedQuery("Only superusers can revoke a role with superuser status",
-                                    String.format("REVOKE %s FROM %s", superRole, inheritsSuperTwoHops));
+                                    String.format("REVOKE %s FROM %s", inheritsSuper, inheritsSuperTwoHops));
 
             executeNet(String.format("ALTER ROLE %s WITH PASSWORD = 'secret' AND LOGIN = true", regular));
             executeNet(String.format("GRANT %s TO %s", regular, user));
