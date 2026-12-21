@@ -230,6 +230,10 @@ This statement revokes the `report_writer` role from `alice`. Any
 permissions that `alice` has acquired via the `report_writer` role are
 also revoked.
 
+`REVOKE ROLE` requires the client to have `AUTHORIZE` permission on the role being revoked. Only a
+client with `SUPERUSER` status may revoke a role with `SUPERUSER` status, whether held directly or
+inherited through granted roles.
+
 [[list-roles-statement]]
 == LIST ROLES
 

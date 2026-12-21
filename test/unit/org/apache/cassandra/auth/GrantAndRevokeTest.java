@@ -753,10 +753,11 @@ public class GrantAndRevokeTest extends CQLTester
     }
 
     @Test
-    public void testAlterAndGrantRoleWithSuperuserStatus() throws Throwable
+    public void testAlterGrantAndRevokeRoleWithSuperuserStatus() throws Throwable
     {
         String superRole = "super_role";
         String inheritsSuper = "inherits_super";
+        String inheritsSuperTwoHops = "inherits_super_two_hops";
         String regular = "regular_role";
 
         useSuperUser();
@@ -768,32 +769,41 @@ public class GrantAndRevokeTest extends CQLTester
             executeNet(String.format("GRANT AUTHORIZE ON ALL ROLES TO %s", user));
             executeNet(String.format("CREATE ROLE %s WITH SUPERUSER = true AND LOGIN = false", superRole));
             executeNet(String.format("CREATE ROLE %s WITH LOGIN = false", inheritsSuper));
+            executeNet(String.format("CREATE ROLE %s WITH LOGIN = false", inheritsSuperTwoHops));
             executeNet(String.format("CREATE ROLE %s WITH LOGIN = false", regular));
             executeNet(String.format("GRANT %s TO %s", superRole, inheritsSuper));
+            executeNet(String.format("GRANT %s TO %s", inheritsSuper, inheritsSuperTwoHops));
 
             useUser(user, pass);
 
-            assertUnauthorizedQuery("Only superusers can alter a role with superuser status",
-                                    String.format("ALTER ROLE %s WITH PASSWORD = 'pwned' AND LOGIN = true", superRole));
-            assertUnauthorizedQuery("Only superusers can alter a role with superuser status",
-                                    String.format("ALTER ROLE %s WITH PASSWORD = 'pwned' AND LOGIN = true", inheritsSuper));
-            assertUnauthorizedQuery("Only superusers can grant a role with superuser status",
-                                    String.format("GRANT %s TO %s", superRole, user));
-            assertUnauthorizedQuery("Only superusers can grant a role with superuser status",
-                                    String.format("GRANT %s TO %s", inheritsSuper, user));
+            for (String role : Arrays.asList(superRole, inheritsSuper, inheritsSuperTwoHops))
+            {
+                assertUnauthorizedQuery("Only superusers can alter a role with superuser status",
+                                        String.format("ALTER ROLE %s WITH PASSWORD = 'pwned' AND LOGIN = true", role));
+                assertUnauthorizedQuery("Only superusers can grant a role with superuser status",
+                                        String.format("GRANT %s TO %s", role, user));
+            }
+
+            assertUnauthorizedQuery("Only superusers can revoke a role with superuser status",
+                                    String.format("REVOKE %s FROM %s", superRole, inheritsSuper));
+            assertUnauthorizedQuery("Only superusers can revoke a role with superuser status",
+                                    String.format("REVOKE %s FROM %s", superRole, inheritsSuperTwoHops));
 
             executeNet(String.format("ALTER ROLE %s WITH PASSWORD = 'secret' AND LOGIN = true", regular));
             executeNet(String.format("GRANT %s TO %s", regular, user));
+            executeNet(String.format("REVOKE %s FROM %s", regular, user));
             executeNet("ALTER ROLE IF EXISTS non_existent_role WITH LOGIN = true");
 
             useSuperUser();
             executeNet(String.format("ALTER ROLE %s WITH LOGIN = true", inheritsSuper));
+            executeNet(String.format("ALTER ROLE %s WITH LOGIN = true", inheritsSuperTwoHops));
             executeNet(String.format("GRANT %s TO %s", superRole, regular));
+            executeNet(String.format("REVOKE %s FROM %s", superRole, regular));
         }
         finally
         {
             useSuperUser();
-            for (String role : Arrays.asList(inheritsSuper, regular, superRole))
+            for (String role : Arrays.asList(inheritsSuperTwoHops, inheritsSuper, regular, superRole))
                 executeNet(String.format("DROP ROLE IF EXISTS %s", role));
         }
     }
