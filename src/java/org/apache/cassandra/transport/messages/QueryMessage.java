@@ -107,6 +107,7 @@ public class QueryMessage extends Message.Request
         try
         {
             state = ProxyExecution.resolve(state, getCustomPayload());
+            ProxyExecution.rejectKeyspaceIfProxied(state.getClientState(), options.getKeyspace());
 
             if (options.getPageSize().getSize() == 0)
                 throw new ProtocolException("The page size cannot be 0");

@@ -26,6 +26,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import com.datastax.driver.core.EndPoint;
+import com.datastax.driver.core.PlainTextAuthProvider;
 import com.datastax.driver.core.ResultSet;
 import com.datastax.driver.core.SimpleStatement;
 import com.datastax.driver.core.Statement;
@@ -40,10 +42,24 @@ import org.junit.Test;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CIDR;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.QueryOptions;
+import org.apache.cassandra.cql3.statements.BatchStatement;
+import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.transport.Message;
+import org.apache.cassandra.transport.ProtocolVersion;
+import org.apache.cassandra.transport.SimpleClient;
+import org.apache.cassandra.transport.messages.AuthResponse;
+import org.apache.cassandra.transport.messages.BatchMessage;
+import org.apache.cassandra.transport.messages.ErrorMessage;
+import org.apache.cassandra.transport.messages.ExecuteMessage;
+import org.apache.cassandra.transport.messages.PrepareMessage;
+import org.apache.cassandra.transport.messages.QueryMessage;
+import org.apache.cassandra.transport.messages.ResultMessage;
+import org.apache.cassandra.utils.ByteArrayUtil;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
 import static java.lang.String.format;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertEquals;
 
@@ -211,6 +227,77 @@ public class ProxyExecutionTest extends CQLTester
         assertEquals("A request type was added or removed. Decide whether it must call ProxyExecution.resolve, " +
                      "then add it to 'proxied' (and call resolve in its execute()) or 'ignored'.",
                      requestTypes, Sets.union(proxied, ignored));
+    }
+
+    @Test
+    public void testProxiedRejectsKeyspaceOptionAndUnqualifiedPrepared() throws Exception
+    {
+        asSuperuser(format("GRANT MODIFY ON TABLE %s TO alice", table));
+        String tblName = table.substring(KEYSPACE.length() + 1);
+        Map<String, ByteBuffer> proxyPayload = Map.of("ProxyExecute", ByteBufferUtil.bytes("alice"),
+                                                      "ProxyClientIP", ByteBufferUtil.bytes("127.0.0.1"));
+        QueryOptions optionsWithKeyspace = QueryOptions.create(QueryOptions.DEFAULT.getConsistency(),
+                                                               QueryOptions.DEFAULT.getValues(),
+                                                               QueryOptions.DEFAULT.skipMetadata(),
+                                                               QueryOptions.DEFAULT.getPageSize(),
+                                                               QueryOptions.DEFAULT.getPagingState(),
+                                                               QueryOptions.DEFAULT.getSerialConsistency(),
+                                                               ProtocolVersion.V5,
+                                                               KEYSPACE);
+
+        try (SimpleClient client = newSimpleClient(ProtocolVersion.V5))
+        {
+            byte[] authToken = new PlainTextAuthProvider(PROXY_ROLE, PASSWORD).newAuthenticator((EndPoint) null, null).initialResponse();
+            client.execute(new AuthResponse(authToken));
+
+            // Prepare unqualified statements without ProxyExecute using Protocol v5 PrepareMessage.keyspace
+            ResultMessage.Prepared unqualifiedSelect = (ResultMessage.Prepared) client.execute(new PrepareMessage("SELECT * FROM " + tblName, KEYSPACE));
+            ResultMessage.Prepared unqualifiedInsert = (ResultMessage.Prepared) client.execute(new PrepareMessage(format("INSERT INTO %s (k, v) VALUES (2, 'b')", tblName), KEYSPACE));
+            ResultMessage.Prepared qualifiedSelect = (ResultMessage.Prepared) client.execute(new PrepareMessage(select(), null));
+            ResultMessage.Prepared listRoles = (ResultMessage.Prepared) client.execute(new PrepareMessage("LIST ROLES OF alice", null));
+
+            // Protocol v5 per-request keyspace option must be rejected on PREPARE, QUERY, EXECUTE, and BATCH
+            assertProxiedInvalidRequest(client, new PrepareMessage("SELECT * FROM " + tblName, KEYSPACE), proxyPayload,
+                                        "Keyspace option is not supported with proxy execution");
+            assertProxiedInvalidRequest(client, new QueryMessage("SELECT * FROM " + tblName, optionsWithKeyspace), proxyPayload,
+                                        "Keyspace option is not supported with proxy execution");
+            assertProxiedInvalidRequest(client, new ExecuteMessage(qualifiedSelect.statementId, qualifiedSelect.resultMetadataId, optionsWithKeyspace), proxyPayload,
+                                        "Keyspace option is not supported with proxy execution");
+            assertProxiedInvalidRequest(client, new BatchMessage(BatchStatement.Type.UNLOGGED,
+                                                                 Collections.singletonList(format("INSERT INTO %s (k, v) VALUES (2, 'b')", table)),
+                                                                 Collections.singletonList(ByteArrayUtil.EMPTY_ARRAY_OF_BYTE_ARRAYS),
+                                                                 optionsWithKeyspace),
+                                        proxyPayload, "Keyspace option is not supported with proxy execution");
+
+            // Unqualified prepared statements must be rejected on EXECUTE and BATCH under ProxyExecute
+            assertProxiedInvalidRequest(client, new ExecuteMessage(unqualifiedSelect.statementId, unqualifiedSelect.resultMetadataId, QueryOptions.DEFAULT), proxyPayload,
+                                        "Unqualified prepared statements are not supported with proxy execution");
+            assertProxiedInvalidRequest(client, new BatchMessage(BatchStatement.Type.UNLOGGED,
+                                                                 Collections.singletonList(unqualifiedInsert.statementId),
+                                                                 Collections.singletonList(ByteArrayUtil.EMPTY_ARRAY_OF_BYTE_ARRAYS),
+                                                                 QueryOptions.DEFAULT),
+                                        proxyPayload, "Unqualified prepared statements are not supported with proxy execution");
+
+            // Qualified and non-keyspace prepared statements still succeed under ProxyExecute
+            ExecuteMessage validExec = new ExecuteMessage(qualifiedSelect.statementId, qualifiedSelect.resultMetadataId, QueryOptions.DEFAULT);
+            validExec.setCustomPayload(proxyPayload);
+            assertThat(client.execute(validExec)).isInstanceOf(ResultMessage.Rows.class);
+
+            ExecuteMessage validNonKeyspace = new ExecuteMessage(listRoles.statementId, listRoles.resultMetadataId, QueryOptions.DEFAULT);
+            validNonKeyspace.setCustomPayload(proxyPayload);
+            assertThat(client.execute(validNonKeyspace)).isInstanceOf(ResultMessage.Rows.class);
+        }
+    }
+
+    private static void assertProxiedInvalidRequest(SimpleClient client, Message.Request request,
+                                                    Map<String, ByteBuffer> payload, String expectedMessage)
+    {
+        request.setCustomPayload(payload);
+        Message.Response response = client.execute(request, false);
+        assertThat(response).isInstanceOf(ErrorMessage.class);
+        Throwable error = (Throwable) ((ErrorMessage) response).error;
+        assertThat(error).isInstanceOf(InvalidRequestException.class)
+                         .hasMessageContaining(expectedMessage);
     }
 
     private String select()

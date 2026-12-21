@@ -66,6 +66,7 @@ import org.apache.cassandra.audit.InMemoryAuditLogger;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.ParameterizedClass;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.ast.Conditional;
 import org.apache.cassandra.cql3.ast.CreateRole;
 import org.apache.cassandra.cql3.ast.ListPermissions;
 import org.apache.cassandra.cql3.ast.Literal;
@@ -76,6 +77,8 @@ import org.apache.cassandra.cql3.ast.RoleMembership;
 import org.apache.cassandra.cql3.ast.Select;
 import org.apache.cassandra.cql3.ast.Statement;
 import org.apache.cassandra.cql3.ast.Symbol;
+import org.apache.cassandra.cql3.ast.TableReference;
+import org.apache.cassandra.cql3.ast.Use;
 import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.UTF8Type;
@@ -134,6 +137,10 @@ public class AuthorizationStatefulTest extends CQLTester
         RoleResource.root(), RoleResource.role(ROLE_A), RoleResource.role(ROLE_B),
         RoleResource.role(USER), RoleResource.role(SU)
     );
+    private static final List<String> USE_KEYSPACES = List.of(KS, "system", "system_auth", "system_schema");
+    private static final Set<String> EXCLUDED_KEYSPACES = Set.of("system", "system_schema", "system_virtual_schema");
+    // CQLTester reuses one driver session per user accross all examples
+    private final Map<String, String> sessionKeyspace = new HashMap<>();
 
     @BeforeClass
     public static void setUpAuth() throws IOException
@@ -174,7 +181,7 @@ public class AuthorizationStatefulTest extends CQLTester
         resetGrants();
         executeNet("CREATE KEYSPACE IF NOT EXISTS " + KS + " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}");
         executeNet("CREATE TABLE IF NOT EXISTS " + KS + '.' + TBL + " (id int PRIMARY KEY, val text MASKED WITH mask_replace('" + MASKED_VAL + "'))");
-        executeNet(insertVal(TBL_METADATA, 1, CLEAR_VAL));
+        executeNet(updateVal(TBL_METADATA, 1, CLEAR_VAL, false));
         executeNet(CreateRole.builder(ROLE_A).ifNotExists().login(true).password(PASSWORD).build());
         executeNet(CreateRole.builder(ROLE_B).ifNotExists().login(false).build());
         executeNet(CreateRole.builder(SU).ifNotExists().superuser(true).login(true).password(PASSWORD).build());
@@ -197,6 +204,7 @@ public class AuthorizationStatefulTest extends CQLTester
                          .add(this::revokeAllPermissions)
                          .add(this::toggleProxySuperuserGuardrail)
                          .add(this::updateAuditUserFilter)
+                         .add(this::useKeyspace)
                          .add(this::verifyRoleInheritance)
                          .add(this::verifyEffectivePerms)
                          .add(this::verifyListPermissions)
@@ -429,13 +437,11 @@ public class AuthorizationStatefulTest extends CQLTester
 
         return new Property.SimpleCommand<>(label, s -> {
             boolean authorized = true;
-            boolean canRevokeProxy = true;
             if (caller != null)
             {
                 authorized = s.model.hasPermission(caller, Permission.AUTHORIZE, resource);
-                for (Permission p : Sets.difference(resource.applicablePermissions(), Permission.EXPLICIT_GRANT_ONLY))
+                for (Permission p : resource.applicablePermissions())
                     authorized &= s.model.hasPermission(caller, p, resource);
-                canRevokeProxy = s.model.hasPermission(caller, Permission.PROXY, resource);
             }
 
             try
@@ -449,7 +455,7 @@ public class AuthorizationStatefulTest extends CQLTester
                     fail(String.format("Expected UnauthorizedException: %s should not be able to run %s", caller, stmt.toCQL()));
                 assertTrue("Expected no client warnings for ALL but got: " + res.getExecutionInfo().getWarnings(),
                            res.getExecutionInfo().getWarnings().isEmpty());
-                s.model.permissions.get(grantee).revokeAll(resource, canRevokeProxy);
+                s.model.permissions.get(grantee).revokeAll(resource);
             }
             catch (UnauthorizedException e)
             {
@@ -492,6 +498,18 @@ public class AuthorizationStatefulTest extends CQLTester
         });
     }
 
+    private Property.Command<State, Void, ?> useKeyspace(RandomSource rs, State state)
+    {
+        String caller = state.loginRolesGen.next(rs);
+        String ks = USE_KEYSPACES.get(rs.nextInt(USE_KEYSPACES.size()));
+        String proxyTarget = rs.nextBoolean() ? null : state.rolesGen.next(rs);
+        Use stmt = new Use(ks);
+        String label = proxyTarget == null ? String.format("%s as %s", stmt.toCQL(), caller)
+                                           : String.format("%s as %s -> %s", stmt.toCQL(), caller, proxyTarget);
+
+        return new Property.SimpleCommand<>(label, s -> assertUseKeyspace(s.model, caller, proxyTarget, stmt));
+    }
+
     private Property.Command<State, Void, ?> verifyListPermissions(RandomSource rs, State state)
     {
         String roleName = state.rolesGen.next(rs);
@@ -523,8 +541,9 @@ public class AuthorizationStatefulTest extends CQLTester
 
     private Property.Command<State, Void, ?> verifyDataMaskingQuery(RandomSource rs, State state)
     {
-        return new Property.SimpleCommand<>("Query Data Masking Behavior for " + USER, s  -> {
-            assertMaskingBehavior(s.model, USER, null, DataResource.table(KS, TBL));
+        boolean relative = rs.nextBoolean();
+        return new Property.SimpleCommand<>(String.format("Query Data Masking Behavior for %s (%s)", USER, relative ? "relative" : "absolute"), s -> {
+            assertMaskingBehavior(s.model, USER, null, DataResource.table(KS, TBL), relative);
         });
     }
 
@@ -532,8 +551,9 @@ public class AuthorizationStatefulTest extends CQLTester
     {
         String caller = state.loginRolesGen.next(rs);
         String target = state.rolesGen.next(rs);
-        return new Property.SimpleCommand<>(String.format("ProxyExecute %s -> %s", caller, target), s -> {
-            assertProxyExecution(s.model, caller, target, DataResource.table(KS, TBL));
+        boolean relative = rs.nextBoolean();
+        return new Property.SimpleCommand<>(String.format("ProxyExecute %s -> %s (%s)", caller, target, relative ? "relative" : "absolute"), s -> {
+            assertProxyExecution(s.model, caller, target, DataResource.table(KS, TBL), relative);
         });
     }
 
@@ -553,10 +573,16 @@ public class AuthorizationStatefulTest extends CQLTester
             assertListPermissions(model, roleName);
         }
         DataResource tbl = DataResource.table(KS, TBL);
-        assertMaskingBehavior(model, USER, null, tbl);
+        assertMaskingBehavior(model, USER, null, tbl, false);
+        assertMaskingBehavior(model, USER, null, tbl, true);
         for (String caller : LOGIN_ROLES)
+        {
             for (String target : ALL_ROLES)
-                assertProxyExecution(model, caller, target, tbl);
+            {
+                assertProxyExecution(model, caller, target, tbl, false);
+                assertProxyExecution(model, caller, target, tbl, true);
+            }
+        }
     }
 
     private void assertPermissions(String message, AuthModel model, AuthenticatedUser user, IResource res)
@@ -629,23 +655,116 @@ public class AuthorizationStatefulTest extends CQLTester
         assertEquals("Audit executed_as_source mismatch", expectedSource, entry.getExecutedAsSource());
     }
 
+    private static String formatEntries(List<AuditLogEntry> entries)
+    {
+        return entries.stream().map(AuditLogEntry::getLogString).collect(Collectors.joining(",", "[", "]"));
+    }
+
+    private static boolean isExcludedKeyspace(@Nullable String keyspace)
+    {
+        return keyspace != null && EXCLUDED_KEYSPACES.contains(keyspace);
+    }
+
+    private boolean isFailureFilteredByKeyspace(String caller, boolean isProxied)
+    {
+        return !isProxied && isExcludedKeyspace(sessionKeyspace.get(caller));
+    }
+
     private void assertSingleAuditEntry(AuthModel model, String caller, @Nullable String expectedExecutedAs, @Nullable InetAddress expectedSource, AuditLogEntryType expectedType)
+    {
+        assertSingleAuditEntry(model, caller, expectedExecutedAs, expectedSource, expectedType, false);
+    }
+
+    private void assertSingleAuditEntry(AuthModel model, String caller, @Nullable String expectedExecutedAs, @Nullable InetAddress expectedSource, AuditLogEntryType expectedType, boolean filteredByKeyspace)
     {
         List<AuditLogEntry> entries = auditLog().stream()
                                                 .filter(e -> e.getType() != AuditLogEntryType.LOGIN_SUCCESS)
                                                 .collect(Collectors.toList());
-        if (!model.shouldAudit(caller, expectedExecutedAs))
+        if (filteredByKeyspace || !model.shouldAudit(caller, expectedExecutedAs))
         {
-            assertTrue("Expected audit entry to be filtered out, got: " + entries, entries.isEmpty());
+            assertTrue("Expected audit entry to be filtered out, got: " + formatEntries(entries), entries.isEmpty());
             return;
         }
-        assertEquals("Expected 1 audit entry, got: " + entries, 1, entries.size());
+        assertEquals("Expected 1 audit entry, got: " + formatEntries(entries), 1, entries.size());
         AuditLogEntry entry = entries.get(0);
         assertAuditIdentity(entry, caller, expectedExecutedAs, expectedSource);
         assertEquals("Audit type mismatch", expectedType, entry.getType());
+        if (expectedExecutedAs != null && (expectedType == AuditLogEntryType.UNAUTHORIZED_ATTEMPT || expectedType == AuditLogEntryType.REQUEST_FAILURE))
+            assertNull("Proxied failure must not inherit session keyspace", entry.getKeyspace());
     }
 
-    private void assertProxyExecution(AuthModel model, String caller, String target, DataResource targetTbl)
+    private void assertUseKeyspace(AuthModel model, String caller, @Nullable String proxyTarget, Use useStmt)
+    {
+        boolean isProxied = proxyTarget != null && !caller.equals(proxyTarget);
+        String ks = useStmt.keyspace.symbol;
+        String prevKs = sessionKeyspace.get(caller);
+
+        try
+        {
+            useUser(caller, PASSWORD);
+            if (!isProxied)
+            {
+                executeQuery(useStmt, proxyTarget);
+                sessionKeyspace.put(caller, ks);
+                assertSingleAuditEntry(model, caller, null, null, AuditLogEntryType.USE_KEYSPACE, isExcludedKeyspace(ks));
+                sessionNet().execute(toDriverStatement(useStmt));
+                auditLog().clear();
+                return;
+            }
+            if (!model.canProxy(caller, proxyTarget))
+            {
+                assertProxyRefused(model, caller, proxyTarget, toDriverStatement(useStmt), model.isBlockedBySuperuserGuardrail(caller, proxyTarget));
+            }
+            else
+            {
+                try
+                {
+                    executeQuery(useStmt, proxyTarget);
+                    fail(String.format("Expected InvalidQueryException for proxied %s (%s -> %s)", useStmt.toCQL(), caller, proxyTarget));
+                }
+                catch (InvalidQueryException e)
+                {
+                    assertSingleAuditEntry(model, caller, proxyTarget, PROXY_CLIENT_ADDR, AuditLogEntryType.REQUEST_FAILURE);
+                }
+            }
+            assertEquals("Proxied USE must not change session keyspace", prevKs, sessionNet().getLoggedKeyspace());
+        }
+        finally
+        {
+            useSuperUser();
+        }
+    }
+
+    private void assertProxyRefused(AuthModel model, String caller, String target, com.datastax.driver.core.Statement stmt, boolean guardrailBlocked)
+    {
+        try
+        {
+            executeAudited(stmt, target);
+            fail(String.format("Expected rejection because %s cannot proxy as %s", caller, target));
+        }
+        catch (InvalidQueryException e)
+        {
+            if (!guardrailBlocked)
+                fail(String.format("Expected UnauthorizedException (not InvalidQueryException) for %s -> %s: %s", caller, target, e.getMessage()));
+            assertSingleAuditEntry(model, caller, target, PROXY_CLIENT_ADDR, AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
+        }
+        catch (UnauthorizedException e)
+        {
+            if(guardrailBlocked)
+                fail(String.format("Expected InvalidQueryException (guardrail) for %s -> %s: %s", caller, target, e.getMessage()));
+            assertSingleAuditEntry(model, caller, target, PROXY_CLIENT_ADDR, AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
+        }
+    }
+
+    private static BatchStatement buildWriteBatch(boolean relative)
+    {
+        BatchStatement batch = new BatchStatement();
+        batch.add(toDriverStatement(updateVal(TBL_METADATA, 2, WRITTEN_VAL, relative)));
+        batch.add(toDriverStatement(updateVal(ISOLATED_TBL_METADATA, 2, WRITTEN_VAL, relative)));
+        return batch;
+    }
+
+    private void assertProxyExecution(AuthModel model, String caller, String target, DataResource targetTbl, boolean relative)
     {
         boolean isSelf = caller.equals(target);
         boolean canProxy = model.canProxy(caller, target);
@@ -655,20 +774,8 @@ public class AuthorizationStatefulTest extends CQLTester
             try
             {
                 useUser(caller, PASSWORD);
-                executeQuery(selectVal(TBL_METADATA, 1), target);
-                fail(String.format("Expected rejection because %s cannot proxy as %s", caller, target));
-            }
-            catch (InvalidQueryException e)
-            {
-                if (!guardrailBlocked)
-                    fail(String.format("Expected UnauthorizedException (not InvalidQueryException) for %s -> %s: %s", caller, target, e.getMessage()));
-                assertSingleAuditEntry(model, caller, target, PROXY_CLIENT_ADDR, AuditLogEntryType.REQUEST_FAILURE);
-            }
-            catch (UnauthorizedException e)
-            {
-                if (guardrailBlocked)
-                    fail(String.format("Expected InvalidQueryException (guardrail) for %s -> %s: %s", caller, target, e.getMessage()));
-                assertSingleAuditEntry(model, caller, target, PROXY_CLIENT_ADDR, AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
+                assertProxyRefused(model, caller, target, toDriverStatement(selectVal(TBL_METADATA, 1, relative)), guardrailBlocked);
+                assertProxyRefused(model, caller, target, buildWriteBatch(relative), guardrailBlocked);
             }
             finally
             {
@@ -678,36 +785,47 @@ public class AuthorizationStatefulTest extends CQLTester
         }
         String expectedExecutedAs = isSelf ? null : target;
         InetAddress expectedSource = isSelf ? null : PROXY_CLIENT_ADDR;
-        assertMaskingBehavior(model, caller, target, targetTbl);
-        assertProxyWrite(model, caller, target, expectedExecutedAs, expectedSource, targetTbl);
-        assertProxyBatch(model, caller, target, expectedExecutedAs, expectedSource, targetTbl, DataResource.table(KS, ISOLATED_TBL));
+        assertMaskingBehavior(model, caller, target, targetTbl, relative);
+        assertProxyWrite(model, caller, target, expectedExecutedAs, expectedSource, targetTbl, relative);
+        assertProxyBatch(model, caller, target, expectedExecutedAs, expectedSource, targetTbl, DataResource.table(KS, ISOLATED_TBL), relative);
     }
 
     private void assertProxyWrite(AuthModel model, String caller, String proxyTarget,
                                   @Nullable String expectedExecutedAs, @Nullable InetAddress expectedSource,
-                                  DataResource targetTbl)
+                                  DataResource targetTbl, boolean relative)
     {
+        boolean isProxied = expectedExecutedAs != null;
+        boolean missingKeyspace = relative && (isProxied || !KS.equals(sessionKeyspace.get(caller)));
+        boolean failureFiltered = isFailureFilteredByKeyspace(caller, isProxied);
         String effectiveUser = proxyTarget != null ? proxyTarget : caller;
         boolean canModify = model.expectedPermissions(effectiveUser, targetTbl).contains(Permission.MODIFY);
         try
         {
             useUser(caller, PASSWORD);
-            executeQuery(insertVal(TBL_METADATA, 2, WRITTEN_VAL), proxyTarget);
+            executeQuery(updateVal(TBL_METADATA, 2, WRITTEN_VAL, relative), proxyTarget);
+            if (missingKeyspace)
+                fail(String.format("Expected InvalidQueryException for relative write as %s -> %s (sessionKs=%s)", caller, proxyTarget, sessionKeyspace.get(caller)));
             if (!canModify)
                 fail(String.format("Expected UnauthorizedException because user %s lacks MODIFY on %s", effectiveUser, targetTbl));
             assertSingleAuditEntry(model, caller, expectedExecutedAs, expectedSource, AuditLogEntryType.UPDATE);
         }
+        catch (InvalidQueryException e)
+        {
+            if (!missingKeyspace)
+                fail(String.format("Unexpected InvalidQueryException on write for %s -> %s: %s", caller, proxyTarget, e.getMessage()));
+            assertSingleAuditEntry(model, caller, expectedExecutedAs, expectedSource, AuditLogEntryType.REQUEST_FAILURE, failureFiltered);
+        }
         catch (UnauthorizedException e)
         {
-            if (canModify)
-                fail(String.format("Unexpected UnauthorizedException: user %s should have MODIFY on %s", effectiveUser, targetTbl));
-            assertSingleAuditEntry(model, caller, expectedExecutedAs, expectedSource, AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
+            if (missingKeyspace || canModify)
+                fail(String.format("Unexpected UnauthorizedException: user %s should %s on %s", effectiveUser, missingKeyspace ? "fail with InvalidQueryException" : "have MODIFY", targetTbl));
+            assertSingleAuditEntry(model, caller, expectedExecutedAs, expectedSource, AuditLogEntryType.UNAUTHORIZED_ATTEMPT, failureFiltered);
         }
         finally
         {
             useSuperUser();
         }
-        if (canModify)
+        if (!missingKeyspace && canModify)
         {
             assertEquals("Proxied write value mismatch!", WRITTEN_VAL,
                          executeNet(selectVal(TBL_METADATA, 2)).one().getString("val"));
@@ -717,18 +835,21 @@ public class AuthorizationStatefulTest extends CQLTester
 
     private void assertProxyBatch(AuthModel model, String caller, String proxyTarget,
                                   @Nullable String expectedExecutedAs, @Nullable InetAddress expectedSource,
-                                  DataResource tbl1, DataResource tbl2)
+                                  DataResource tbl1, DataResource tbl2, boolean relative)
     {
+        boolean isProxied = expectedExecutedAs != null;
+        boolean missingKeyspace = relative && (isProxied || !KS.equals(sessionKeyspace.get(caller)));
+        boolean failureFiltered = isFailureFilteredByKeyspace(caller, isProxied);
         String effectiveUser = proxyTarget != null ? proxyTarget : caller;
         boolean canModifyBoth = model.expectedPermissions(effectiveUser, tbl1).contains(Permission.MODIFY)
                                 && model.expectedPermissions(effectiveUser, tbl2).contains(Permission.MODIFY);
-        BatchStatement batch = new BatchStatement();
-        batch.add(toDriverStatement(insertVal(TBL_METADATA, 2, WRITTEN_VAL)));
-        batch.add(toDriverStatement(insertVal(ISOLATED_TBL_METADATA, 2, WRITTEN_VAL)));
+        BatchStatement batch = buildWriteBatch(relative);
         try
         {
             useUser(caller, PASSWORD);
             executeAudited(batch, proxyTarget);
+            if (missingKeyspace)
+                fail(String.format("Expected InvalidQueryException for relative batch as %s -> %s (sessionKs=%s)", caller, proxyTarget, sessionKeyspace.get(caller)));
             if (!canModifyBoth)
                 fail(String.format("Expected UnauthorizedException because user %s lacks MODIFY on both tables", effectiveUser));
 
@@ -737,26 +858,33 @@ public class AuthorizationStatefulTest extends CQLTester
                                                          .collect(Collectors.toList());
             if (!model.shouldAudit(caller, expectedExecutedAs))
             {
-                assertTrue("Expected batch audit entries to be filtered out, got: " + batchEntries, batchEntries.isEmpty());
+                assertTrue("Expected batch audit entries to be filtered out, got: " + formatEntries(batchEntries), batchEntries.isEmpty());
             }
             else
             {
-                assertEquals("Expected 3 batch audit entries (1 BATCH + 2 statements)", 3, batchEntries.size());
+                int expectedCount = failureFiltered ? 2 : 3;
+                assertEquals("Expected " + expectedCount + " batch audit entries, got: " + formatEntries(batchEntries), expectedCount, batchEntries.size());
                 for (AuditLogEntry e : batchEntries)
                     assertAuditIdentity(e, caller, expectedExecutedAs, expectedSource);
             }
         }
+        catch (InvalidQueryException e)
+        {
+            if (!missingKeyspace)
+                fail(String.format("Unexpected InvalidQueryException on batch for %s -> %s: %s", caller, proxyTarget, e.getMessage()));
+            assertSingleAuditEntry(model, caller, expectedExecutedAs, expectedSource, AuditLogEntryType.REQUEST_FAILURE, failureFiltered);
+        }
         catch (UnauthorizedException e)
         {
-            if (canModifyBoth)
+            if (missingKeyspace || canModifyBoth)
                 fail(String.format("Unexpected UnauthorizedException on batch for %s: %s", effectiveUser, e.getMessage()));
-            assertSingleAuditEntry(model, caller, expectedExecutedAs, expectedSource, AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
+            assertSingleAuditEntry(model, caller, expectedExecutedAs, expectedSource, AuditLogEntryType.UNAUTHORIZED_ATTEMPT, failureFiltered);
         }
         finally
         {
             useSuperUser();
         }
-        if (canModifyBoth)
+        if (!missingKeyspace && canModifyBoth)
         {
             assertEquals(WRITTEN_VAL, executeNet(selectVal(TBL_METADATA, 2)).one().getString("val"));
             assertEquals(WRITTEN_VAL, executeNet(selectVal(ISOLATED_TBL_METADATA, 2)).one().getString("val"));
@@ -772,9 +900,11 @@ public class AuthorizationStatefulTest extends CQLTester
         }
     }
 
-    private void assertMaskingBehavior(AuthModel model, String caller, @Nullable String proxyTarget, DataResource targetTbl)
+    private void assertMaskingBehavior(AuthModel model, String caller, @Nullable String proxyTarget, DataResource targetTbl, boolean relative)
     {
         boolean isProxied = proxyTarget != null && !caller.equals(proxyTarget);
+        boolean missingKeyspace = relative && (isProxied || !KS.equals(sessionKeyspace.get(caller)));
+        boolean failureFiltered = isFailureFilteredByKeyspace(caller, isProxied);
         String expectedExecutedAs = isProxied ? proxyTarget : null;
         InetAddress expectedSource = isProxied ? PROXY_CLIENT_ADDR : null;
         String effectiveUser = proxyTarget != null ? proxyTarget : caller;
@@ -783,7 +913,9 @@ public class AuthorizationStatefulTest extends CQLTester
         {
             useUser(caller, PASSWORD);
 
-            ResultSet rs = executeQuery(selectVal(TBL_METADATA, 1), proxyTarget);
+            ResultSet rs = executeQuery(selectVal(TBL_METADATA, 1, relative), proxyTarget);
+            if (missingKeyspace)
+                fail(String.format("Expected InvalidQueryException for relative SELECT as %s -> %s (sessionKs=%s)", caller, proxyTarget, sessionKeyspace.get(caller)));
             if (!perms.contains(Permission.SELECT))
                 fail(String.format("Expected UnauthorizedException because user %s lacks SELECT on %s", effectiveUser, targetTbl));
             assertSingleAuditEntry(model, caller, expectedExecutedAs, expectedSource, AuditLogEntryType.SELECT);
@@ -795,12 +927,7 @@ public class AuthorizationStatefulTest extends CQLTester
             boolean canFilterMasked = perms.contains(Permission.SELECT_MASKED) || perms.contains(Permission.UNMASK);
             try
             {
-                Select filteredSelect = Select.builder(TBL_METADATA)
-                                              .columnSelection("val")
-                                              .value(COL_VAL, Literal.of(CLEAR_VAL))
-                                              .allowFiltering()
-                                              .build();
-                ResultSet filterRs = executeQuery(filteredSelect, proxyTarget);
+                ResultSet filterRs = executeQuery(selectValFiltered(TBL_METADATA, CLEAR_VAL, relative), proxyTarget);
                 if (!canFilterMasked)
                     fail(String.format("Expected UnauthorizedException: user %s lacks SELECT_MASKED or UNMASK to filter on masked column", effectiveUser));
 
@@ -813,12 +940,18 @@ public class AuthorizationStatefulTest extends CQLTester
                     fail("Unexpected exception filtering on masked column: " + e.getMessage());
             }
         }
+        catch (InvalidQueryException e)
+        {
+            if (!missingKeyspace)
+                fail(String.format("Unexpected InvalidQueryException for %s -> %s: %s", caller, proxyTarget, e.getMessage()));
+            assertSingleAuditEntry(model, caller, expectedExecutedAs, expectedSource, AuditLogEntryType.REQUEST_FAILURE, failureFiltered);
+        }
         catch (UnauthorizedException e)
         {
-            if (perms.contains(Permission.SELECT))
-                fail(String.format("Unexpected UnauthorizedException: caller %s (as %s) should have SELECT on %s: %s",
-                                   caller, effectiveUser, targetTbl, e.getMessage()));
-            assertSingleAuditEntry(model, caller, expectedExecutedAs, expectedSource, AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
+            if (missingKeyspace || perms.contains(Permission.SELECT))
+                fail(String.format("Unexpected UnauthorizedException: caller %s (as %s) should %s on %s: %s",
+                                   caller, effectiveUser, missingKeyspace ? "fail with InvalidQueryException" : "have SELECT", targetTbl, e.getMessage()));
+            assertSingleAuditEntry(model, caller, expectedExecutedAs, expectedSource, AuditLogEntryType.UNAUTHORIZED_ATTEMPT, failureFiltered);
         }
         finally
         {
@@ -840,20 +973,41 @@ public class AuthorizationStatefulTest extends CQLTester
         return effective;
     }
 
+    private static TableReference tableRef(TableMetadata table, boolean relative)
+    {
+        return relative ? new TableReference(table.name) : TableReference.from(table);
+    }
+
     private static Select selectVal(TableMetadata table, int id)
     {
-        return Select.builder(table)
-                     .columnSelection("val")
+        return selectVal(table, id, false);
+    }
+
+    private static Select selectVal(TableMetadata table, int id, boolean relative)
+    {
+        return Select.builder()
+                     .table(tableRef(table, relative))
+                     .selection(COL_VAL)
                      .value(COL_ID, Literal.of(id))
                      .build();
     }
 
-    private static Mutation.Insert insertVal(TableMetadata table, int id, String val)
+    private static Select selectValFiltered(TableMetadata table, String val, boolean relative)
     {
-        return Mutation.insert(table)
-                       .value(COL_ID, Literal.of(id))
-                       .value(COL_VAL, Literal.of(val))
-                       .build();
+        return Select.builder()
+                     .table(tableRef(table, relative))
+                     .selection(COL_VAL)
+                     .value(COL_VAL, Literal.of(val))
+                     .allowFiltering()
+                     .build();
+    }
+
+    private static Mutation.Update updateVal(TableMetadata table, int id, String val, boolean relative)
+    {
+        return new Mutation.BasicUpdateBuilder(tableRef(table, relative))
+               .set(COL_VAL, Literal.of(val))
+               .where(COL_ID, Conditional.Where.Inequality.EQUAL, Literal.of(id))
+               .build();
     }
 
     private static Mutation.Delete deleteRow(TableMetadata table, int id)
@@ -1085,16 +1239,11 @@ public class AuthorizationStatefulTest extends CQLTester
             directGrants.computeIfAbsent(res, k -> new HashSet<>()).addAll(Sets.difference(res.applicablePermissions(), Permission.EXPLICIT_GRANT_ONLY));
         }
 
-        void revokeAll(IResource res, boolean includeExplicitGrantOnly)
+        void revokeAll(IResource res)
         {
             Set<Permission> perms = directGrants.get(res);
             if (perms != null)
-            {
-                Set<Permission> toRemove = includeExplicitGrantOnly
-                                           ? res.applicablePermissions()
-                                           : Sets.difference(res.applicablePermissions(), Permission.EXPLICIT_GRANT_ONLY);
-                perms.removeAll(toRemove);
-            }
+                perms.removeAll(res.applicablePermissions());
         }
 
         Set<Permission> expectedPermissions(IResource res)

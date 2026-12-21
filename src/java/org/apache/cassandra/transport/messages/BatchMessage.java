@@ -177,6 +177,7 @@ public class BatchMessage extends Message.Request
         try
         {
             state = ProxyExecution.resolve(state, getCustomPayload());
+            ProxyExecution.rejectKeyspaceIfProxied(state.getClientState(), options.getKeyspace());
 
             if (traceRequest)
                 traceQuery(state);
@@ -198,6 +199,7 @@ public class BatchMessage extends Message.Request
                     p = handler.getPrepared((MD5Digest)query);
                     if (null == p)
                         throw new PreparedQueryNotFoundException((MD5Digest)query);
+                    ProxyExecution.rejectUnqualifiedIfProxied(state.getClientState(), p);
                 }
 
                 byte[][] queryValues = values.get(i);

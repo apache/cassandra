@@ -26,9 +26,11 @@ import java.util.Map;
 import java.util.Queue;
 import java.util.stream.Collectors;
 
+import com.datastax.driver.core.BatchStatement;
 import com.datastax.driver.core.SimpleStatement;
 import com.datastax.driver.core.Statement;
 import com.datastax.driver.core.exceptions.InvalidQueryException;
+import com.datastax.driver.core.exceptions.UnauthorizedException;
 import com.google.common.net.InetAddresses;
 
 import org.junit.After;
@@ -123,7 +125,8 @@ public class ProxyAuditLogTest extends CQLTester
         assertThatThrownBy(() -> sessionNet().execute(missingIp)).isInstanceOf(InvalidQueryException.class);
 
         AuditLogEntry entry = single(select());
-        assertThat(entry.getType()).isEqualTo(AuditLogEntryType.REQUEST_FAILURE);
+        assertThat(entry.getType()).isEqualTo(AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
+        assertThat(entry.getType().getCategory()).isEqualTo(AuditLogEntryCategory.AUTH);
         assertThat(entry.getUser()).isEqualTo(PROXY_ROLE);
         assertThat(entry.getExecutedAs()).isEqualTo("alice");
         assertThat(entry.getExecutedAsSource()).isNull();
@@ -151,7 +154,8 @@ public class ProxyAuditLogTest extends CQLTester
             .hasMessageContaining("Proxy execution as a superuser is not allowed");
 
             AuditLogEntry entry = single(select());
-            assertThat(entry.getType()).isEqualTo(AuditLogEntryType.REQUEST_FAILURE);
+            assertThat(entry.getType()).isEqualTo(AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
+            assertThat(entry.getType().getCategory()).isEqualTo(AuditLogEntryCategory.AUTH);
             assertThat(entry.getUser()).isEqualTo(PROXY_ROLE);
             assertThat(entry.getExecutedAs()).isEqualTo("su_audit");
             assertThat(entry.getExecutedAsSource()).isEqualTo(InetAddresses.forString("127.0.0.1"));
@@ -160,6 +164,38 @@ public class ProxyAuditLogTest extends CQLTester
         {
             asSuperuser("DROP ROLE IF EXISTS su_audit");
         }
+    }
+
+    @Test
+    public void testUseSystemDoesNotBypassRefusedProxyAuditLog()
+    {
+        useUser(PROXY_ROLE, PASSWORD);
+        sessionNet().execute("USE system");
+        auditLog().clear();
+
+        // Refused proxied QUERY must not inherit ks:system (which is excluded by default)
+        assertThatThrownBy(() -> asProxy(new SimpleStatement(select()), "cassandra"))
+        .isInstanceOf(UnauthorizedException.class);
+
+        AuditLogEntry queryEntry = single(select());
+        assertThat(queryEntry.getType()).isEqualTo(AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
+        assertThat(queryEntry.getUser()).isEqualTo(PROXY_ROLE);
+        assertThat(queryEntry.getExecutedAs()).isEqualTo("cassandra");
+        assertThat(queryEntry.getKeyspace()).isNull();
+
+        auditLog().clear();
+
+        // Same for refused proxied BATCH
+        BatchStatement batch = new BatchStatement();
+        batch.add(new SimpleStatement(format("INSERT INTO %s (k, v) VALUES (1, 'a')", table)));
+        assertThatThrownBy(() -> asProxy(batch, "cassandra"))
+        .isInstanceOf(UnauthorizedException.class);
+
+        AuditLogEntry batchEntry = single("BATCH of 1 statements");
+        assertThat(batchEntry.getType()).isEqualTo(AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
+        assertThat(batchEntry.getUser()).isEqualTo(PROXY_ROLE);
+        assertThat(batchEntry.getExecutedAs()).isEqualTo("cassandra");
+        assertThat(batchEntry.getKeyspace()).isNull();
     }
 
     private String select()

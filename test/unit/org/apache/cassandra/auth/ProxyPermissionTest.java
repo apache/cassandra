@@ -113,7 +113,7 @@ public class ProxyPermissionTest extends CQLTester
     }
 
     @Test
-    public void testPreparedRevokeAllAcrossDifferentCallers()
+    public void testRevokeAllOnRoleRequiresProxyPermission()
     {
         executeNet(format("CREATE ROLE %s WITH login = true AND password = '%s'", CREATOR, PASSWORD));
         executeNet(format("GRANT ALL PERMISSIONS ON ROLE %s TO %s", TARGET, CREATOR));
@@ -122,15 +122,20 @@ public class ProxyPermissionTest extends CQLTester
 
         String revokeAll = format("REVOKE ALL PERMISSIONS ON ROLE %s FROM %s", TARGET, PROXY);
 
-        // First execute prepared REVOKE ALL as CREATOR (no PROXY) -> preserves PROXY
+        // CREATOR lacks PROXY -> REVOKE ALL fails closed instead of silently leaving PROXY behind
         useUser(CREATOR, PASSWORD);
-        sessionNet().execute(sessionNet().prepare(revokeAll).bind());
+        assertThatThrownBy(() -> sessionNet().execute(sessionNet().prepare(revokeAll).bind()))
+        .isInstanceOf(UnauthorizedException.class);
 
         useSuperUser();
         assertRowsNet(executeNet(format("LIST ALL PERMISSIONS OF %s", PROXY)),
+                      row(PROXY, PROXY, format("<role %s>", TARGET), "ALTER"),
+                      row(PROXY, PROXY, format("<role %s>", TARGET), "DROP"),
+                      row(PROXY, PROXY, format("<role %s>", TARGET), "AUTHORIZE"),
+                      row(PROXY, PROXY, format("<role %s>", TARGET), "DESCRIBE"),
                       row(PROXY, PROXY, format("<role %s>", TARGET), "PROXY"));
 
-        // Re-executing the same prepared statement as superuser (has PROXY) must still revoke PROXY
+        // Superuser (has PROXY) revokes all permissions including PROXY
         sessionNet().execute(sessionNet().prepare(revokeAll).bind());
         assertRowsNet(executeNet(format("LIST ALL PERMISSIONS OF %s", PROXY)));
     }

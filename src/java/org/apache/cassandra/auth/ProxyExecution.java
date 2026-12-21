@@ -27,6 +27,7 @@ import java.util.Map;
 import com.google.common.net.InetAddresses;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.cql3.QueryHandler;
 import org.apache.cassandra.db.guardrails.GuardrailViolatedException;
 import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.exceptions.InvalidRequestException;
@@ -51,13 +52,28 @@ public final class ProxyExecution
             return state;
 
         if (!DatabaseDescriptor.getAuthorizer().requireAuthorization())
-            throw new UnauthorizedException("Proxy execution requires authorization to be enabled");
+            throw new ProxyUnauthorizedException(null, null, "Proxy execution requires authorization to be enabled");
 
         ClientState caller = state.getClientState();
         // Re-validate caller on every proxied request so DC/CIDR revocations apply to open connections
-        caller.validateLogin();
+        try
+        {
+            caller.validateLogin();
+        }
+        catch (UnauthorizedException e)
+        {
+            throw new ProxyUnauthorizedException(null, null, e.getMessage());
+        }
 
-        String targetName = decode(PAYLOAD_KEY, customPayload.get(PAYLOAD_KEY));
+        String targetName;
+        try
+        {
+            targetName = decode(PAYLOAD_KEY, customPayload.get(PAYLOAD_KEY));
+        }
+        catch (InvalidRequestException e)
+        {
+            throw new ProxyInvalidRequestException(null, null, e.getMessage(), e);
+        }
         String callerName = caller.getUser().getName();
         if (targetName.equals(callerName))
             return state;
@@ -110,10 +126,16 @@ public final class ProxyExecution
                               state.generatedNowInSeconds());
     }
 
-    public static final class ProxyUnauthorizedException extends UnauthorizedException
+    public interface ProxyFailure
     {
-        public final String target;
-        public final InetAddress clientAddress;
+        String target();
+        InetAddress clientAddress();
+    }
+
+    public static final class ProxyUnauthorizedException extends UnauthorizedException implements ProxyFailure
+    {
+        private final String target;
+        private final InetAddress clientAddress;
 
         public ProxyUnauthorizedException(String target, InetAddress clientAddress, String message)
         {
@@ -121,12 +143,24 @@ public final class ProxyExecution
             this.target = target;
             this.clientAddress = clientAddress;
         }
+
+        @Override
+        public String target()
+        {
+            return target;
+        }
+
+        @Override
+        public InetAddress clientAddress()
+        {
+            return clientAddress;
+        }
     }
 
-    public static final class ProxyInvalidRequestException extends InvalidRequestException
+    public static final class ProxyInvalidRequestException extends InvalidRequestException implements ProxyFailure
     {
-        public final String target;
-        public final InetAddress clientAddress;
+        private final String target;
+        private final InetAddress clientAddress;
 
         public ProxyInvalidRequestException(String target, InetAddress clientAddress, String message, Throwable cause)
         {
@@ -134,6 +168,30 @@ public final class ProxyExecution
             this.target = target;
             this.clientAddress = clientAddress;
         }
+
+        @Override
+        public String target()
+        {
+            return target;
+        }
+
+        @Override
+        public InetAddress clientAddress()
+        {
+            return clientAddress;
+        }
+    }
+
+    public static void rejectKeyspaceIfProxied(ClientState state, String keyspace)
+    {
+        if(state.isProxied() && keyspace != null)
+            throw new InvalidRequestException("Keyspace option is not supported with proxy execution, use fully qualified names instead");
+    }
+
+    public static void rejectUnqualifiedIfProxied(ClientState state, QueryHandler.Prepared prepared)
+    {
+        if(state.isProxied() && !prepared.fullyQualified && prepared.keyspace != null)
+            throw new InvalidRequestException("Unqualified prepared statements are not supported with proxy execution, use fully qualified names instead!");
     }
 
     private static InetSocketAddress decodeClientAddress(Map<String, ByteBuffer> customPayload)

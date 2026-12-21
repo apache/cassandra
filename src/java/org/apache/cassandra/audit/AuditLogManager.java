@@ -168,22 +168,19 @@ public class AuditLogManager implements QueryEvents.Listener, AuthEvents.Listene
     {
         AuditLogEntry.Builder builder = new AuditLogEntry.Builder(logEntry);
 
-        // a refused proxy attempt never got a proxied state, so take its target (and client IP, if parsed) from the refusal
-        if (e instanceof ProxyExecution.ProxyUnauthorizedException)
+        // a refused proxy attempt never got a proxied state, so take its target (and client IP, if parsed)
+        // from the refusal and clear any keyspace inherited from the proxy connection's USE statement
+        if (e instanceof ProxyExecution.ProxyFailure)
         {
-            ProxyExecution.ProxyUnauthorizedException pe = (ProxyExecution.ProxyUnauthorizedException) e;
-            builder.setExecutedAs(pe.target);
-            builder.setExecutedAsSource(pe.clientAddress);
-        }
-        else if (e instanceof ProxyExecution.ProxyInvalidRequestException)
-        {
-            ProxyExecution.ProxyInvalidRequestException pe = (ProxyExecution.ProxyInvalidRequestException) e;
-            builder.setExecutedAs(pe.target);
-            if (pe.clientAddress != null)
-                builder.setExecutedAsSource(pe.clientAddress);
+            ProxyExecution.ProxyFailure pf = (ProxyExecution.ProxyFailure) e;
+            if (pf.target() != null)
+                builder.setExecutedAs(pf.target());
+            if (pf.clientAddress() != null)
+                builder.setExecutedAsSource(pf.clientAddress());
+            builder.setKeyspace((String) null);
         }
 
-        if (e instanceof UnauthorizedException)
+        if (e instanceof UnauthorizedException || e instanceof ProxyExecution.ProxyFailure)
         {
             builder.setType(AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
         }

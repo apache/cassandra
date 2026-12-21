@@ -139,9 +139,12 @@ public class ExecuteMessage extends Message.Request
             prepared = handler.getPrepared(statementId);
 
             state = ProxyExecution.resolve(state, getCustomPayload());
+            ProxyExecution.rejectKeyspaceIfProxied(state.getClientState(), options.getKeyspace());
 
             if (prepared == null)
                 throw new PreparedQueryNotFoundException(statementId);
+
+            ProxyExecution.rejectUnqualifiedIfProxied(state.getClientState(), prepared);
 
             if (!prepared.fullyQualified && prepared.statement.eligibleAsPreparedStatement() && !Objects.equals(state.getClientState().getRawKeyspace(), prepared.keyspace))
             {

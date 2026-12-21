@@ -722,8 +722,8 @@ For example:
 include::cassandra:example$CQL/revoke_perm.cql[]
 ----
 
-`REVOKE ALL` also revokes `PROXY`, but only if the caller has `PROXY` on the
-resource.
+`REVOKE ALL` also revokes `PROXY`, and requires the caller to hold `PROXY` on
+the resource.
 
 Because of their function in normal driver operations, certain tables
 cannot have their `SELECT` permissions revoked. The

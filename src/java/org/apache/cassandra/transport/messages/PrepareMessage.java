@@ -126,6 +126,7 @@ public class PrepareMessage extends Message.Request
         try
         {
             state = ProxyExecution.resolve(state, getCustomPayload());
+            ProxyExecution.rejectKeyspaceIfProxied(state.getClientState(), keyspace);
 
             if (traceRequest)
                 Tracing.instance.begin("Preparing CQL3 query", state.getClientAddress(), ImmutableMap.of("query", query));
