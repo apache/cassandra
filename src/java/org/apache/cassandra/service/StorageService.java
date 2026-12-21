@@ -581,6 +581,9 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
             Gossiper.instance.forceNewerGeneration();
             Gossiper.instance.start((int) (currentTimeMillis() / 1000), true);
+
+            // Publish any index status changes made while gossip was disabled
+            IndexStatusManager.instance.republishLocalIndexStatus();
         }
     }
 
@@ -1262,6 +1265,19 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     public int getInternodeStreamingTcpUserTimeoutInMS()
     {
         return DatabaseDescriptor.getInternodeStreamingTcpUserTimeoutInMS();
+    }
+
+    public void setInternodeMaxOutboundConnectionsPerSecond(int value)
+    {
+        int existing = DatabaseDescriptor.getInternodeMaxOutboundConnectionsPerSecond();
+        MessagingService.instance().socketFactory.updateOutboundConnectionRateLimiter(value);
+        DatabaseDescriptor.setInternodeMaxOutboundConnectionsPerSecond(value);
+        logger.info("Set internode max outbound connections per second from {} to {}", existing, value);
+    }
+
+    public int getInternodeMaxOutboundConnectionsPerSecond()
+    {
+        return DatabaseDescriptor.getInternodeMaxOutboundConnectionsPerSecond();
     }
 
     public void setCounterWriteRpcTimeout(long value)

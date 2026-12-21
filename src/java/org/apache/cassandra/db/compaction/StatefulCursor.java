@@ -41,6 +41,7 @@ import static org.apache.cassandra.db.rows.Cell.NO_TTL;
 import static org.apache.cassandra.io.sstable.SSTableCursorReader.State.CELL_END;
 import static org.apache.cassandra.io.sstable.SSTableCursorReader.State.CELL_HEADER_START;
 import static org.apache.cassandra.io.sstable.SSTableCursorReader.State.CELL_VALUE_START;
+import static org.apache.cassandra.io.sstable.SSTableCursorReader.State.DONE;
 import static org.apache.cassandra.io.sstable.SSTableCursorReader.State.UNFILTERED_END;
 import static org.apache.cassandra.io.sstable.SSTableCursorReader.State.isState;
 
@@ -48,6 +49,11 @@ class StatefulCursor extends SSTableCursorReader
 {
     private final Config.CorruptedTombstoneStrategy corruptedTombstoneStrategy = DatabaseDescriptor.getCorruptedTombstoneStrategy();
     private final boolean corruptedTombstoneValidationEnabled = corruptedTombstoneStrategy != Config.CorruptedTombstoneStrategy.disabled;
+    /**
+     * True once a corrupt value of the current row or marker is reported.  The iterator logs one warning for
+     * each row, in {@link UnfilteredValidation#maybeValidateUnfiltered}, so the cursor reports only the first.
+     */
+    private boolean invalidReportedForUnfiltered;
 
     private PartitionDescriptor currPartition;
     /**
@@ -67,6 +73,21 @@ class StatefulCursor extends SSTableCursorReader
 
     private boolean isOpenRangeTombstonePresent = false;
 
+    /**
+     * This cursor's place in the order the iterator path's partition merge gives the sources of
+     * the current partition. Set by {@link CursorMergeOrder} only.
+     */
+    int partitionMergeIndex;
+
+    /**
+     * This cursor's place in the last cursor sort. Equal cursors get the same value. Set by
+     * {@link CursorMergeOrder} only.
+     */
+    int mergeRank;
+
+    /** Marks this cursor while {@link CursorMergeOrder} checks a merge group. Set by it only. */
+    long mergeGroupMark;
+
     public StatefulCursor(SSTableReader reader, DiskAccessMode diskAccessMode)
     {
         this(reader, null, diskAccessMode);
@@ -76,9 +97,10 @@ class StatefulCursor extends SSTableCursorReader
     public StatefulCursor(SSTableReader reader, Collection<PartitionPositionBounds> bounds, DiskAccessMode diskAccessMode)
     {
         super(reader, bounds, diskAccessMode);
-        // A deletion-only complex column must reach the merge as a position of its own, so that
-        // its column-level deletion reaches the output. pauseAtEmptyComplexColumns defaults to
-        // true on SSTableCursorReader for exactly this reason; no override needed here.
+        // A complex column with a deletion on disk and no cells must reach the merge as a position
+        // of its own. A non-live deletion must reach the output, and the iterator keeps a LIVE one
+        // when it does not merge the row. pauseAtEmptyComplexColumns defaults to true on
+        // SSTableCursorReader for this reason; no override needed here.
         currPartition = new PartitionDescriptor(reader.getPartitioner().createReusableKey(0));
         prevPartition = new PartitionDescriptor(reader.getPartitioner().createReusableKey(0));
         unfiltered = new UnfilteredDescriptor(reader.header.clusteringTypes());
@@ -86,6 +108,12 @@ class StatefulCursor extends SSTableCursorReader
 
     public int readPartitionHeader()
     {
+        // Rejected here rather than in readPartitionHeader(PartitionDescriptor), which is past the
+        // swap below: a DONE cursor has no next partition, and rotating the descriptors on a call
+        // that cannot succeed leaves prev holding content the write side never wrote.
+        if (state() == DONE)
+            throw new IllegalStateException("readPartitionHeader() on a cursor that is DONE");
+
         // A range never spans a partition, so one left open belongs to the partition that ended.
         // Reporting it here names that partition; carrying the flag forward would blame the next
         // partition's first start bound instead, and would hide an unmatched close in it.
@@ -120,6 +148,12 @@ class StatefulCursor extends SSTableCursorReader
         PartitionDescriptor detached = prevPartition;
         prevPartition = floater;
         return detached;
+    }
+
+    /** The partition before the current one, until the write side detaches it. */
+    PartitionDescriptor prevPartition()
+    {
+        return prevPartition;
     }
 
     /**
@@ -166,15 +200,36 @@ class StatefulCursor extends SSTableCursorReader
     public int skipUnfiltered()
     {
         if (isState(state(), CELL_HEADER_START | CELL_VALUE_START | CELL_END))
-            return super.skipRowCells(unfiltered().dataStart(), unfiltered().size(), false);
+            return skipRemainingCells();
 
         return super.skipUnfiltered(false);
+    }
+
+    /**
+     * SSTableIdentityIterator reads every cell of every row, the rows that compaction then drops
+     * included. So read the cells rather than seek past them: the read rejects a negative ttl as
+     * corrupt, and when the checks are on, each cell is validated. Compaction skips a row only after a
+     * strict-liveness drop, or skips the static row when the schema has no static columns.
+     */
+    private int skipRemainingCells()
+    {
+        int state = state();
+        while (state != UNFILTERED_END)
+        {
+            if (state == CELL_HEADER_START)
+                state = readCellHeader();
+            else if (state == CELL_VALUE_START)
+                state = skipCellValue();
+            else
+                state = continueReading();
+        }
+        return state;
     }
 
     public int skipStaticRow()
     {
         if (isState(state(), CELL_HEADER_START | CELL_VALUE_START | CELL_END))
-            return super.skipRowCells(unfiltered().dataStart(), unfiltered().size(), false);
+            return skipRemainingCells();
 
         return super.skipStaticRow(false);
     }
@@ -189,9 +244,10 @@ class StatefulCursor extends SSTableCursorReader
     public String toString()
     {
         return "StatefulCursor{" +
-               "pHeader=" + currPartition() +
+               "sstable=" + ssTableReader().descriptor +
+               ", pHeader=" + currPartition() +
                ", rHeader=" + unfiltered() +
-               ", state=" + state() +
+               ", state=" + SSTableCursorReader.State.name(state()) +
                '}';
     }
 
@@ -255,6 +311,7 @@ class StatefulCursor extends SSTableCursorReader
     public void readRowHeader()
     {
         super.readRowHeader(unfiltered);
+        invalidReportedForUnfiltered = false;
         if (corruptedTombstoneValidationEnabled)
             validateInvalidRowDeletion();
     }
@@ -262,6 +319,7 @@ class StatefulCursor extends SSTableCursorReader
     public void readTombstoneMarker()
     {
         super.readTombstoneMarker(unfiltered);
+        invalidReportedForUnfiltered = false;
 
         if (corruptedTombstoneValidationEnabled)
             validateInvalidTombstoneDeletion();
@@ -278,6 +336,7 @@ class StatefulCursor extends SSTableCursorReader
     public void readStaticRowHeader()
     {
         super.readStaticRowHeader(unfiltered);
+        invalidReportedForUnfiltered = false;
         if (corruptedTombstoneValidationEnabled)
             validateInvalidRowDeletion();
     }
@@ -290,8 +349,13 @@ class StatefulCursor extends SSTableCursorReader
         // earlier cell's values, possibly from an earlier row. The state test excludes
         // UNFILTERED_END, which the dropped-column filter can reach with no cell. producedCell
         // excludes a deletion-only complex column, which returns CELL_END with no cell fields.
-        if (corruptedTombstoneValidationEnabled && isState(state, CELL_VALUE_START | CELL_END) && cellCursor().producedCell)
-            validateInvalidCellDeletion();
+        if (corruptedTombstoneValidationEnabled)
+        {
+            // Check the complex deletion first, as ComplexColumnData.hasInvalidDeletions does.
+            validateInvalidComplexDeletion();
+            if (isState(state, CELL_VALUE_START | CELL_END) && cellCursor().producedCell)
+                validateInvalidCellDeletion();
+        }
         return state;
     }
 
@@ -304,45 +368,76 @@ class StatefulCursor extends SSTableCursorReader
         UnfilteredValidation.handleInvalid(ssTableReader().metadata(), currPartition.key(), ssTableReader(), message);
     }
 
+    /** Reports a corrupt value of the current row or marker, if none of its values was reported yet. */
+    private void reportInvalidOncePerUnfiltered(String message)
+    {
+        if (invalidReportedForUnfiltered)
+            return;
+        invalidReportedForUnfiltered = true;
+        reportInvalid(message);
+    }
+
     /** The row path and the tombstone path both start with this check. */
     private void validateRowDeletionTime()
     {
         if (!unfiltered.deletionTime().validate())
-            reportInvalid("rowDeletion="+unfiltered.deletionTime().toString());
+            reportInvalidOncePerUnfiltered("rowDeletion="+unfiltered.deletionTime().toString());
     }
 
     private void validateInvalidTombstoneDeletion()
     {
         validateRowDeletionTime();
         if (unfiltered.isBoundary() && !unfiltered.deletionTime2().validate())
-            reportInvalid("rowDeletion2="+unfiltered.deletionTime2().toString());
+            reportInvalidOncePerUnfiltered("rowDeletion2="+unfiltered.deletionTime2().toString());
+    }
+
+    /** Mirrors the complex deletion clause of {@link org.apache.cassandra.db.rows.ComplexColumnData#hasInvalidDeletions()}. */
+    private void validateInvalidComplexDeletion()
+    {
+        CellCursor cells = cellCursor();
+        if (!cells.complexDeletionUnchecked)
+            return;
+        cells.complexDeletionUnchecked = false;
+        if (!cells.complexDeletion.validate())
+            reportInvalidOncePerUnfiltered("complexDeletion=" + cells.complexDeletion);
     }
 
     private void validateInvalidCellDeletion()
     {
-        ReusableCellLivenessInfo cellLiveness = cellCursor().cellLiveness;
+        CellCursor cells = cellCursor();
+        ReusableCellLivenessInfo cellLiveness = cells.cellLiveness;
+        // The iterator validates the built row, so it does not check a cell the row builder dropped:
+        // BTreeRow.Builder.addCell drops a cell the row deletion covers, and CellResolver drops a
+        // collection element older than its complex deletion.
+        long timestamp = cellLiveness.timestamp();
+        if (unfiltered.deletionTime().deletesCellAt(timestamp)
+            || (cells.cellColumn.isComplex() && !cells.complexDeletion.isLive() && timestamp < cells.complexDeletion.markedForDeleteAt()))
+            return;
         if (hasInvalidCellDeletion(cellLiveness.ttl(), cellLiveness.localDeletionTime()))
-            reportInvalid("cellLiveness="+cellLiveness);
+            reportInvalidOncePerUnfiltered("cellLiveness="+cellLiveness);
     }
 
     /**
      * Mirrors {@link org.apache.cassandra.db.rows.AbstractCell#hasInvalidDeletions()}, where
      * {@code ttl != NO_TTL} is the reference's {@code isExpiring()}.
+     * It does not check for a negative ttl: {@code SSTableCursorReader} rejects one as corrupt when it reads the cell.
      */
     @VisibleForTesting
     static boolean hasInvalidCellDeletion(int ttl, long localExpirationTime)
     {
-        return ttl < 0
-               || localExpirationTime == INVALID_DELETION_TIME
+        return localExpirationTime == INVALID_DELETION_TIME
                || localExpirationTime < 0
                || (ttl != NO_TTL && localExpirationTime == NO_DELETION_TIME);
     }
 
-    /** Mirrors the primary-key liveness clause of {@link org.apache.cassandra.db.rows.AbstractRow#hasInvalidDeletions()}. */
+    /**
+     * Mirrors the primary-key liveness clause of {@link org.apache.cassandra.db.rows.AbstractRow#hasInvalidDeletions()}.
+     * It does not check for a negative ttl: {@code SSTableCursorReader.readLivenessInfo} rejects one as corrupt.
+     */
     @VisibleForTesting
     static boolean hasInvalidRowLiveness(int ttl, long localExpirationTime)
     {
-        return ttl != NO_TTL && (ttl < 0 || localExpirationTime < 0);
+        return ttl != NO_TTL && localExpirationTime < 0;
     }
 
     private void validateInvalidRowDeletion()
@@ -350,7 +445,7 @@ class StatefulCursor extends SSTableCursorReader
         validateRowDeletionTime();
         ReusableLivenessInfo livenessInfo = unfiltered.livenessInfo();
         if (hasInvalidRowLiveness(livenessInfo.ttl(), livenessInfo.localExpirationTime()))
-            reportInvalid("rowLiveness="+livenessInfo.toString());
+            reportInvalidOncePerUnfiltered("rowLiveness="+livenessInfo.toString());
     }
 
     private void validateInvalidPartitionDeletion()

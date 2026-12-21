@@ -233,6 +233,18 @@ public class RandomAccessReader extends RebufferingInputStream implements FileDa
         if (newPosition > length())
             throw new IllegalArgumentException(String.format("Unable to seek to position %d in %s (%d bytes) in read-only mode",
                                                          newPosition, getPath(), length()));
+
+        // Nothing to read at the end of the file, so do not rebuffer, as reBuffer() does.
+        // A compressed file has no chunk at this position when its length is a multiple of the chunk length.
+        if (newPosition == length())
+        {
+            bufferHolder.release();
+            bufferHolder = Rebufferer.EMPTY;
+            buffer = bufferHolder.buffer();
+            bufferHolderOffset = newPosition;
+            return;
+        }
+
         reBufferAt(newPosition);
     }
 

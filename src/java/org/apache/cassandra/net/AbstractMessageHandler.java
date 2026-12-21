@@ -253,8 +253,26 @@ public abstract class AbstractMessageHandler extends ChannelInboundHandlerAdapte
 
     protected abstract boolean processFirstFrameOfLargeMessage(IntactFrame frame, Limit endpointReserve, Limit globalReserve) throws IOException;
 
+    /**
+     * Supplies the first frame of a large message, which completes the message if it holds all of it.
+     */
+    protected void supplyFirstFrameOfLargeMessage(LargeMessage<?> largeMessage, IntactFrame frame)
+    {
+        if (largeMessage.supply(frame))
+            receivedCount++;
+        else
+            this.largeMessage = largeMessage;
+    }
+
     protected boolean processSubsequentFrameOfLargeMessage(Frame frame)
     {
+        // the frames of a large message hold only that message
+        if (frame.frameSize > largeMessage.size - largeMessage.received)
+        {
+            processFrameBeyondLargeMessage(frame);
+            return false;
+        }
+
         receivedBytes += frame.frameSize;
         if (largeMessage.supply(frame))
         {
@@ -263,6 +281,11 @@ public abstract class AbstractMessageHandler extends ChannelInboundHandlerAdapte
         }
         return true;
     }
+
+    /**
+     * Fails the connection on a frame that holds more bytes than are left of the large message.
+     */
+    protected abstract void processFrameBeyondLargeMessage(Frame frame);
 
     /*
      * We can handle some corrupt frames gracefully without dropping the connection and losing all the
@@ -379,7 +402,8 @@ public abstract class AbstractMessageHandler extends ChannelInboundHandlerAdapte
             else
             {
                 isActive = processFirstFrameOfLargeMessage(frame, endpointReserve, globalReserve);
-                return isActive; // continue unless fallen behind coprocessor or ran out of reserve capacity again
+                // continue unless done with the message, fallen behind coprocessor or ran out of reserve capacity again
+                return isActive && largeMessage != null;
             }
         }
 
@@ -493,7 +517,7 @@ public abstract class AbstractMessageHandler extends ChannelInboundHandlerAdapte
 
 
     @Override
-    public void channelInactive(ChannelHandlerContext ctx)
+    public void onDecoderClosed()
     {
         isClosed = true;
 

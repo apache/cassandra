@@ -58,6 +58,8 @@ import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.UnfilteredRowIterators;
 import org.apache.cassandra.db.rows.UnfilteredSerializer;
 import org.apache.cassandra.io.sstable.ClusteringDescriptor;
+import org.apache.cassandra.io.sstable.CorruptSSTableException;
+import org.apache.cassandra.io.sstable.CursorIndexWriter;
 import org.apache.cassandra.io.sstable.ISSTableScanner;
 import org.apache.cassandra.io.sstable.PartitionDescriptor;
 import org.apache.cassandra.io.sstable.SSTableCursorReader;
@@ -68,13 +70,13 @@ import org.apache.cassandra.io.sstable.format.SSTableSimpleScanner;
 import org.apache.cassandra.io.sstable.format.SSTableWriter;
 import org.apache.cassandra.io.sstable.format.SortedTableWriter;
 import org.apache.cassandra.io.sstable.format.Version;
-import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.CompactionParams;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.LazyToString;
 import org.apache.cassandra.utils.Throwables;
 import org.apache.cassandra.utils.TimeUUID;
 
@@ -112,14 +114,15 @@ import static org.apache.cassandra.io.sstable.SSTableCursorReader.State.isState;
  *       only purgable tombstones in the row cache.</li>
  *   <li>Keeps track of the compaction progress.</li>
  * </ul>
- * This compaction implementation does not support 2ndary indexes, trie (BTI) sstable output,
- * counter columns, or a multi-cell column that the schema has dropped, and it stands aside for a
- * compaction that ignores gc grace for a key; see {@link #isSupported} and
- * {@link #unsupportedMetadata} for the full set of gates.
+ * This compaction implementation writes the BIG and BTI output formats and supports complex
+ * (collection and UDT) columns. It does not support secondary indexes, counter columns, or a
+ * multi-cell column that the schema has dropped. A compaction that ignores gc grace for a key
+ * uses the iterator path. See {@link #isSupported} and {@link #unsupportedMetadata} for the
+ * full list of checks.
  * <p>
- *     This compaction implementation avoids garbage creation per partition/row/cell by utilizing reader/writer code
- *     which supports reusable copies of sstable entry components. The implementation consolidates and duplicates code
- *     from various classes to support the use of these reusable structures.
+ * To avoid creating garbage for each partition, row, and cell, this compactor reuses reader and
+ * writer objects that copy sstable components in place. That reuse is why some code here is
+ * duplicated from other classes.
  * </p>
  */
 public class CursorCompactor extends CompactionInfo.Holder
@@ -131,11 +134,19 @@ public class CursorCompactor extends CompactionInfo.Holder
 
         if (unsupportedScanners(metadata, scanners))
             return false;
-        // BTI index writing is not supported yet
-        if (!(DatabaseDescriptor.getSelectedSSTableFormat() instanceof BigFormat))
+        CursorIndexWriter.Factory indexWriterFactory = DatabaseDescriptor.getSelectedSSTableFormat().cursorIndexWriterFactory();
+        if (indexWriterFactory == null)
         {
-            LOGGER.debug("Cursor compaction is not supported for {}.{}: only the BIG sstable output format is supported, not {}",
+            LOGGER.debug("Cursor compaction is not supported for {}.{}: the selected sstable output format {} does not support it",
                          metadata.keyspace, metadata.name, DatabaseDescriptor.getSelectedSSTableFormat());
+            return false;
+        }
+        // The writer is cast to a SortedTableWriter once per output sstable; checking the class here
+        // falls back before any cursor is open.
+        if (!SortedTableWriter.class.isAssignableFrom(indexWriterFactory.writerClass()))
+        {
+            LOGGER.debug("Cursor compaction is not supported for {}.{}: the selected sstable output format {} writes with {}, which is not a SortedTableWriter",
+                         metadata.keyspace, metadata.name, DatabaseDescriptor.getSelectedSSTableFormat(), indexWriterFactory.writerClass().getName());
             return false;
         }
         // TODO: Implement CompactionIterator.GarbageSkipper like functionality
@@ -328,13 +339,10 @@ public class CursorCompactor extends CompactionInfo.Holder
         {
             if (isDroppedMultiCellOrCounterColumn(metadata, column, reader.header.getType(column)))
             {
-                LOGGER.atDebug()
-                      .setMessage("Cursor compaction for table: {} keyspace: {} is not supported. REASON: A multi-cell or counter column dropped from the schema is still carried in the header of {}, which the cursor path does not yet cover. column={}")
-                      .addArgument(metadata.name)
-                      .addArgument(metadata.keyspace)
-                      .addArgument(() -> reader.descriptor)
-                      .addArgument(() -> column)
-                      .log();
+                LOGGER.debug("Cursor compaction for table: {} keyspace: {} is not supported. REASON: A multi-cell " +
+                             "or counter column dropped from the schema is still carried in the header of {}, which " +
+                             "the cursor path does not yet cover. column={}",
+                             metadata.name, metadata.keyspace, reader.descriptor, column);
                 return true;
             }
         }
@@ -356,24 +364,33 @@ public class CursorCompactor extends CompactionInfo.Holder
 
     private static final Logger LOGGER = LoggerFactory.getLogger(CursorCompactor.class.getName());
 
+    /** Merged unfiltereds between progress refreshes. {@link CompactionIterator} uses the same value. */
+    private static final long UNFILTERED_TO_UPDATE_PROGRESS = 128;
+
     private final OperationType type;
     private final AbstractCompactionController controller;
     private final ActiveCompactionsTracker activeCompactions;
     private final ImmutableSet<SSTableReader> sstables;
     private final long nowInSec;
     private final TimeUUID compactionId;
+    /** The partition that was being merged when the compaction failed; null until then. */
+    private DecoratedKey failedPartitionKey;
     private final long totalInputBytes;
     private final long totalCompressedInputBytes;
     private final StatefulCursor[] sstableCursors;
     private final boolean[] sstableCursorsEqualsNext;
+    /** Null when no merge order can change the output bytes; see {@link CursorMergeOrder}. */
+    private final CursorMergeOrder mergeOrder;
     private final boolean hasStaticColumns;
+    // false once the last static column is dropped, though input headers may still list it
+    private final boolean schemaHasStaticColumns;
     private final boolean enforceStrictLiveness;
 
     /**
      * Scratch for {@link #anyMergedCellDeadAtNow}, which walks a row's cells and then puts the
      * cursors back. The arrays hold the cursor ORDER and the equals-next flags that its sorts
-     * overwrite, and the per-cursor state that tells it which cursors to rewind. All three are
-     * null unless the table enforces strict liveness.
+     * overwrite, and the per-cursor state that tells it which cursors to rewind. Only a table
+     * that enforces strict liveness ever reads them.
      */
     private final StatefulCursor[] probeCursorOrder;
     private final boolean[] probeEqualsNext;
@@ -408,6 +425,8 @@ public class CursorCompactor extends CompactionInfo.Holder
     private long totalBytesRead = 0;
     private long totalSourceCQLRows;
     private long totalDataBytesWritten;
+    /** Merged unfiltereds since the last progress refresh; see {@link #UNFILTERED_TO_UPDATE_PROGRESS}. */
+    private long compactedUnfiltered = 0;
 
     // state
     final Purger purger;
@@ -460,25 +479,11 @@ public class CursorCompactor extends CompactionInfo.Holder
     {
         this.controller = controller;
         this.type = type;
-        // mirror CompactionIterator.purger(): accord-enabled (and accord-migrating) tables
-        // purge and expire relative to gcBefore — derived from accord's durability bounds by
-        // CompactionTask.getCompactionController — retaining data accord may still read at
-        // earlier timestamps; every nowInSec use below is a purge/expiry decision
-        TableMetadata tableMetadata = controller.cfs.metadata();
-        this.nowInSec = tableMetadata.isAccordEnabled() || tableMetadata.migratingFromAccord()
-                        ? controller.gcBefore
-                        : nowInSec;
+        this.nowInSec = purgeTimestamp(controller, nowInSec);
         this.compactionId = compactionId;
 
-        long inputBytes = 0;
-        long compressedInputBytes = 0;
-        for (ISSTableScanner scanner : scanners)
-        {
-            inputBytes += scanner.getLengthInBytes();
-            compressedInputBytes += scanner.getCompressedLengthInBytes();
-        }
-        this.totalInputBytes = inputBytes;
-        this.totalCompressedInputBytes = compressedInputBytes;
+        this.totalInputBytes = sumLength(scanners);
+        this.totalCompressedInputBytes = sumCompressedLength(scanners);
         this.partitionMergeCounters = new long[scanners.size()];
         this.staticRowMergeCounters = new long[partitionMergeCounters.length];
         this.rowMergeCounters = new long[partitionMergeCounters.length];
@@ -492,14 +497,8 @@ public class CursorCompactor extends CompactionInfo.Holder
         this.activeCompactions.beginCompaction(this); // note that CompactionTask also calls this, but CT only creates CompactionIterator with a NOOP ActiveCompactions
 
         TableMetadata metadata = metadata();
-        // the INPUT headers decide whether static rows can occur in this merge (and the output
-        // header, SerializationHeader.make, is their union): after ALTER TABLE ... DROP of the
-        // last static column, current metadata has no static columns but older sstables
-        // legitimately still carry static rows
-        boolean anyStaticColumns = false;
-        for (SSTableReader sstable : this.sstables)
-            anyStaticColumns |= sstable.header.hasStatic();
-        this.hasStaticColumns = anyStaticColumns;
+        this.hasStaticColumns = anyStaticColumns(this.sstables);
+        this.schemaHasStaticColumns = !metadata.staticColumns().isEmpty();
         /**
          * Pipeline should end up similar to the one in {@link CompactionIterator}:
          * [MERGED -> ?TopPartitionTracker -> GarbageSkipper -> Purger -> org.apache.cassandra.db.transform.DuplicateRowChecker -> Abortable] -> next()
@@ -513,22 +512,82 @@ public class CursorCompactor extends CompactionInfo.Holder
          * {@link CompactionIterator#CompactionIterator(OperationType, List, AbstractCompactionController, long, TimeUUID, ActiveCompactionsTracker)}
          */
 
-        this.sstableCursors = convertScannersToCursors(scanners, sstables, DatabaseDescriptor.getCompactionReadDiskAccessMode());
-        this.sstableCursorsEqualsNext = new boolean[sstables.size()];
-        this.enforceStrictLiveness = controller.cfs.metadata.get().enforceStrictLiveness();
-        this.probeCursorOrder = enforceStrictLiveness ? new StatefulCursor[sstableCursors.length] : null;
-        this.probeEqualsNext = enforceStrictLiveness ? new boolean[sstableCursors.length] : null;
-        this.probeCursorState = enforceStrictLiveness ? new int[sstableCursors.length] : null;
-        this.probeComplexDeletion = enforceStrictLiveness ? DeletionTime.ReusableDeletionTime.live() : null;
+        // close() never runs on a constructor that throws, so a failure below must close the cursors and
+        // finish the compaction itself. The cursors are opened inside the try so a failure opening them
+        // also finishes the compaction.
+        StatefulCursor[] cursors = null;
+        try
+        {
+            cursors = convertScannersToCursors(scanners, sstables, DatabaseDescriptor.getCompactionReadDiskAccessMode());
+            this.sstableCursors = cursors;
+            this.sstableCursorsEqualsNext = new boolean[sstables.size()];
+            // the cursors are still in scanner order here; the sorts below reorder them
+            this.mergeOrder = CursorMergeOrder.create(metadata, scanners, sstables, cursors);
+            this.enforceStrictLiveness = controller.cfs.metadata.get().enforceStrictLiveness();
+            this.probeCursorOrder = new StatefulCursor[sstableCursors.length];
+            this.probeEqualsNext = new boolean[sstableCursors.length];
+            this.probeCursorState = new int[sstableCursors.length];
+            this.probeComplexDeletion = DeletionTime.ReusableDeletionTime.live();
 
-        purger = new Purger(type, controller);
+            purger = new Purger(type, controller);
 
-        lastWrittenPartition = new PartitionDescriptor(metadata.partitioner.createReusableKey(0));
-        lastWrittenUnfiltered = new UnfilteredDescriptor(metadata.comparator.subtypes());
-        // A steal moves a descriptor between cursors, and to the write-side instance built from
-        // the table comparator above. Each parses a clustering with its own clusteringTypes, so
-        // all of them must parse identically.
-        assert clusteringParsingAgrees() : "the cursors disagree on how to parse a clustering: " + metadata;
+            lastWrittenPartition = new PartitionDescriptor(metadata.partitioner.createReusableKey(0));
+            lastWrittenUnfiltered = new UnfilteredDescriptor(metadata.comparator.subtypes());
+            // A steal moves a descriptor between cursors, and to the write-side instance built from
+            // the table comparator above. Each parses a clustering with its own clusteringTypes, so
+            // all of them must parse identically.
+            assert clusteringParsingAgrees() : "the cursors disagree on how to parse a clustering: " + metadata;
+        }
+        catch (RuntimeException | Error e)
+        {
+            // null if opening them failed; convertScannersToCursors has then closed the ones it opened
+            if (cursors != null)
+                Throwables.closeNonNullAndAddSuppressed(e, cursors);
+            activeCompactions.finishCompaction(this);
+            throw e;
+        }
+    }
+
+    /**
+     * Returns the time that purge and expiry decisions use. Every nowInSec use in this class is one.
+     * Like the purger of {@link CompactionIterator}, an accord-enabled or accord-migrating table uses
+     * gcBefore. CompactionTask.getCompactionController derives gcBefore from the Accord durability
+     * bounds, so the output keeps data that Accord can still read at earlier timestamps.
+     */
+    private static long purgeTimestamp(AbstractCompactionController controller, long nowInSec)
+    {
+        TableMetadata metadata = controller.cfs.metadata();
+        return metadata.isAccordEnabled() || metadata.migratingFromAccord() ? controller.gcBefore : nowInSec;
+    }
+
+    private static long sumLength(List<ISSTableScanner> scanners)
+    {
+        long bytes = 0;
+        for (ISSTableScanner scanner : scanners)
+            bytes += scanner.getLengthInBytes();
+        return bytes;
+    }
+
+    private static long sumCompressedLength(List<ISSTableScanner> scanners)
+    {
+        long bytes = 0;
+        for (ISSTableScanner scanner : scanners)
+            bytes += scanner.getCompressedLengthInBytes();
+        return bytes;
+    }
+
+    /**
+     * The INPUT headers decide whether static rows can occur in this merge, and the output header,
+     * SerializationHeader.make, is their union. After ALTER TABLE ... DROP of the last static
+     * column, current metadata has no static columns but older sstables legitimately still carry
+     * static rows.
+     */
+    private static boolean anyStaticColumns(Iterable<SSTableReader> sstables)
+    {
+        for (SSTableReader sstable : sstables)
+            if (sstable.header.hasStatic())
+                return true;
+        return false;
     }
 
     /** @see #lastWrittenUnfiltered */
@@ -555,13 +614,43 @@ public class CursorCompactor extends CompactionInfo.Holder
     /**
      * @return false if finished, true if partition is written (which might require multiple partition reads)
      */
-    public boolean writeNextPartition(CompactionAwareWriter compactionAwareWriter) throws IOException {
-        while (!finished) {
-            if (tryWriteNextPartition(compactionAwareWriter)) {
-                return true;
+    public boolean writeNextPartition(CompactionAwareWriter compactionAwareWriter) throws IOException
+    {
+        try
+        {
+            while (!finished)
+            {
+                if (tryWriteNextPartition(compactionAwareWriter))
+                    return true;
             }
+            return false;
         }
-        return false;
+        catch (CompactionInterruptedException | CorruptSSTableException e)
+        {
+            // A stop and a corrupt sstable keep their type: callers handle each of them by type.
+            throw e;
+        }
+        catch (RuntimeException e)
+        {
+            throw new RuntimeException(failureMessage(), e);
+        }
+    }
+
+    /** Tells an operator which compaction failed, where, and how to compact the sstables without the cursor path. */
+    private String failureMessage()
+    {
+        String where;
+        DecoratedKey lastWritten = lastWrittenKeyForMessage();
+        if (failedPartitionKey != null)
+            where = "while merging partition " + failedPartitionKey;
+        else if (lastWritten != null)
+            where = "after writing partition " + lastWritten;
+        else
+            where = "before writing any partition";
+        TableMetadata metadata = metadata();
+        return String.format("Cursor compaction %s of %s.%s failed %s. Input sstables: %s. " +
+                             "To compact through the iterator path, set cursor_compaction_enabled: false.",
+                             compactionId, metadata.keyspace, metadata.name, where, sstables);
     }
 
     /**
@@ -573,9 +662,7 @@ public class CursorCompactor extends CompactionInfo.Holder
             throw new CompactionInterruptedException(getCompactionInfo());
 
         int partitionMergeLimit = prepareAndSortForPartitionMerge();
-        // The round's slot advances have happened, so the steal owed by the last written partition is due. This
-        // sits ahead of the finish() exit because that path consumes the value too, through writerRollover's
-        // setLast; on it the advance came from resetAfterDone rather than from a read.
+        // The round's slot advances have happened, so the steal owed by the last written partition is due.
         takeOwedPartitionSteal();
         if (partitionMergeLimit == 0)
         {
@@ -589,6 +676,8 @@ public class CursorCompactor extends CompactionInfo.Holder
         // possibly reached boundary of the current writer
         try
         {
+            if (mergeOrder != null)
+                mergeOrder.partitionGroup(partitionMergeLimit);
             DecoratedKey key = partitionDescriptor.key();
             // The check begins once a partition has been written, because there is nothing to check against
             // before that: no output exists to be out of order with, and no writer is created until the first
@@ -613,6 +702,12 @@ public class CursorCompactor extends CompactionInfo.Holder
             }
             return written;
         }
+        catch (RuntimeException e)
+        {
+            // The finally clears the descriptor, so keep a copy of the key for the failure message.
+            failedPartitionKey = partitionDescriptor.key().retainable();
+            throw e;
+        }
         finally
         {
             lastSource = currSource;
@@ -631,19 +726,30 @@ public class CursorCompactor extends CompactionInfo.Holder
             return;
 
         int staticRowMergeLimit = prepareAndSortStaticForMerge(partitionMergeLimit);
+        boolean staticRowMerged = false;
         if (staticRowMergeLimit != 0)
         {
-            // No steal here: this call's return value is not consumed.
-            mergeRows(staticRowMergeLimit, activeDeletion, true, false);
+            // Like UnfilteredRowIterators.mergeStaticRows: with no static column in the schema, the
+            // whole static row is discarded, even cells above the drop time.
+            if (schemaHasStaticColumns)
+            {
+                // No steal here: this call's return value is not consumed.
+                mergeRows(staticRowMergeLimit, activeDeletion, true, false);
+                staticRowMerged = true;
+            }
+            else
+            {
+                skipRows(staticRowMergeLimit, true);
+            }
             // Required. A cursor left at UNFILTERED_END still holds the static descriptor, and
             // STATIC_CLUSTERING sorts ahead of every row, so the unfiltered loop re-merges the
-            // consumed position as a phantom row. The output is unaffected; rowMergeCounters is
-            // not, and it feeds system.compaction_history.rows_merged.
+            // consumed position as a phantom row. The output is unaffected, but the phantom row is
+            // counted in rowMergeCounters, which the "Compaction ended" log reports.
             continueReadingAfterMerge(staticRowMergeLimit, UNFILTERED_END);
         }
         if (isPartitionStarted())
         {
-            if (staticRowMergeLimit == 0) ssTableCursorWriter.writeEmptyStaticRow();
+            if (!staticRowMerged) ssTableCursorWriter.writeEmptyStaticRow();
             partitionHeaderLength = (int) (ssTableCursorWriter.getPosition() - ssTableCursorWriter.getPartitionStart());
         }
     }
@@ -659,6 +765,8 @@ public class CursorCompactor extends CompactionInfo.Holder
             unfilteredMergeLimit = prepareAndSortUnfilteredForMerge(partitionMergeLimit, unfilteredMergeLimit);
             if (unfilteredMergeLimit == 0)
                 return;
+            if (mergeOrder != null)
+                mergeOrder.orderUnfilteredGroup(sstableCursors, sstableCursorsEqualsNext, unfilteredMergeLimit);
 
             int flags = sstableCursors[0].unfiltered().flags();
             if (UnfilteredSerializer.isRow(flags))
@@ -676,6 +784,9 @@ public class CursorCompactor extends CompactionInfo.Holder
             }
             // move along
             continueReadingAfterMerge(unfilteredMergeLimit, UNFILTERED_END);
+
+            if (++compactedUnfiltered % UNFILTERED_TO_UPDATE_PROGRESS == 0)
+                updateTotalBytesRead();
         }
     }
 
@@ -687,10 +798,10 @@ public class CursorCompactor extends CompactionInfo.Holder
 
         // A static descriptor must never be written from the unfiltered loop: its clustering has
         // length 0.
-        assert sstableCursors[0].unfiltered().clusteringKind() != ClusteringPrefix.Kind.STATIC_CLUSTERING
+        assert rowSource.unfiltered().clusteringKind() != ClusteringPrefix.Kind.STATIC_CLUSTERING
              : "a static descriptor was written from the unfiltered loop";
         unfilteredsWrittenToPartition++;
-        detachWrittenUnfiltered();
+        detachWrittenUnfiltered(rowSource);
         return false;
     }
 
@@ -706,13 +817,16 @@ public class CursorCompactor extends CompactionInfo.Holder
             return isFirstUnfiltered;
 
         unfilteredsWrittenToPartition++;
-        detachWrittenUnfiltered();
+        detachWrittenUnfiltered(sstableCursors[0]);
         return false;
     }
 
     private boolean mergePartitions(int partitionMergeLimit) throws IOException
     {
         partitionMergeCounters[partitionMergeLimit - 1]++;
+        currentPartitionMergeLimit = partitionMergeLimit;
+        // PurgeFunction.applyToStatic counts the static row of every partition, empty or not.
+        totalSourceCQLRows++;
 
         // Pick "max" pDeletion
         /** {@link UnfilteredRowIterators.UnfilteredRowMergeIterator#collectPartitionLevelDeletion(List, UnfilteredRowIterators.MergeListener)}*/
@@ -736,12 +850,11 @@ public class CursorCompactor extends CompactionInfo.Holder
             // clustering of the last unfiltered written here; a partition that wrote none has no trailing
             // block to cut, hence null.
             ClusteringDescriptor lastName = unfilteredsWrittenToPartition > 0 ? lastWrittenClustering() : null;
-            ssTableCursorWriter.writePartitionEnd(partitionDescriptor.keyBytes(), partitionDescriptor.keyLength(), toWritePartitionDeletion, partitionHeaderLength, lastName);
-            // Update min/max clustering metadata. The count guard is required; see
-            // unfilteredsWrittenToPartition.
-            if (unfilteredsWrittenToPartition > 1) {
+            // Update min/max clustering metadata before the end of partition is written, as the iterator path
+            // does after the last unfiltered. The count guard is required; see unfilteredsWrittenToPartition.
+            if (unfilteredsWrittenToPartition > 1)
                 ssTableCursorWriter.updateClusteringMetadata(lastName);
-            }
+            ssTableCursorWriter.writePartitionEnd(partitionDescriptor.key(), toWritePartitionDeletion, partitionHeaderLength, lastName);
         }
         // move along
         continueReadingAfterMerge(partitionMergeLimit, PARTITION_END);
@@ -802,8 +915,15 @@ public class CursorCompactor extends CompactionInfo.Holder
             rowMergeCounters[rowMergeLimit - 1]++;
         }
 
+        // The cell sorts reorder the cursors, so the cursor whose clustering the row is written with is taken now
+        rowSource = sstableCursors[0];
+        rowNotMerged = isStatic ? currentPartitionMergeLimit == 1 && partitionActiveDeletion.isLive()
+                                : currentPartitionMergeLimit == 1 || (rowMergeLimit == 1 && partitionActiveDeletion.isLive());
+        mergedRowNotEmpty = false;
         foldRowLivenessAndDeletion(rowMergeLimit);
-        DeletionTime rowActiveDeletion = applyRowPurge(partitionActiveDeletion);
+        // A row that the iterator does not merge goes to the purge as it is, with no clamp against
+        // the active deletion. A deletion equal to the active deletion then stays in the output.
+        DeletionTime rowActiveDeletion = applyRowPurge(rowNotMerged ? DeletionTime.LIVE : partitionActiveDeletion);
 
         boolean isRowDropped = mergedRow.deletion.isLive() && mergedRow.info.isEmpty();
 
@@ -822,21 +942,36 @@ public class CursorCompactor extends CompactionInfo.Holder
         if (isRowDropped && enforceStrictLiveness
             && (mergedRow.hasDeletionAtNow || anyMergedCellDeadAtNow(rowMergeLimit, rowActiveDeletion, isStatic)))
         {
-            skipRowsOnStrictLiveness(rowMergeLimit, isStatic);
+            // anyMergedCellDeadAtNow found a deletion or a dead cell at nowInSec, so the row Row.Merger gives is not null.
+            mergedRowNotEmpty = true;
+            skipRows(rowMergeLimit, isStatic);
         }
         else
-        {
-            isRowDropped = mergeRowCells(rowMergeLimit, rowActiveDeletion, isRowDropped, isStatic);
-            if (!isRowDropped)
-                ssTableCursorWriter.writeRowEnd(sstableCursors[0].unfiltered(), isFirstUnfiltered);
-        }
-        if (isRowDropped && isStatic &&
-            isPartitionStarted())
-            // if the partition write has not started, keep delaying it, might be an empty partition (purged+no data)
-        {
-            ssTableCursorWriter.writeEmptyStaticRow();
-        }
+            isRowDropped = mergeAndWriteRow(rowMergeLimit, rowActiveDeletion, isRowDropped, isStatic, isFirstUnfiltered);
+
+        // PurgeFunction.applyToRow counts each row the merge gives. Row.Merger.merge gives null for a
+        // row that has nothing left before the purge. The static row is counted per partition.
+        if (!isStatic && (rowNotMerged || mergedRowNotEmpty))
+            totalSourceCQLRows++;
+
+        maybeWriteEmptyStaticRow(isRowDropped, isStatic);
         return !isRowDropped;
+    }
+
+    /** @return true if the cell merge dropped the row, in which case nothing was written. */
+    private boolean mergeAndWriteRow(int rowMergeLimit, DeletionTime rowActiveDeletion, boolean isRowDropped, boolean isStatic, boolean isFirstUnfiltered) throws IOException
+    {
+        isRowDropped = mergeRowCells(rowMergeLimit, rowActiveDeletion, isRowDropped, isStatic);
+        if (!isRowDropped)
+            ssTableCursorWriter.writeRowEnd(rowSource.unfiltered(), isFirstUnfiltered);
+        return isRowDropped;
+    }
+
+    private void maybeWriteEmptyStaticRow(boolean isRowDropped, boolean isStatic) throws IOException
+    {
+        // if the partition write has not started, keep delaying it, might be an empty partition (purged+no data)
+        if (isRowDropped && isStatic && isPartitionStarted())
+            ssTableCursorWriter.writeEmptyStaticRow();
     }
 
     /**
@@ -862,6 +997,26 @@ public class CursorCompactor extends CompactionInfo.Holder
     }
 
     private final MergedRow mergedRow = new MergedRow();
+
+    /** The cursor whose clustering the current row is written with: the first cursor of the merge group when the row merge starts. */
+    private StatefulCursor rowSource;
+
+    private int currentPartitionMergeLimit;
+
+    /**
+     * True if the iterator gives the current row as it is on disk, with no Row.Merger.merge.
+     * <ul>
+     *   <li>A regular row: the partition has one source (MergeIterator.TrivialOneToOne), or the row
+     *       has one version and the active deletion is LIVE (the first test in Row.Merger.merge).</li>
+     *   <li>The static row: UnfilteredRowIterators.mergeStaticRows calls Row.Merger.merge even with
+     *       one source, with one version per source. So the partition must have one source and a
+     *       LIVE partition deletion.</li>
+     * </ul>
+     */
+    private boolean rowNotMerged;
+
+    /** True if Row.Merger.merge does not give null for the current row: the row is not empty before the purge. */
+    private boolean mergedRowNotEmpty;
 
     /**
      * Folds every source's liveness and deletion into {@link #mergedRow}, then clears a deletion
@@ -912,6 +1067,7 @@ public class CursorCompactor extends CompactionInfo.Holder
         mergedRow.hasDeletionAtNow = false;
         if (mergedRow.deletion.supersedes(rowActiveDeletion))
         {
+            mergedRowNotEmpty = true;
             rowActiveDeletion = mergedRow.deletion; // deletion is in effect before purge takes effect
             if (purger.shouldPurge(mergedRow.deletion))
             {
@@ -927,13 +1083,15 @@ public class CursorCompactor extends CompactionInfo.Holder
             mergedRow.shadowable = false; // a live deletion is never shadowable
         }
 
-        // Only the purger arm records a clearance: BTreeRow.purge computes minLocalDeletionTime
+        // Only the branch that purges records a clearance: BTreeRow.purge computes minLocalDeletionTime
         // after the active deletion empties the liveness, and before the purger runs.
         if (rowActiveDeletion.deletes(mergedRow.info))
         {
             mergedRow.info = LivenessInfo.EMPTY;
+            return rowActiveDeletion;
         }
-        else if (purger.shouldPurge(mergedRow.info, nowInSec))
+        mergedRowNotEmpty |= !mergedRow.info.isEmpty();
+        if (purger.shouldPurge(mergedRow.info, nowInSec))
         {
             // shouldPurge requires localDeletionTime < gcBefore, and gcBefore <= nowInSec here, so
             // the reference term is at or below nowInSec.
@@ -948,6 +1106,8 @@ public class CursorCompactor extends CompactionInfo.Holder
     {
         int cellMergeLimit = rowMergeLimit;
         currentComplexColumn = null;
+        if (mergeOrder != null)
+            mergeOrder.startRowCells(sstableCursors, rowMergeLimit, isStatic);
         while (true)
         {
             // advance cursors that need to read the cell header
@@ -966,7 +1126,7 @@ public class CursorCompactor extends CompactionInfo.Holder
         }
     }
 
-    private void skipRowsOnStrictLiveness(int rowMergeLimit, boolean isStatic) throws IOException
+    private void skipRows(int rowMergeLimit, boolean isStatic) throws IOException
     {
         for (int i = 0; i < rowMergeLimit; i++)
         {
@@ -1155,8 +1315,9 @@ public class CursorCompactor extends CompactionInfo.Holder
             }
         }
         // The keep-condition of ColumnDataReducer: a deletion survives only if it supersedes the
-        // active deletion. Every real deletion supersedes LIVE.
-        if (!scratch.supersedes(activeDeletion))
+        // active deletion. Every real deletion supersedes LIVE. A row that the iterator does not
+        // merge never reaches ColumnDataReducer, so it keeps its deletion.
+        if (!rowNotMerged && !scratch.supersedes(activeDeletion))
             scratch.resetLive();
     }
 
@@ -1167,8 +1328,8 @@ public class CursorCompactor extends CompactionInfo.Holder
      * If the merged deletion survives, this method opens the column now, because the output must
      * carry a surviving deletion even when no cell survives. If the deletion is live, the column
      * opens later, at its first surviving cell. A column with no surviving cell and no deletion
-     * writes nothing, in the same way that the iterator drops an empty
-     * {@code ComplexColumnData}.
+     * writes nothing, in the same way that a merge drops an empty {@code ComplexColumnData}.
+     * If the iterator does not merge the row, {@link #mergeCells} opens such a column itself.
      *
      * @return the new value of {@code isRowDropped}
      */
@@ -1180,12 +1341,14 @@ public class CursorCompactor extends CompactionInfo.Holder
         // The fold clamps against the active row, partition or range deletion. Equal deletions do
         // not survive that clamp: a row delete and a column delete can share a timestamp and a
         // second, and ColumnDataReducer then drops the complex deletion. Keeping it here would
-        // write a spurious HAS_COMPLEX_DELETION flag and spurious deletion bytes.
+        // write a spurious HAS_COMPLEX_DELETION flag and spurious deletion bytes. A row that the
+        // iterator does not merge skips the clamp, and keeps an equal deletion.
         foldAndClampComplexDeletion(rowMergeLimit, currentComplexColumn, activeDeletion, mergedComplexDeletion);
         // The deletion purges like any other tombstone, but only in the output. It must still
         // shadow the older cells of this column during the merge: see shadowComplexDeletion. A
         // purge before the shadow step would bring those cells back.
         shadowComplexDeletion.reset(mergedComplexDeletion);
+        mergedRowNotEmpty |= !mergedComplexDeletion.isLive();
         if (purger.shouldPurge(mergedComplexDeletion))
             mergedComplexDeletion.resetLive();
         if (!mergedComplexDeletion.isLive())
@@ -1221,6 +1384,8 @@ public class CursorCompactor extends CompactionInfo.Holder
     private boolean mergeCells(int rowMergeLimit, int cellMergeLimit, DeletionTime activeDeletion, LivenessInfo rowLiveness, boolean isRowDropped, boolean isStatic) throws IOException
     {
         cellMergeCounters[cellMergeLimit - 1]++;
+        if (mergeOrder != null)
+            mergeOrder.orderCellGroup(sstableCursors, sstableCursorsEqualsNext, cellMergeLimit);
         // Nothing to sort, we basically need to pick the correct data to copy.
         // -> the latest data.
         // TODO: handle counter cells
@@ -1250,7 +1415,15 @@ public class CursorCompactor extends CompactionInfo.Holder
 
             if (!firstCursor.producedCell)
             {
-                // A deletion-only group. The fold above already used its deletion.
+                // A complex column with no cells. The fold above already used its deletion. If the
+                // row is not merged, the iterator keeps the column with a LIVE deletion and no
+                // cells: the purge leaves it as it is (ComplexColumnData.update). A merge drops it
+                // (ComplexColumnData.Builder.build).
+                if (rowNotMerged && firstCursor.complexDeletionPresent && firstCursor.complexDeletion.isLive())
+                {
+                    mergedRowNotEmpty = true;
+                    isRowDropped = openRowAndComplexColumn(isRowDropped, isStatic, true);
+                }
                 return isRowDropped;
             }
         }
@@ -1261,8 +1434,11 @@ public class CursorCompactor extends CompactionInfo.Holder
         /** {@link Cell.Serializer#serialize} */
         int cellFlags = applyExpiredTtl(cellWinner.cursor.cellFlags);
 
-        if (effectiveDeletion.deletesCellAt(cellWinner.liveness.timestamp())
-            || purger.shouldPurge(cellWinner.liveness, nowInSec))
+        boolean deleted = rowNotMerged
+                          ? deletedInRowNotMerged(activeDeletion, isComplexColumn, cellWinner.liveness.timestamp())
+                          : effectiveDeletion.deletesCellAt(cellWinner.liveness.timestamp());
+        mergedRowNotEmpty |= !deleted;
+        if (deleted || purger.shouldPurge(cellWinner.liveness, nowInSec))
         {
             if (Cell.Serializer.hasValue(cellFlags))
                 discardWinnerValue();
@@ -1272,6 +1448,18 @@ public class CursorCompactor extends CompactionInfo.Holder
         isRowDropped = openRowAndComplexColumn(isRowDropped, isStatic, isComplexColumn);
         writeMergedCell(rewriteCellFlags(cellFlags, rowLiveness), isComplexColumn);
         return isRowDropped;
+    }
+
+    /**
+     * True if the iterator drops the cell of a row that it does not merge.  Only the read drops cells
+     * then: BTreeRow.Builder.addCell drops a cell at or below the row deletion, and
+     * BTreeRow.CellResolver drops a collection element below the complex deletion, but keeps one at
+     * the same timestamp.
+     */
+    private boolean deletedInRowNotMerged(DeletionTime rowDeletion, boolean isComplexColumn, long timestamp)
+    {
+        return rowDeletion.deletesCellAt(timestamp)
+               || (isComplexColumn && !shadowComplexDeletion.isLive() && timestamp < shadowComplexDeletion.markedForDeleteAt());
     }
 
     /** Writes the winning cell: header, then path for a complex column, then value if it has one. */
@@ -1526,6 +1714,10 @@ public class CursorCompactor extends CompactionInfo.Holder
     private boolean mergeRangeTombstones(int rangeTombstoneMergeLimit, DeletionTime partitionDeletion, boolean isFirstUnfiltered) throws IOException
     {
         rangeTombstonesMergeCounters[rangeTombstoneMergeLimit - 1]++;
+        // With one source the iterator does not merge the markers, and counts every one.
+        boolean counted = currentPartitionMergeLimit == 1;
+        if (counted)
+            totalSourceCQLRows++;
         DeletionTime previousDeletionTimeInMerged = DeletionTime.LIVE;
         if (activeOpenRangeDeletion != DeletionTime.LIVE) {
             previousDeletionTimeInMerged = getDeletionTimeReusableCopy(activeOpenRangeDeletion);
@@ -1537,6 +1729,9 @@ public class CursorCompactor extends CompactionInfo.Holder
             DeletionTime newDeletionTimeInMerged = activeOpenRangeDeletion;
             if (previousDeletionTimeInMerged.equals(newDeletionTimeInMerged))
                 return false;
+            // RangeTombstoneMarker.Merger.merge gives a marker here, so PurgeFunction counts it.
+            if (!counted)
+                totalSourceCQLRows++;
 
             // we will stomp on the unfiltered descriptor and write it out
             UnfilteredDescriptor rangeTombstone = sstableCursors[0].unfiltered();
@@ -1661,8 +1856,9 @@ public class CursorCompactor extends CompactionInfo.Holder
 
     private void removeOpenRangeDeletion(DeletionTime partitionDeletion, DeletionTime closeRangeDeletion, UnfilteredDescriptor rangeTombstone)
     {
-        // filter out markers that are deleted by the `partitionDelete`
-        if (partitionDeletion != DeletionTime.LIVE && !closeRangeDeletion.supersedes(partitionDeletion))
+        // Filter out markers that the partition deletion covers.  With one source the iterator does not
+        // merge the partition (MergeIterator.TrivialOneToOne), so it keeps every marker.
+        if (currentPartitionMergeLimit != 1 && partitionDeletion != DeletionTime.LIVE && !closeRangeDeletion.supersedes(partitionDeletion))
         {
             return;
         }
@@ -1699,8 +1895,9 @@ public class CursorCompactor extends CompactionInfo.Holder
 
     private void addOpenRangeDeletion(DeletionTime partitionDeletion, DeletionTime openRangeDeletion)
     {
-        // filter out markers that are deleted by the `partitionDelete`
-        if (partitionDeletion != DeletionTime.LIVE && !openRangeDeletion.supersedes(partitionDeletion))
+        // Filter out markers that the partition deletion covers.  With one source the iterator does not
+        // merge the partition (MergeIterator.TrivialOneToOne), so it keeps every marker.
+        if (currentPartitionMergeLimit != 1 && partitionDeletion != DeletionTime.LIVE && !openRangeDeletion.supersedes(partitionDeletion))
         {
             return;
         }
@@ -1783,13 +1980,14 @@ public class CursorCompactor extends CompactionInfo.Holder
     private void maybeSwitchWriter(CompactionAwareWriter writerProvider)
     {
         assert !finished;
-        // Set last key, so this is ready to be closed.
-        SSTableWriter newWriter = writerProvider.maybeSwitchWriter(partitionDescriptor.key());
+        SSTableWriter newWriter = writerProvider.prepareForPartition(partitionDescriptor.key());
         if (newWriter != null)
         {
             writerRollover();
 
-            ssTableCursorWriter = new SSTableCursorWriter((SortedTableWriter) newWriter);
+            SortedTableWriter<?, ?> sortedWriter =
+                CursorIndexWriter.checkWriterType(newWriter.descriptor.getFormat().name(), newWriter, SortedTableWriter.class);
+            ssTableCursorWriter = new SSTableCursorWriter(sortedWriter);
             ssTableCursorWriter.setFirst(partitionDescriptor.keyBuffer());
         }
         assert ssTableCursorWriter != null;
@@ -1797,10 +1995,8 @@ public class CursorCompactor extends CompactionInfo.Holder
 
     private void writerRollover()
     {
-        if (ssTableCursorWriter != null) {
+        if (ssTableCursorWriter != null)
             totalDataBytesWritten += ssTableCursorWriter.getPosition();
-            ssTableCursorWriter.setLast(lastWrittenKey().getKey());
-        }
         ssTableCursorWriter = null;
     }
 
@@ -1813,6 +2009,19 @@ public class CursorCompactor extends CompactionInfo.Holder
     {
         assert hasWrittenPartition() : "no partition has been written yet";
         return lastWrittenPartition.key();
+    }
+
+    /**
+     * The key of the last written partition, or null if none was written. Until the owed steal is taken,
+     * the key is still in a slot of its source cursor: curr before the cursor's next read, prev after it.
+     */
+    private DecoratedKey lastWrittenKeyForMessage()
+    {
+        if (lastWrittenPartitionSource == null)
+            return hasWrittenPartition() ? lastWrittenKey() : null;
+        return lastWrittenPartitionSource.partitionSwaps() == lastWrittenPartitionSourceSwaps
+               ? lastWrittenPartitionSource.currPartition().key()
+               : lastWrittenPartitionSource.prevPartition().key();
     }
 
     /**
@@ -1830,10 +2039,10 @@ public class CursorCompactor extends CompactionInfo.Holder
         lastWrittenPartitionSource = null;
     }
 
-    /** Steals the descriptor of the unfiltered just written; see {@link StatefulCursor#detachUnfiltered}. */
-    private void detachWrittenUnfiltered()
+    /** Steals the descriptor of the unfiltered just written from {@code source}; see {@link StatefulCursor#detachUnfiltered}. */
+    private void detachWrittenUnfiltered(StatefulCursor source)
     {
-        lastWrittenUnfiltered = sstableCursors[0].detachUnfiltered(lastWrittenUnfiltered);
+        lastWrittenUnfiltered = source.detachUnfiltered(lastWrittenUnfiltered);
     }
 
     /** The clustering of the last unfiltered written to the current output partition. */
@@ -1943,8 +2152,9 @@ public class CursorCompactor extends CompactionInfo.Holder
             int readerState = sstableCursor.state();
             if (readerState == ROW_START)
             {
-                totalSourceCQLRows++;
+                // An empty row is skipped. The cursor can then be at a marker or at the partition end.
                 sstableCursor.readRowHeader();
+                readerState = sstableCursor.state();
             }
             if (readerState == TOMBSTONE_START)
             {
@@ -1980,16 +2190,12 @@ public class CursorCompactor extends CompactionInfo.Holder
             assert isState(state, ROW_START|TOMBSTONE_START|PARTITION_END);
             return 0;
         }
-        totalSourceCQLRows++;
         sstableCursors[0].readStaticRowHeader();
         int staticRowMergeLimit = 1;
         for (; staticRowMergeLimit < partitionMergeLimit; staticRowMergeLimit++)
         {
             if (sstableCursorsEqualsNext[staticRowMergeLimit - 1])
-            {
-                totalSourceCQLRows++;
                 sstableCursors[staticRowMergeLimit].readStaticRowHeader();
-            }
             else
                 break;
         }
@@ -2242,9 +2448,13 @@ public class CursorCompactor extends CompactionInfo.Holder
         this.targetDirectory = targetDirectory;
     }
 
+    /**
+     * Counts partitions, not rows, to match {@link CompactionIterator#getMergedRowCounts()}, which feeds
+     * {@code compaction_history.rows_merged}.
+     */
     public long[] getMergedRowsCounts()
     {
-        return rowMergeCounters;
+        return partitionMergeCounters;
     }
 
     public long getTotalSourceCQLRows()
@@ -2260,6 +2470,16 @@ public class CursorCompactor extends CompactionInfo.Holder
     private void updateTotalBytesRead(StatefulCursor cursor)
     {
         totalBytesRead += cursor.bytesReadSinceSnapshot();
+    }
+
+    /**
+     * Refreshes progress from every cursor, so that {@code nodetool compactionstats} moves while a
+     * large partition is merged.
+     */
+    private void updateTotalBytesRead()
+    {
+        for (StatefulCursor cursor : sstableCursors)
+            updateTotalBytesRead(cursor);
     }
 
     public String toString()
@@ -2351,38 +2571,29 @@ public class CursorCompactor extends CompactionInfo.Holder
 
     public void close()
     {
-        try
-        {
-            finish();
+        // Close every cursor even if finish() fails, so a stopped or failed compaction does not leak them.
+        Throwable accumulate = null;
+        accumulate = Throwables.perform(accumulate, this::finish);
+        accumulate = Throwables.close(accumulate, Arrays.asList(sstableCursors));
+        accumulate = Throwables.perform(accumulate, () -> activeCompactions.finishCompaction(this));
+        Throwables.maybeFail(accumulate);
 
-            for (SSTableCursorReader reader : sstableCursors)
-            {
-                reader.close();
-            }
-        }
-        finally
-        {
-            activeCompactions.finishCompaction(this);
-        }
-
-        // Every argument is a supplier: the builder is a no-op when INFO is off, so none of these
-        // histograms is built or summed unless the line is actually logged.
-        LOGGER.atInfo()
-              .setMessage("Compaction ended {}: { data bytes read = {}, data bytes written = {}, input (keys = {}, static rows = {}, rows = {}, range tombstones = {}, cells = {}), output (keys = {}, static rows = {}, rows = {}, range tombstones = {}, cells = {})}")
-              .addArgument(compactionId)
-              .addArgument(this::getTotalBytesScanned)
-              .addArgument(() -> totalDataBytesWritten)
-              .addArgument(() -> mergeHistogramToString(partitionMergeCounters))
-              .addArgument(() -> mergeHistogramToString(staticRowMergeCounters))
-              .addArgument(() -> mergeHistogramToString(rowMergeCounters))
-              .addArgument(() -> mergeHistogramToString(rangeTombstonesMergeCounters))
-              .addArgument(() -> mergeHistogramToString(cellMergeCounters))
-              .addArgument(() -> sumHistogram(partitionMergeCounters))
-              .addArgument(() -> sumHistogram(staticRowMergeCounters))
-              .addArgument(() -> sumHistogram(rowMergeCounters))
-              .addArgument(() -> sumHistogram(rangeTombstonesMergeCounters))
-              .addArgument(() -> sumHistogram(cellMergeCounters))
-              .log();
+        LOGGER.info("Compaction ended {}: { data bytes read = {}, data bytes written = {}, " +
+                    "input (keys = {}, static rows = {}, rows = {}, range tombstones = {}, cells = {}), " +
+                    "output (keys = {}, static rows = {}, rows = {}, range tombstones = {}, cells = {})}",
+                    compactionId,
+                    LazyToString.lazy(() -> Long.toString(getTotalBytesScanned())),
+                    totalDataBytesWritten,
+                    LazyToString.lazy(() -> mergeHistogramToString(partitionMergeCounters)),
+                    LazyToString.lazy(() -> mergeHistogramToString(staticRowMergeCounters)),
+                    LazyToString.lazy(() -> mergeHistogramToString(rowMergeCounters)),
+                    LazyToString.lazy(() -> mergeHistogramToString(rangeTombstonesMergeCounters)),
+                    LazyToString.lazy(() -> mergeHistogramToString(cellMergeCounters)),
+                    LazyToString.lazy(() -> Long.toString(sumHistogram(partitionMergeCounters))),
+                    LazyToString.lazy(() -> Long.toString(sumHistogram(staticRowMergeCounters))),
+                    LazyToString.lazy(() -> Long.toString(sumHistogram(rowMergeCounters))),
+                    LazyToString.lazy(() -> Long.toString(sumHistogram(rangeTombstonesMergeCounters))),
+                    LazyToString.lazy(() -> Long.toString(sumHistogram(cellMergeCounters))));
     }
 
 }

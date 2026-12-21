@@ -32,6 +32,8 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.net.FrameEncoder;
 import org.apache.cassandra.transport.messages.QueryMessage;
+import org.apache.cassandra.transport.messages.ResultMessage;
+import org.apache.cassandra.utils.memory.BufferPools;
 
 public class MessageSizeLimitTest extends NativeProtocolLimitsTestBase
 {
@@ -73,6 +75,30 @@ public class MessageSizeLimitTest extends NativeProtocolLimitsTestBase
         );
     }
 
+    @Test
+    public void receiveResponseWithSizeMoreThanMaxMessageSize()
+    {
+        // the limit applies to requests, not to a response in a single frame that a client receives
+        int valueSize = FrameEncoder.Payload.MAX_SIZE / 2;
+        runClientLogic((client) ->
+               {
+                   client.execute(queryMessage(valueSize));
+                   DatabaseDescriptor.setNativeTransportMaxMessageSizeInBytes(valueSize / 2);
+                   try
+                   {
+                       QueryMessage select = new QueryMessage("SELECT v FROM " + KEYSPACE + ".atable WHERE pk = 1", queryOptions());
+                       Message.Response response = client.execute(select);
+                       Assertions.assertThat(response).isInstanceOf(ResultMessage.Rows.class);
+                       Assertions.assertThat(((ResultMessage.Rows) response).result.size()).isEqualTo(1);
+                   }
+                   finally
+                   {
+                       DatabaseDescriptor.setNativeTransportMaxMessageSizeInBytes(MAX_CQL_MESSAGE_SIZE);
+                   }
+               }
+        );
+    }
+
     @Test(timeout = 30_000)
     public void checkThatThereIsNoStarvationForMultiFrameMessages() throws InterruptedException
     {
@@ -96,6 +122,18 @@ public class MessageSizeLimitTest extends NativeProtocolLimitsTestBase
 
         Assert.assertEquals("not all messages were sent successfully by all threads",
                             threadsCount, completedSuccessfully.get());
+    }
+
+    @Test
+    public void multiFrameMessagesReleaseTheirBuffers()
+    {
+        runClientLogic((client) ->
+               {
+                   long used = BufferPools.forNetworking().usedSizeInBytes();
+                   sendMessages(client, 10, NORMAL_MESSAGE_SIZE);
+                   Assertions.assertThat(BufferPools.forNetworking().usedSizeInBytes()).isLessThan(used + NORMAL_MESSAGE_SIZE);
+               }
+        );
     }
 
     private void sendMessages(SimpleClient client, int messagesCount, int messageSize)

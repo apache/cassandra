@@ -59,6 +59,9 @@ public class AddIdentityStatement extends AuthenticationStatement
             return;
 
         RoleResource target = RoleResource.role(role);
+        if (!role.equals(state.getUser().getName()))
+            checkPermission(state, Permission.ALTER, target);
+
         if (!DatabaseDescriptor.getRoleManager().isExistingRole(target))
             throw nonExistentRoleException();
 

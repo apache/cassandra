@@ -275,6 +275,10 @@ public final class RemoteProcessor implements Processor
         sendWithRetries(verb, request, check, future, candidates, retry);
         try
         {
+            // The retry deadline is otherwise only checked when a callback fires, so if a request is lost without its
+            // callback ever being failed or expired, nothing would complete the future; bound the wait by the deadline.
+            if (retry.deadlineNanos != Long.MAX_VALUE && !future.awaitUntil(retry.deadlineNanos))
+                future.tryFailure(new MessageDelivery.GivingUpException(retry.attempts(), String.format("Timed out waiting for a response to %s from %s; policy %s gave up", verb, candidates, retry)));
             return future.get();
         }
         catch (InterruptedException | ExecutionException e)
@@ -295,14 +299,17 @@ public final class RemoteProcessor implements Processor
      */
     public static <REQ, RSP> void sendWithRetries(Verb verb, REQ request, Consumer<RSP> check, Promise<RSP> future, CandidateIterator candidates, Retry retry)
     {
+        if (future.isDone())
+            return;
+
         if (!candidates.hasNext())
         {
-            future.setFailure(new MessageDelivery.NoMoreCandidatesException(String.format("Ran out of candidates while sending %s: %s", verb, candidates)));
+            future.tryFailure(new MessageDelivery.NoMoreCandidatesException(String.format("Ran out of candidates while sending %s: %s", verb, candidates)));
             return;
         }
         else if (retry.hasExpired())
         {
-            future.setFailure(new MessageDelivery.GivingUpException(retry.attempts(), String.format("Could not succeed sending %s to %s; policy %s gave up", verb, candidates, retry)));
+            future.tryFailure(new MessageDelivery.GivingUpException(retry.attempts(), String.format("Could not succeed sending %s to %s; policy %s gave up", verb, candidates, retry)));
             return;
         }
 
@@ -357,7 +364,7 @@ public final class RemoteProcessor implements Processor
                 if (Thread.currentThread().isInterrupted()) // preserve interrupt status
                 {
                     Thread.currentThread().interrupt();
-                    future.setFailure(new InterruptedException("Interrupted while sending " + verb));
+                    future.tryFailure(new InterruptedException("Interrupted while sending " + verb));
                 }
                 else
                 {
@@ -365,7 +372,7 @@ public final class RemoteProcessor implements Processor
                     if (waitFor < 0)
                     {
                         // The retry strategy returns a negative wait to signal that its attempt budget is exhausted.
-                        future.setFailure(new MessageDelivery.GivingUpException(retry.attempts(), String.format("Could not succeed sending %s to %s; policy %s exhausted attempts", verb, candidates, retry)));
+                        future.tryFailure(new MessageDelivery.GivingUpException(retry.attempts(), String.format("Could not succeed sending %s to %s; policy %s exhausted attempts", verb, candidates, retry)));
                         return;
                     }
                     ScheduledExecutors.nonPeriodicTasks.schedule(() -> sendWithRetries(verb, request, check, future, candidates, retry), waitFor, TimeUnit.MILLISECONDS);
@@ -378,7 +385,7 @@ public final class RemoteProcessor implements Processor
                 try
                 {
                     check.accept(msg.payload);
-                    future.setSuccess(msg.payload);
+                    future.trySuccess(msg.payload);
                 }
                 catch (Throwable t)
                 {

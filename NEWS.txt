@@ -97,6 +97,8 @@ New features
 
 Upgrading
 ---------
+    - native_transport_max_message_size_in_bytes, the 4.0 name of native_transport_max_message_size, is accepted as a
+      deprecated name and read in bytes. (CASSANDRA-21956)
     - Do not set the UnifiedCompactionStrategy table option max_sstables_per_shard_factor until every node runs
       6.0-alpha3 or later, or 5.0.10 or later. Earlier versions, including 6.0-alpha1 and 6.0-alpha2, do not
       recognize the option. When one of them coordinates a schema change that validates the whole table definition,
@@ -117,6 +119,9 @@ Upgrading
       return the same value as the address column. This avoids the risk of client connections overwhelming
       DNS. (CASSANDRA-21539)
     - SAI Memtable-attached indexes are now split into `cassandra.memtable.shard.count` shards by default.
+    - ADD IDENTITY now requires ALTER permission on the target role, in addition to CREATE on ALL ROLES, unless
+      the target is the caller's own role. Creators of a role are granted ALTER on it automatically. Roles that
+      bind identities to other existing roles must be granted ALTER on those roles. (CASSANDRA-21969)
 
 Deprecation
 -----------

@@ -102,6 +102,38 @@ public class ChecksummedRandomAccessReaderTest
         }
     }
 
+    @Test
+    public void seekBackAfterSeekToEnd() throws IOException
+    {
+        final File data = FileUtils.createTempFile("testSeekBackAfterSeekToEnd", "data");
+        final File crc = FileUtils.createTempFile("testSeekBackAfterSeekToEnd", "crc");
+
+        final byte[] dataBytes = new byte[70 * 1024];   // bit more than crc chunk size
+        ThreadLocalRandom.current().nextBytes(dataBytes);
+
+        try (SequentialWriter writer = new ChecksummedSequentialWriter(data, crc, null, SequentialWriterOption.DEFAULT))
+        {
+            writer.write(dataBytes);
+            writer.finish();
+        }
+
+        try (RandomAccessReader reader = ChecksummedRandomAccessReader.open(data, crc))
+        {
+            // Stop part way into the first chunk, jump to the end, then come back to the same position.
+            final int position = 1000;
+            reader.readFully(new byte[position]);
+            reader.seek(reader.length());
+            assertTrue(reader.isEOF());
+            reader.seek(position);
+
+            byte[] b = new byte[dataBytes.length - position];
+            reader.readFully(b);
+
+            assertArrayEquals(Arrays.copyOfRange(dataBytes, position, dataBytes.length), b);
+            assertTrue(reader.isEOF());
+        }
+    }
+
     @Test(expected = CorruptFileException.class)
     public void corruptionDetection() throws IOException
     {

@@ -95,6 +95,25 @@ public class SSTableCursorReader implements AutoCloseable
         static boolean isState(int state, int mask) {
             return (state & mask) != 0;
         }
+
+        /** @return the name of one state, for messages */
+        static String name(int state)
+        {
+            switch (state)
+            {
+                case PARTITION_START: return "PARTITION_START";
+                case STATIC_ROW_START: return "STATIC_ROW_START";
+                case ROW_START: return "ROW_START";
+                case CELL_HEADER_START: return "CELL_HEADER_START";
+                case CELL_VALUE_START: return "CELL_VALUE_START";
+                case CELL_END: return "CELL_END";
+                case TOMBSTONE_START: return "TOMBSTONE_START";
+                case UNFILTERED_END: return "UNFILTERED_END";
+                case PARTITION_END: return "PARTITION_END";
+                case DONE: return "DONE";
+                default: return "unknown state " + state;
+            }
+        }
     }
 
     /** {@link CellCursor#readCellHeader()} result: no cell. No column left in this row gives
@@ -161,9 +180,15 @@ public class SSTableCursorReader implements AutoCloseable
         // deletion, and also if the row carries no complex deletion at all.
         public int remainingCellsInColumn;
         public final DeletionTime.ReusableDeletionTime complexDeletion = DeletionTime.ReusableDeletionTime.live();
+        // True if the current complex column has a deletion on disk that the dropped-column filter
+        // keeps. The iterator path then adds the deletion to the row, and the row keeps the column
+        // even with no cells. The deletion can be LIVE: see readComplexDeletion.
+        public boolean complexDeletionPresent;
         // True if the last readCellHeader call gave a cell. It is false at a complex column that
         // has no cell, and after the CELL_NONE_REMAINING result.
         public boolean producedCell;
+        // True after a complex deletion is read and not dropped, until StatefulCursor validates it.
+        public boolean complexDeletionUnchecked;
         private boolean rowHasComplexDeletion;
         public AbstractType<?> cellType;
         public ColumnMetadata cellColumn;
@@ -184,6 +209,8 @@ public class SSTableCursorReader implements AutoCloseable
         // The columnsArray index of cellColumn. It is kept for every cell of a complex column, so
         // the drop test below stays an array read and does not become a lookup per cell.
         private int cellColumnIndex;
+        // The simple columns come first in columnsArray.
+        private int simpleColumnsSize;
 
         // Remaining PRESENT columns of this row as a bitmask over columnsArray indices.
         // A row that does not carry every header column passes this mask, or the present-mask
@@ -218,6 +245,7 @@ public class SSTableCursorReader implements AutoCloseable
                     droppedTimeArray[i] = deserializationHelper.droppedTimeOrMin(columnsArray[i]);
             }
             columnsSize = columns.size();
+            simpleColumnsSize = columns.simpleColumnCount();
         }
 
         /**
@@ -255,6 +283,7 @@ public class SSTableCursorReader implements AutoCloseable
             this.rowHasComplexDeletion = rowHasComplexDeletion;
             remainingCellsInColumn = 0;
             complexDeletion.resetLive();
+            complexDeletionPresent = false;
             if (this.columns != columns)
                 rebuildColumnArrays(columns);
 
@@ -262,7 +291,7 @@ public class SSTableCursorReader implements AutoCloseable
                 initPresentWords(presentColumnsWords);
             else
                 // The AND trims bits the flip sets above the column range. columnsSize == 0 needs
-                // its own arm: Java shifts are mod 64.
+                // its own case: Java shifts are mod 64.
                 presentMask = ~missingColumnsMask & (columnsSize == 0 ? 0 : (-1L >>> (64 - columnsSize)));
 
             this.rowLiveness = rowLiveness;
@@ -271,6 +300,7 @@ public class SSTableCursorReader implements AutoCloseable
             cellType = null;
             cellPathType = null;
             producedCell = false;
+            complexDeletionUnchecked = false;
         }
 
         public boolean hasNext()
@@ -347,9 +377,11 @@ public class SSTableCursorReader implements AutoCloseable
                 }
                 readComplexDeletion(currIndex);
                 remainingCellsInColumn = dataReader.readUnsignedVInt32();
-                if (remainingCellsInColumn == 0 && pauseAtEmptyComplexColumns)
+                // With no deletion on disk, or one the dropped-column filter cleared, the iterator path
+                // has no column, so do not surface one.
+                if (remainingCellsInColumn == 0 && pauseAtEmptyComplexColumns && complexDeletionPresent)
                     return surfaceDeletionOnlyComplexColumn();
-                // A count of zero and no pause: continue to the next column.
+                // A count of zero and no pause, or no deletion: continue to the next column.
             }
             return COLUMN_RUN_OPEN;
         }
@@ -384,13 +416,34 @@ public class SSTableCursorReader implements AutoCloseable
             if (!rowHasComplexDeletion)
             {
                 complexDeletion.resetLive();
+                complexDeletionPresent = false;
                 return;
             }
             serializationHeader.readDeletionTime(dataReader, complexDeletion);
             // Do what DeserializationHelper.isDroppedComplexDeletion does: drop a complex deletion
-            // at or before the drop time of its column.
-            if (isDroppedAt(complexDeletion.markedForDeleteAt(), currIndex))
+            // at or before the drop time of its column. The test uses the timestamp on disk, so a
+            // LIVE deletion of a dropped column is dropped too.
+            complexDeletionPresent = !isDroppedAt(complexDeletion.markedForDeleteAt(), currIndex);
+            // A row with any complex deletion writes one for every complex column, and a column
+            // without one gets LIVE.  LIVE's local deletion time does not survive the header's
+            // delta encoding, so treat a deletion with no timestamp as LIVE, as BTreeRow.CellResolver
+            // does. The column stays present: the iterator path keeps it with a LIVE deletion.
+            if (!complexDeletionPresent || complexDeletion.markedForDeleteAt() == Long.MIN_VALUE)
                 complexDeletion.resetLive();
+            complexDeletionUnchecked = complexDeletionPresent;
+        }
+
+        /**
+         * True if the first present column of the row is simple. A simple column always holds a
+         * cell, so with no dropped column the row is then not empty. Call only after
+         * {@link #hasNext} returned true and before the walk takes a column.
+         */
+        boolean firstPresentColumnIsSimple()
+        {
+            int first = columnsSize < 64
+                        ? Long.numberOfTrailingZeros(presentMask)
+                        : (presentWordIndex << 6) + Long.numberOfTrailingZeros(presentWords[presentWordIndex]);
+            return first < simpleColumnsSize;
         }
 
         /**
@@ -463,6 +516,10 @@ public class SSTableCursorReader implements AutoCloseable
                                      : (isDeleted || isExpiring ? serializationHeader.readLocalDeletionTime(dataReader) : Cell.NO_DELETION_TIME);
 
             int ttl = useRowTTL ? rowLiveness.ttl() : (isExpiring ? serializationHeader.readTTL(dataReader) : Cell.NO_TTL);
+            // The iterator read throws this in Cell.Serializer.deserialize, for every cell, before
+            // its drop check. A row ttl was already checked in readLivenessInfo.
+            if (ttl < 0)
+                throw new IOException("Invalid TTL: " + ttl);
             localDeletionTime = Cell.decodeLocalDeletionTime(localDeletionTime, ttl, deserializationHelper);
 
             cellLiveness.reset(timestamp, ttl, localDeletionTime);
@@ -503,7 +560,7 @@ public class SSTableCursorReader implements AutoCloseable
         {
             if (hasValue)
                 cellType.skipValue(dataReader);
-            if (remainingCellsInColumn == 0 && cellColumn.isComplex() && pauseAtEmptyComplexColumns && !complexDeletion.isLive())
+            if (remainingCellsInColumn == 0 && cellColumn.isComplex() && pauseAtEmptyComplexColumns && complexDeletionPresent)
             {
                 // The filter dropped every cell of this complex column, but the deletion of the
                 // column itself survives and must reach the merge.
@@ -564,7 +621,8 @@ public class SSTableCursorReader implements AutoCloseable
     {
         TableMetadata metadata = Util.metadataFromSSTable(desc);
         SSTableReader reader = SSTableReader.openNoValidation(null, desc, TableMetadataRef.forOfflineTools(metadata));
-        return new SSTableCursorReader(reader, metadata, reader.ref(), null, null);
+        // The cursor owns this reader, so closing the cursor releases the reader's own reference.
+        return new SSTableCursorReader(reader, metadata, reader.selfRef(), null, null);
     }
 
     public SSTableCursorReader(SSTableReader reader)
@@ -907,34 +965,116 @@ public class SSTableCursorReader implements AutoCloseable
     //    optional<varint[]> missing_columns;
     //    cell[] cells; // potentially only some
     //};
+    //
+    // Skips a row that is empty after the dropped-column filter, as UnfilteredSerializer.deserialize
+    // does (CASSANDRA-13337). A row can be empty with no dropped column too: a complex column with
+    // no cells and no deletion on disk gives no column. After a skip the reader moves to the next
+    // unfiltered, so this can return TOMBSTONE_START or PARTITION_END. The descriptor then still
+    // holds the skipped row, so a caller must check the returned state before it uses the descriptor.
     public int readRowHeader(UnfilteredDescriptor unfilteredDescriptor)
     {
         if (state != State.ROW_START) throw new IllegalStateException();
         if (!UnfilteredSerializer.isRow(basicUnfilteredFlags)) throw new IllegalStateException();
         try
         {
-            unfilteredDescriptor.loadRow(dataReader, serializationHeader, deserializationHelper, basicUnfilteredFlags, extendedFlags);
-            unfilteredEnd = unfilteredDescriptor.dataStart() + unfilteredDescriptor.size();
-            unfilteredCellsStart = dataReader.getPosition();
+            for (;;)
+            {
+                unfilteredDescriptor.loadRow(dataReader, serializationHeader, deserializationHelper, basicUnfilteredFlags, extendedFlags);
+                unfilteredEnd = unfilteredDescriptor.dataStart() + unfilteredDescriptor.size();
+                unfilteredCellsStart = dataReader.getPosition();
 
-            rowCellCursor.init(unfilteredDescriptor.rowColumns(), unfilteredDescriptor.missingColumnsMask(),
-                               unfilteredDescriptor.presentColumnsWords(),
-                               unfilteredDescriptor.hasComplexDeletion(),
-                               unfilteredDescriptor.livenessInfo());
-            cellCursor = rowCellCursor;
-            if (!rowCellCursor.hasNext())
-            {
-                return checkNextFlagsAfterStaticRowOrUnfilteredStart(false);
-            }
-            else
-            {
-                return state = State.CELL_HEADER_START;
+                initRowCellCursor(unfilteredDescriptor);
+                if (isEmptyRow(unfilteredDescriptor))
+                {
+                    if (skipEmptyRow() == ROW_START)
+                        continue;
+                    return state;
+                }
+                if (!rowCellCursor.hasNext())
+                {
+                    return checkNextFlagsAfterStaticRowOrUnfilteredStart(false);
+                }
+                else
+                {
+                    return state = State.CELL_HEADER_START;
+                }
             }
         }
         catch (Exception e)
         {
             return corruptSSTable(e);
         }
+    }
+
+    private void initRowCellCursor(UnfilteredDescriptor unfilteredDescriptor)
+    {
+        rowCellCursor.init(unfilteredDescriptor.rowColumns(), unfilteredDescriptor.missingColumnsMask(),
+                           unfilteredDescriptor.presentColumnsWords(),
+                           unfilteredDescriptor.hasComplexDeletion(),
+                           unfilteredDescriptor.livenessInfo());
+        cellCursor = rowCellCursor;
+    }
+
+    /**
+     * True if the row is empty, as {@link Row#isEmpty} is after UnfilteredSerializer.deserializeOne:
+     * no liveness, no row deletion, and no cell or complex deletion left after the dropped-column
+     * filter. A row can be empty with no dropped column: a complex column with no cells and no
+     * deletion on disk gives no column. If a cell or complex deletion is left, puts the cell walk
+     * back at the row's first cell, so the reader reads the row's leading cells twice.
+     *
+     * Only for a row, not a static row. The iterator path does not skip an empty static row; it
+     * gives every source to the static row merge.
+     */
+    private boolean isEmptyRow(UnfilteredDescriptor unfilteredDescriptor) throws IOException
+    {
+        if (!unfilteredDescriptor.livenessInfo().isEmpty() || !unfilteredDescriptor.deletionTime().isLive())
+            return false;
+        if (!rowCellCursor.hasNext())
+            return true;
+        // With no dropped column, no read is needed in two cases. A present simple column holds a
+        // cell. With HAS_COMPLEX_DELETION, every complex column has a deletion on disk, and the
+        // iterator keeps each one in the row.
+        if (!sstableHasDroppedColumns)
+        {
+            if (unfilteredDescriptor.hasComplexDeletion() || rowCellCursor.firstPresentColumnIsSimple())
+                return false;
+            // The row starts with the cell count of its first complex column. If it is above zero,
+            // the row is not empty, so look at the count and do not walk the cells.
+            int firstColumnCells = dataReader.readUnsignedVInt32();
+            dataReader.seek(unfilteredCellsStart);
+            if (firstColumnCells > 0)
+                return false;
+        }
+        // A complex deletion with no cell keeps the row, so the walk must stop at one.
+        boolean pause = pauseAtEmptyComplexColumns;
+        pauseAtEmptyComplexColumns = true;
+        int first;
+        try
+        {
+            first = rowCellCursor.readCellHeader();
+        }
+        finally
+        {
+            pauseAtEmptyComplexColumns = pause;
+        }
+        if (first == CELL_NONE_REMAINING)
+            return true;
+        dataReader.seek(unfilteredCellsStart);
+        initRowCellCursor(unfilteredDescriptor);
+        return false;
+    }
+
+    /**
+     * Moves past a row that {@link #isEmptyRow} found empty. That check read all of the row's
+     * cells, so the reader is at the end of the row.
+     *
+     * @return the state at the next unfiltered: ROW_START, TOMBSTONE_START or PARTITION_END
+     */
+    private int skipEmptyRow() throws IOException
+    {
+        checkNextFlagsAfterCellValuesEnd();
+        state = UNFILTERED_END;
+        return continueReading();
     }
 
     // TODO: introduce cell header class
@@ -1163,6 +1303,9 @@ public class SSTableCursorReader implements AutoCloseable
             if (UnfilteredSerializer.hasTTL(flags))
             {
                 ttl = serializationHeader.readTTL(dataReader);
+                // The iterator read asserts this in UnfilteredSerializer.deserializeRowBody.
+                if (ttl < 0)
+                    throw new IOException("Invalid TTL " + ttl);
                 localExpirationTime = Cell.decodeLocalDeletionTime(serializationHeader.readLocalDeletionTime(dataReader), ttl, deserializationHelper);
             }
         }
