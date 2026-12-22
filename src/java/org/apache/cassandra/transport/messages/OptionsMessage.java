@@ -24,11 +24,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.PageSize;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.service.QueryState;
 import org.apache.cassandra.transport.Compressor;
 import org.apache.cassandra.transport.Dispatcher;
+import org.apache.cassandra.transport.Event;
 import org.apache.cassandra.transport.Message;
 import org.apache.cassandra.transport.ProtocolVersion;
 
@@ -78,6 +80,10 @@ public class OptionsMessage extends Message.Request
         Map<String, List<String>> supported = new HashMap<String, List<String>>();
         supported.put(StartupMessage.CQL_VERSION, cqlVersions);
         supported.put(StartupMessage.COMPRESSION, compressions);
+        if (DatabaseDescriptor.getGracefulDisconnectEnabled()
+            && connection != null
+            && connection.getVersion().isGreaterOrEqualTo(Event.Type.GRACEFUL_DISCONNECT.minimumVersion))
+            supported.put(StartupMessage.GRACEFUL_DISCONNECT, List.of("true"));
         supported.put(StartupMessage.PROTOCOL_VERSIONS, ProtocolVersion.supportedVersions());
         supported.put(StartupMessage.PAGE_UNIT, supportedPageUnits);
 
