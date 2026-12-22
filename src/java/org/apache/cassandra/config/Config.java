@@ -1041,6 +1041,7 @@ public class Config
 
     public volatile String default_secondary_index = CassandraIndex.NAME;
     public volatile boolean default_secondary_index_enabled = true;
+    public DurationSpec.LongSecondsBound index_status_poll_interval = new DurationSpec.LongSecondsBound("5s");
 
     public volatile boolean uncompressed_tables_enabled = true;
     public volatile boolean compact_tables_enabled = true;
