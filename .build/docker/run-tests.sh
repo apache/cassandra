@@ -207,11 +207,14 @@ fi
 pushd ${cassandra_dir} >/dev/null
 
 # Optional lookup of Jenkins environment to see how many executors on this machine. `jenkins_executors=1` is used for anything non-jenkins.
-jenkins_executors=1
-if [[ ! -z ${JENKINS_URL+x} ]] && [[ ! -z ${NODE_NAME+x} ]] ; then
-    fetched_jenkins_executors=$(curl -s --retry 9 --retry-connrefused --retry-delay 1 "${JENKINS_URL}/computer/${NODE_NAME}/api/json?pretty=true" | grep 'numExecutors' | awk -F' : ' '{print $2}' | cut -d',' -f1)
-    # use it if we got a valid number (despite retry settings the curl above can still fail
-    [[ ${fetched_jenkins_executors} =~ '^[0-9]+$' ]] && jenkins_executors=${fetched_jenkins_executors}
+# The lookup needs read access to the Jenkins API, so an agent without it can set jenkins_executors in its environment instead.
+if [[ ! "${jenkins_executors}" =~ ^[1-9][0-9]*$ ]] ; then
+    jenkins_executors=1
+    if [[ ! -z ${JENKINS_URL+x} ]] && [[ ! -z ${NODE_NAME+x} ]] ; then
+        fetched_jenkins_executors=$(curl -s --retry 9 --retry-connrefused --retry-delay 1 "${JENKINS_URL}/computer/${NODE_NAME}/api/json?pretty=true" | grep 'numExecutors' | awk -F' : ' '{print $2}' | cut -d',' -f1)
+        # use it if we got a valid number (despite retry settings the curl above can still fail
+        [[ ${fetched_jenkins_executors} =~ ^[1-9][0-9]*$ ]] && jenkins_executors=${fetched_jenkins_executors}
+    fi
 fi
 
 # find host's available cores and mem
@@ -268,6 +271,7 @@ fi
 
 # hack: long-test does not handle limited CPUs
 if [ "${target}" != "long-test" ] ; then
+    echo "Limiting the container to ${docker_cpus} of ${cores} cpus, for ${jenkins_executors} executor(s) on this machine"
     docker_flags="--cpus=${docker_cpus} ${docker_flags}"
 fi
 
@@ -343,11 +347,31 @@ docker_id=$(docker run --name ${container_name} ${docker_flags} ${docker_envs} $
 
 echo "Running container ${container_name} ${docker_id} using image ${image_name}"
 
-docker exec --user root ${container_name} bash -c "\${CASSANDRA_DIR}/.build/docker/_create_user.sh cassandra $(id -u) $(id -g)" | tee -a ${logfile}
+# the image's maven repository and gradle wrapper are only needed to build: not once CI's stash brings the resolved
+# dependencies (see .build/run-tests.sh), unless the target builds Cassandra again, or older versions of it
+build_caches=true
+if [ -f "${build_dir}/deps-resolved" ] ; then
+    case ${test_target/-repeat/} in
+        "stress-test" | "fqltool-test" | "sstableloader-test" | "build_dtest_jars" | jvm-dtest-upgrade* | dtest-upgrade*)
+        ;;
+        *)
+            build_caches=false
+        ;;
+    esac
+fi
+
+docker exec --user root ${container_name} bash -c "\${CASSANDRA_DIR}/.build/docker/_create_user.sh cassandra $(id -u) $(id -g) ${build_caches}" | tee -a ${logfile}
 docker exec --user root ${container_name} update-alternatives --set python /usr/bin/python${python_version} | tee -a ${logfile}
 docker exec --user root ${container_name} update-alternatives --set python3 /usr/bin/python${python_version} | tee -a ${logfile}
 
+ccm_cache=
 if [ -n "${DTEST_TMPDIR_LOCAL}" ] && [[ "${target}" =~ ^dtest-upgrade ]] ; then
+    # with ccm_cache_dir set, start with the old versions ccm compiled in earlier runs on this machine
+    if [ -n "${ccm_cache_dir}" ] ; then
+        ccm_cache="${ccm_cache_dir}/${image_tag}/jdk${java_version}"
+        mkdir -p "${DTEST_TMPDIR_LOCAL}/.ccm/repository"
+        "${cassandra_dir}/.build/docker/_ccm_cache.sh" seed "${ccm_cache}" "${DTEST_TMPDIR_LOCAL}/.ccm/repository" | tee -a ${logfile}
+    fi
     # prepopulate a tmp ccm repository directory, if running dtest-upgrade tests
     docker exec --user cassandra ${container_name} bash -c "\${CASSANDRA_DIR}/.build/docker/_copy_ccm_repositories.sh" | tee -a ${logfile}
     trap 'nohup rm -rf "${DTEST_TMPDIR_LOCAL}/.ccm/repository" >/dev/null 2>&1 &' EXIT
@@ -358,6 +382,16 @@ set -o pipefail
 docker exec --user cassandra ${container_name} bash -c "${docker_command}" | tee -a ${logfile}
 status=$?
 set +o pipefail
+
+[ -z "${ccm_cache}" ] || "${cassandra_dir}/.build/docker/_ccm_cache.sh" save "${ccm_cache}" "${DTEST_TMPDIR_LOCAL}/.ccm/repository" | tee -a ${logfile}
+
+# the container's own memory cgroup counts OOM kills of anything inside it (e.g. a forked test JVM, which is otherwise
+# reported only as "exited abnormally"); read it now, the container is removed once stopped
+memory_events="${build_dir}/test/logs/memory_events_${container_name}.txt"
+docker exec ${container_name} sh -c "cat /sys/fs/cgroup/memory.events 2>/dev/null || cat /sys/fs/cgroup/memory/memory.oom_control" > "${memory_events}" 2>/dev/null || rm -f "${memory_events}"
+if grep -qE '^oom_kill [1-9]' "${memory_events}" 2>/dev/null ; then
+    echo "WARNING: OOM killer was active in ${container_name}: $(grep '^oom_kill ' "${memory_events}")" | tee -a ${logfile}
+fi
 
 if [ "$status" -ne 0 ] && [ -z $SKIP_DOCKER_DEBUG_ON_FAIL ] ; then
     echo "${docker_id} failed (${status}), debug… (set SKIP_DOCKER_DEBUG_ON_FAIL to quiet)"
