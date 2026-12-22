@@ -14,12 +14,37 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# Prints the CPU limit set by cgroups (rounded up), or nothing if there is none.
+# Supports cgroup v2 (cpu.max) and v1 (cpu.cfs_quota_us / cpu.cfs_period_us).
+get_cgroup_cpu_limit()
+{
+    # v2: path of this process's cgroup, needed when sharing the host cgroup namespace
+    cgroup_path=`sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null`
+    if [ -r "/sys/fs/cgroup${cgroup_path}/cpu.max" ] ; then
+        read cgroup_quota cgroup_period < "/sys/fs/cgroup${cgroup_path}/cpu.max"
+    elif [ -r /sys/fs/cgroup/cpu/cpu.cfs_quota_us ] && [ -r /sys/fs/cgroup/cpu/cpu.cfs_period_us ] ; then
+        read cgroup_quota < /sys/fs/cgroup/cpu/cpu.cfs_quota_us
+        read cgroup_period < /sys/fs/cgroup/cpu/cpu.cfs_period_us
+    else
+        return
+    fi
+    # no limit when the quota is "max" (v2) or -1 (v1)
+    if [ "$cgroup_quota" != "max" ] && [ "$cgroup_quota" -gt 0 ] 2>/dev/null ; then
+        expr \( $cgroup_quota + $cgroup_period - 1 \) / $cgroup_period
+    fi
+}
+
 calculate_heap_sizes()
 {
     case "`uname`" in
         Linux)
             system_memory_in_mb=`free -m | awk '/:/ {print $2;exit}'`
             system_cpu_cores=`egrep -c 'processor([[:space:]]+):.*' /proc/cpuinfo`
+            # in a container, /proc/cpuinfo shows the host CPUs; honor the CPU limit
+            cgroup_cpu_limit=`get_cgroup_cpu_limit`
+            if [ -n "$cgroup_cpu_limit" ] && [ "$cgroup_cpu_limit" -lt "$system_cpu_cores" ] ; then
+                system_cpu_cores="$cgroup_cpu_limit"
+            fi
         ;;
         FreeBSD)
             system_memory_in_bytes=`sysctl hw.physmem | awk '{print $2}'`
