@@ -48,4 +48,8 @@ mkdir -p "${CCM_CONFIG_DIR}/repository/"
 rsync -rptgoL --include '[1-9]*' ${HOME}/.ccm/repository ${CCM_CONFIG_DIR}/
 rsync -rptgoL --include '_git_cache_apache' ${HOME}/.ccm/repository ${CCM_CONFIG_DIR}/
 rsync -rptgoL --include 'gitCOLON*' ${HOME}/.ccm/repository ${CCM_CONFIG_DIR}/
+# compiled versions run-tests.sh brought from an earlier run (see _ccm_cache.sh) still fetch from that run's git cache
+for dir in "${CCM_CONFIG_DIR}"/repository/githubCOLON*/ ; do
+    [ -d "${dir}.git" ] && git -C "${dir}" remote set-url origin "${CCM_CONFIG_DIR}/repository/_git_cache_apache"
+done
 echo " complete"
