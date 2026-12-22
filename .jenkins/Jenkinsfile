@@ -114,28 +114,38 @@ pipeline {
           // this helps assure folk their parameters are correct and will be used (despite the earlier output about the configured job coordinates)
           echo "Printing parameters used for this build"
           ["Repository: ${params.repository}", "Branch: ${params.branch}", "Profile: ${params.profile}", "Custom Profile Regexp: ${params.profile_custom_regexp}", "Architecture: ${params.architecture}", "JDK: ${params.jdk}", "DTest Repository: ${params.dtest_repository}", "DTest Branch: ${params.dtest_branch}"].each { println it }
+          tasks() // once, before the parallel stages below use them
         }
       }
     }
-    stage('jar') {
-      // the jar stage executes only the 'jar' build step, via the build(…) function
-      // the results of these (per jdk, per arch) are then stashed and used for every other build and test step
-      steps {
-        script {
-          parallel(getJarTasks())
+    stage('jar and Tests') {
+      // the Tests get their agents ready while the jars build, and each cell waits for its stash, see waitForJar(…)
+      failFast true
+      parallel {
+        stage('jar') {
+          // the jar stage executes only the 'jar' build step, via the build(…) function
+          // the results of these (per jdk, per arch) are then stashed and used for every other build and test step
+          steps {
+            script {
+              parallel(getJarTasks())
+            }
+          }
         }
-      }
-    }
-    stage('Tests') {
-      // the Tests stage executes all other build and task steps.
-      // build steps are sent to the build(…) function, test steps sent to the test(…) function
-      // these steps are parameterised and split by the tasks() function
-      when {
-        expression { hasNonJarTasks() }
-      }
-      steps {
-        script {
-          parallel(tasks()['tests'])
+        stage('Tests') {
+          // the Tests stage executes all other build and task steps.
+          // build steps are sent to the build(…) function, test steps sent to the test(…) function
+          // these steps are parameterised and split by the tasks() function
+          when {
+            expression { hasNonJarTasks() }
+          }
+          steps {
+            script {
+              // starting a thousand branches keeps the controller busy for minutes, which would stall the jars'
+              // short steps, so wait until they are all on their long ones
+              waitUntil(initialRecurrencePeriod: 5000, quiet: true) { jarsBuilding.size() >= getJarTasks().size() - 1 }
+              parallel(tasks()['tests'])
+            }
+          }
         }
       }
     }
@@ -189,6 +199,11 @@ def extractBuildXmlProperty(String xml, String name) {
 
 @Field Map cachedTasks = null
 
+// The jar and Tests stages run in parallel: each jar records itself here once on its long steps, and its stash
+// once it is there
+@Field Map jarsBuilding = [:]
+@Field Map jarStashes = [:]
+
 def tasks() {
   if (null != cachedTasks) return cachedTasks
 
@@ -202,6 +217,7 @@ def tasks() {
   ]
   buildSteps.each() {
     it.value.put('type', 'build')
+    it.value.put('mavenCache', true)
     if (!it.value['size']) {
         it.value.put('size', 'small')
     }
@@ -214,20 +230,21 @@ def tasks() {
      // Splits can also be poorly balanced: splitting or renaming test classes is the best tactic.
      // On unsaturated systems 10 minutes per split is optimal, higher with saturation
      //   (some buffer on the heaviest split under the 1h max is required, ref `timeout(…)` in `test(…)`)
+     // mavenCache: the step builds Cassandra again, so it needs the jar's maven cache, see `_stash(…)`
     'cqlsh-test': [splits: 1],
-    'fqltool-test': [splits: 1, size: 'small'],
-    'sstableloader-test': [splits: 1, size: 'small'],
+    'fqltool-test': [splits: 1, size: 'small', mavenCache: true],
+    'sstableloader-test': [splits: 1, size: 'small', mavenCache: true],
     'test-cdc': [splits: 20],
     'test': [splits: 20],
     'test-latest': [splits: 20],
     'test-compression': [splits: 20],
-    'stress-test': [splits: 1, size: 'small'],
-    'test-burn': [splits: 5],
+    'stress-test': [splits: 1, size: 'small', mavenCache: true],
+    'test-burn': [splits: 6],
     'long-test': [splits: 4],
     'test-oa': [splits: 20],
     'test-system-keyspace-directory': [splits: 20],
-    'jvm-dtest': [splits: 16],
-    'jvm-dtest-upgrade': [splits: 6],
+    'jvm-dtest': [splits: 22],
+    'jvm-dtest-upgrade': [splits: 6, mavenCache: true],
     'simulator-dtest': [splits: 2, size: 'large'],
     'dtest': [splits: 64, size: 'large'],
     'dtest-novnode': [splits: 64, size: 'large'],
@@ -266,30 +283,16 @@ def tasks() {
   // python dtests run on one JDK only: the requested one, else the default
   def javaVersionPythonDtests = params.jdk?.trim() ?: javaVersionDefault
 
-  // define matrix axes
+  // define matrix axes, each step gets its splits once the others are filtered
   def Map matrix_axes = [
     arch: archsSupported,
     jdk: javaVersionsSupported,
     python: pythonsSupported,
     cython: ['yes', 'no'],
-    step: stepsMap.keySet(),
-    split: (1..testSteps.values().splits.max()).toList()
+    step: stepsMap.keySet()
   ]
 
-  def List _axes = getMatrixAxes(matrix_axes).findAll { axis ->
-    (isArchEnabled(axis['arch'])) && // skip disabled archs
-    (isJdkEnabled(axis['jdk'])) && // skip disabled jdks
-    (isStageEnabled(axis['step'])) && // skip disabled steps
-    !(axis['python'] != pythonDefault && 'cqlsh-test' != axis['step']) && // Use only python 3.8 for all tests but cqlsh-test
-    !(axis['cython'] != 'no' && 'cqlsh-test' != axis['step']) && // cython only for cqlsh-test, disable for others
-    !(axis['cython'] == 'yes' && (axis['python'] == '3.12' || axis['python'] == '3.13')) && // Skip cython for Python 3.12+ see CASSANDRA-21482
-    !(axis['jdk'] != javaVersionDefault && ('cqlsh-test' == axis['step'] || 'simulator-dtest' == axis['step'] || axis['step'].contains('dtest-upgrade'))) && // run cqlsh-test, simulator-dtest, *dtest-upgrade only with jdk11
-    !(axis['jdk'] != javaVersionPythonDtests && stepsMap[axis['step']]['python-dtest']) && // python dtests on one jdk, see javaVersionPythonDtests
-    // Disable splits for all but proper stages
-    !(axis['split'] > 1 && !stepsMap.findAll { entry -> entry.value.splits >= axis['split'] }.keySet().contains(axis['step'])) &&
-    // run only the build types on non-amd64
-    !(axis['arch'] != 'amd64' && !stepsMap.findAll { entry -> 'build' == entry.value.type }.keySet().contains(axis['step']))
-  }
+  def List _axes = addSplits(filterMatrixAxes(getMatrixAxes(matrix_axes), stepsMap, javaVersionDefault, javaVersionPythonDtests), stepsMap)
 
   def Map tasks = [
     jars: [failFast: true],
@@ -305,6 +308,31 @@ def tasks() {
   }
 
   return cachedTasks = tasks
+}
+
+@NonCPS
+def List filterMatrixAxes(List axes, Map stepsMap, javaVersionDefault, javaVersionPythonDtests) {
+  return axes.findAll { axis ->
+    (isArchEnabled(axis['arch'])) && // skip disabled archs
+    (isJdkEnabled(axis['jdk'])) && // skip disabled jdks
+    (isStageEnabled(axis['step'])) && // skip disabled steps
+    !(axis['python'] != pythonDefault && 'cqlsh-test' != axis['step']) && // Use only python 3.8 for all tests but cqlsh-test
+    !(axis['cython'] != 'no' && 'cqlsh-test' != axis['step']) && // cython only for cqlsh-test, disable for others
+    !(axis['cython'] == 'yes' && (axis['python'] == '3.12' || axis['python'] == '3.13')) && // Skip cython for Python 3.12+ see CASSANDRA-21482
+    !(axis['jdk'] != javaVersionDefault && ('cqlsh-test' == axis['step'] || 'simulator-dtest' == axis['step'] || axis['step'].contains('dtest-upgrade'))) && // run cqlsh-test, simulator-dtest, *dtest-upgrade only with jdk11
+    !(axis['jdk'] != javaVersionPythonDtests && stepsMap[axis['step']]['python-dtest']) && // python dtests on one jdk, see javaVersionPythonDtests
+    // run only the build types on non-amd64
+    !(axis['arch'] != 'amd64' && !stepsMap.findAll { entry -> 'build' == entry.value.type }.keySet().contains(axis['step']))
+  }
+}
+
+// Each step with its own splits, in the order of the product of all axes (split varying slowest)
+@NonCPS
+def List addSplits(List axes, Map stepsMap) {
+  def maxSplits = stepsMap.values().splits.max()
+  return (1..maxSplits).collectMany { split ->
+    axes.findAll { axis -> split <= stepsMap[axis['step']].splits }.collect { axis -> axis + [split: split] }
+  }
 }
 
 @NonCPS
@@ -353,14 +381,17 @@ def isCanonical() {
   return "${JENKINS_URL}".contains("ci-cassandra.apache.org")
 }
 
+@NonCPS
 def isStageEnabled(stage) {
   return "jar" == stage || pipelineProfiles()[params.profile]?.contains(stage) || ("custom" == params.profile && stage ==~ params.profile_custom_regexp)
 }
 
+@NonCPS
 def isArchEnabled(arch) {
   return params.architecture == arch || "all" == params.architecture
 }
 
+@NonCPS
 def isJdkEnabled(jdk) {
   return !params.jdk?.trim() || params.jdk.trim() == jdk
 }
@@ -389,57 +420,85 @@ def filterConsoleOutput(String script) {
  * Renders build script into pipeline steps
  **/
 def build(command, cell) {
-  def build_script = ".build/docker/${command.script}"
   def maxAttempts = 2
   def attempt = 0
-  def nodeExclusion = ""
-  retry(maxAttempts) {
-    attempt++
-    node(getNodeLabel(command, cell) + nodeExclusion) {
-      nodeExclusion = "&&!${NODE_NAME}"
-      withEnv(cell.collect { k, v -> "${k}=${v}" }) {
-        ws("workspace/${JOB_NAME}/${BUILD_NUMBER}/${cell.step}/${cell.arch}/jdk-${cell.jdk}") {
+  if ("jar" == cell.step) {
+    // the jar retries on its agent: by then the Tests may hold every executor while they wait for its stash, so a
+    // second attempt would not get another one (see waitForJar)
+    node(getNodeLabel(command, cell)) {
+      retry(maxAttempts) {
+        attempt++
+        // an attempt that failed after stashing has done its part, and the cells may be reading the stashes (the
+        // maven cache's is the last, see _stash)
+        if (!jarStashes["${cell.arch}_${cell.jdk}_m2".toString()]) {
+          buildOnAgent(command, cell, attempt)
+        }
+      }
+    }
+  } else {
+    def nodeExclusion = ""
+    retry(maxAttempts) {
+      attempt++
+      node(getNodeLabel(command, cell) + nodeExclusion) {
+        nodeExclusion = "&&!${NODE_NAME}"
+        buildOnAgent(command, cell, attempt)
+      }
+    }
+  }
+}
+
+def buildOnAgent(command, cell, attempt) {
+  def build_script = ".build/docker/${command.script}"
+  withEnv(cell.collect { k, v -> "${k}=${v}" }) {
+    ws("workspace/${JOB_NAME}/${BUILD_NUMBER}/${cell.step}/${cell.arch}/jdk-${cell.jdk}") {
+      try {
+        fetchSource(cell.step, cell.arch, cell.jdk, command.mavenCache)
+        sh label: "checking Jenkinsfile validity", script: """
+            test -f .jenkins/Jenkinsfile || { echo "Invalid git fork/branch"; exit 1; }
+            grep -q "Jenkins CI declaration" .jenkins/Jenkinsfile || { echo "Only Cassandra 5.0+ supported"; exit 1; }
+          """
+        if ("jar" == cell.step) {
+          jarsBuilding["${cell.arch}_${cell.jdk}".toString()] = true
+        }
+        fetchDockerImages("redhat" == cell.step ? ['almalinux-build'] : ['debian-build'])
+        def cell_suffix = "_jdk${cell.jdk}_${cell.arch}"
+        def logfile = "stage-logs/${JOB_NAME}_${BUILD_NUMBER}_${cell.step}${cell_suffix}_attempt${attempt}.log.xz"
+        def script_vars = "#!/bin/bash \n set -o pipefail ; " // pipe to tee needs pipefail
+        script_vars = "${script_vars} m2_dir=\'${WORKSPACE}/build/m2\'"
+        // the jar takes minutes and the Tests wait for it, so a hung one gives up sooner (see waitForJar)
+        timeout(time: "jar" == cell.step ? 30 : 60, unit: 'MINUTES') {
           try {
-            fetchSource(cell.step, cell.arch, cell.jdk)
-            sh label: "checking Jenkinsfile validity", script: """
-                test -f .jenkins/Jenkinsfile || { echo "Invalid git fork/branch"; exit 1; }
-                grep -q "Jenkins CI declaration" .jenkins/Jenkinsfile || { echo "Only Cassandra 5.0+ supported"; exit 1; }
-              """
-            fetchDockerImages("redhat" == cell.step ? ['almalinux-build'] : ['debian-build'])
-            def cell_suffix = "_jdk${cell.jdk}_${cell.arch}"
-            def logfile = "stage-logs/${JOB_NAME}_${BUILD_NUMBER}_${cell.step}${cell_suffix}_attempt${attempt}.log.xz"
-            def script_vars = "#!/bin/bash \n set -o pipefail ; " // pipe to tee needs pipefail
-            script_vars = "${script_vars} m2_dir=\'${WORKSPACE}/build/m2\'"
-            timeout(time: 1, unit: 'HOURS') {
-              try {
-                def status = sh label: "RUNNING ${cell.step}...", script: filterConsoleOutput("${script_vars} ${build_script} ${cell.jdk} 2>&1 | tee >( xz -c > build/${logfile} )"), returnStatus: true
-                dir("build") {
-                  archiveArtifacts artifacts: "${logfile}", fingerprint: true
-                  copyToNightlies("${logfile}", "${cell.step}/jdk${cell.jdk}/${cell.arch}/")
-                }
-                if (0 != status) { error("Stage ${cell.step}${cell_suffix} failed with exit status ${status}") }
-                if ("jar" == cell.step) {
-                  _stash(cell)
-                }
-              } catch (exc) {
-                if ("org.jenkinsci.plugins.workflow.steps.FlowInterruptedException" == exc.getClass().getName()) {
-                  def descriptions = []
-                  for (def cause in exc.getCauses()) {
-                    echo "CauseOfInterruption: ${cause.getClass().getName()} - ${cause.getShortDescription()}"
-                    if (cause.getClass().getName().contains('CauseOfInterruption$UserInterruption')) {
-                      throw exc // user explicitly aborted — do not retry
-                    }
-                    descriptions.add(cause.getShortDescription())
-                  }
-                  error("Retryable interruption: ${descriptions.join(', ')}")
-                }
-                throw exc
+            def status = sh label: "RUNNING ${cell.step}...", script: filterConsoleOutput("${script_vars} ${build_script} ${cell.jdk} 2>&1 | tee >( xz -c > build/${logfile} )"), returnStatus: true
+            try {
+              // the Tests wait for the jar's stash, and its log can wait: both steps that keep the log are slow while
+              // the Tests start their branches
+              if (0 == status && "jar" == cell.step) {
+                _stash(cell)
+              }
+            } finally {
+              dir("build") {
+                archiveArtifacts artifacts: "${logfile}"
+                copyToNightlies("${logfile}", "${cell.step}/jdk${cell.jdk}/${cell.arch}/")
               }
             }
-          } finally {
-            cleanAgent(cell.step)
+            if (0 != status) { error("Stage ${cell.step}${cell_suffix} failed with exit status ${status}") }
+          } catch (exc) {
+            if ("org.jenkinsci.plugins.workflow.steps.FlowInterruptedException" == exc.getClass().getName()) {
+              def descriptions = []
+              for (def cause in exc.getCauses()) {
+                echo "CauseOfInterruption: ${cause.getClass().getName()} - ${cause.getShortDescription()}"
+                if (cause.getClass().getName().contains('CauseOfInterruption$UserInterruption') || cause.getClass().getName().contains('ParallelStep$FailFastCause')) {
+                  throw exc // user abort or fail-fast — do not retry
+                }
+                descriptions.add(cause.getShortDescription())
+              }
+              error("Retryable interruption: ${descriptions.join(', ')}")
+            }
+            throw exc
           }
         }
+      } finally {
+        cleanAgent(cell.step, true)
       }
     }
   }
@@ -458,7 +517,7 @@ def test(command, cell) {
       withEnv(cell.collect { k, v -> "${k}=${v}" }) {
         ws("workspace/${JOB_NAME}/${BUILD_NUMBER}/${cell.step}/${cell.arch}/jdk-${cell.jdk}/python-${cell.python}") {
           try {
-            fetchSource(cell.step, cell.arch, cell.jdk)
+            fetchSource(cell.step, cell.arch, cell.jdk, command.mavenCache)
             fetchDockerImages(['ubuntu-test'])
             def cell_suffix = "_jdk${cell.jdk}_python_${cell.python}_${cell.cython}_${cell.arch}_${cell.split}_${splits}"
             def logfile = "stage-logs/${JOB_NAME}_${BUILD_NUMBER}_${cell.step}${cell_suffix}_attempt${attempt}.log.xz"
@@ -471,9 +530,6 @@ def test(command, cell) {
                   buildJVMDTestJars(cell, script_vars, logfile)
                   script_vars = "${script_vars} docker_timeout_hours=\"${command.timeout_hours}\""
                   def status = sh label: "RUNNING TESTS ${cell.step}...", script: filterConsoleOutput("${script_vars} .build/docker/run-tests.sh -a ${cell.step} -c '${cell.split}/${splits}' -j ${cell.jdk} 2>&1 | tee >( xz -c > build/${logfile} )"), returnStatus: true
-                  dir("build") {
-                    archiveArtifacts artifacts: "${logfile}", fingerprint: true
-                  }
                   if (0 != status) { error("Stage ${cell.step}${cell_suffix} failed with exit status ${status}") }
                 } catch (exc) {
                   outcome = "failed"
@@ -490,18 +546,14 @@ def test(command, cell) {
                     error("Retryable interruption: ${descriptions.join(', ')}")
                   }
                   throw exc
-                } finally {
-                    def duration = System.currentTimeMillis() - timer
-                    def formattedTime = String.format("%tT.%tL", duration, duration)
-                    echo "Time ${cell.step}${cell_suffix}: ${formattedTime}"
                 }
               }
             } finally {
-              recordCellTime(cell, cell_suffix, splits, command.timeout_hours, System.currentTimeMillis() - timer, outcome)
+              recordCellTime(cell, cell_suffix, logfile, splits, command.timeout_hours, System.currentTimeMillis() - timer, outcome)
             }
             processResults(cell, cell_suffix, logfile, splits)
           } finally {
-            cleanAgent(cell.step)
+            cleanAgent(cell.step, true)
           }
         }
       }
@@ -509,13 +561,87 @@ def test(command, cell) {
   }
 }
 
-def fetchSource(stage, arch, jdk) {
+def fetchSource(stage, arch, jdk, mavenCache) {
   cleanAgent(stage)
   if ("jar" == stage) {
     checkout changelog: false, scm: scmGit(branches: [[name: params.branch ?: 'trunk']], extensions: [cloneOption(depth: 1, noTags: true, reference: '', shallow: true)], userRemoteConfigs: [[url: params.repository]])
     sh "mkdir -p build/stage-logs"
   } else {
-    unstash name: "${arch}_${jdk}"
+    waitForJar("${arch}_${jdk}")
+    unstashCached("${arch}_${jdk}")
+    if (mavenCache) {
+      waitForJar("${arch}_${jdk}_m2")
+      unstashCached("${arch}_${jdk}_m2", 'build/m2')
+    }
+  }
+}
+
+// A jar that fails ends the wait: failFast interrupts the Tests stage. The timeout only bounds the unforeseen, a cell
+// holding its executor all the while, so it is above the jar's two attempts of up to half an hour each.
+def waitForJar(name) {
+  if (jarStashes[name.toString()]) {
+    return
+  }
+  timeout(time: 75, unit: 'MINUTES') {
+    waitUntil(initialRecurrencePeriod: 15000, quiet: true) { jarStashes[name.toString()] == true }
+  }
+}
+
+// Where the agent keeps the workspaces of all builds, or null outside a cell's own workspace
+def agentWorkspaceRoot() {
+  def i = env.WORKSPACE.indexOf("/${JOB_NAME}/${BUILD_NUMBER}/")
+  return i < 0 ? null : env.WORKSPACE.substring(0, i)
+}
+
+// The cells of a build on an agent share a copy of each stash in the build's directory, so the controller sends
+// a stash once per agent instead of once per cell. Only the canonical agents run many cells each. The copy is of
+// `path`, where the stash unpacks.
+def unstashCached(name, path = '.') {
+  def workspaceRoot = agentWorkspaceRoot()
+  if (!isCanonical() || null == workspaceRoot) {
+    unstash name: name
+    return
+  }
+  // by the build's start too: a job created again numbers its builds from 1 again
+  def cache = "${workspaceRoot}/${JOB_NAME}/${BUILD_NUMBER}/.stash/${currentBuild.startTimeInMillis}/${name}"
+  // exit 0: copied from the cache, 3: this cell fills the cache, other: unstash only
+  def status = sh label: "copying ${name} from the agent's stash cache...", returnStatus: true, script: """#!/bin/bash
+      cache='${cache}' ; claim='${cache}.claim'
+      mkdir -p "\$(dirname "\${cache}")" || exit 1
+      # no copies on a small disk: some agents have only a few GiB free
+      free_gib=\$(df --output=avail -B 1073741824 "\$(dirname "\${cache}")" | tail -1 | tr -d ' ')
+      [ -d "\${cache}" ] || [ "\${free_gib:-0}" -ge 20 ] || exit 4
+      for i in \$(seq 1 120) ; do
+        if [ -d "\${cache}" ] ; then
+          cp -a "\${cache}/." . && exit 0
+          exit 1
+        fi
+        # a claim older than 10 minutes was left by a cell that failed to fill the cache
+        find "\${claim}" -maxdepth 0 -mmin +10 -exec rmdir {} \\; -exec echo "removed \${claim}, a claim older than 10 minutes" \\; 2>/dev/null
+        mkdir "\${claim}" 2>/dev/null && exit 3
+        sleep 5
+      done
+      echo "\${cache} was not filled in 10 minutes, unstashing instead"
+      exit 4
+    """
+  if (0 == status) {
+    return
+  }
+  try {
+    unstash name: name
+  } catch (exc) {
+    if (3 == status) {
+      sh label: "releasing the ${name} stash cache claim...", script: "rmdir '${cache}.claim'", returnStatus: true
+    }
+    throw exc
+  }
+  if (3 == status) {
+    sh label: "caching ${name} on the agent...", returnStatus: true, script: """#!/bin/bash
+        # and drop the copies of builds that have finished
+        find '${workspaceRoot}' -mindepth 3 -maxdepth 4 -type d -name .stash -mmin +1440 -prune -print -exec rm -rf {} +
+        tmp="\$(mktemp -d '${cache}.XXXXXX')" && { { mkdir -p "\${tmp}/${path}" && cp -a '${path}/.' "\${tmp}/${path}/" && mv -T "\${tmp}" '${cache}' ; } || rm -rf "\${tmp}" ; }
+        rmdir '${cache}.claim'
+      """
   }
 }
 
@@ -538,6 +664,11 @@ def testScriptVars(command, cell) {
   if ("cqlsh-test" == cell.step) {
     script_vars = "${script_vars} cython=\'${cell.cython}\'"
   }
+  // the old versions ccm compiles for upgrade dtests are kept for the agent's next cells, see .build/docker/_ccm_cache.sh
+  def workspaceRoot = agentWorkspaceRoot()
+  if (isCanonical() && null != workspaceRoot && cell.step.startsWith("dtest-upgrade")) {
+    script_vars = "${script_vars} ccm_cache_dir=\'${workspaceRoot}/.ccm-cache\'"
+  }
   return fetchDTestsSource(command, script_vars)
 }
 
@@ -556,7 +687,7 @@ def buildJVMDTestJars(cell, script_vars, logfile) {
 
 def fetchDockerImages(dockerfiles) {
   // prefetch, from apache jfrog, reduces risking dockerhub pull rate limits
-  // also prefetch alpine:latest as its used as a utility in the scripts
+  // also prefetch alpine as its used as a utility in the scripts
   def dockerfilesVar = dockerfiles.join(' ')
   sh label: "fetching docker images...", script: """#!/bin/bash
       for dockerfile in ${dockerfilesVar} ; do
@@ -566,7 +697,10 @@ def fetchDockerImages(dockerfiles) {
           docker pull -q apache.jfrog.io/cassan-docker/\${image_name} &
         fi
       done
-      docker pull -q apache.jfrog.io/cassan-docker/alpine:3.19.1 &
+      alpine_image="apache.jfrog.io/cassan-docker/alpine:3.19.1"
+      if ! ( [[ "" != "\$(docker images -q \${alpine_image} 2>/dev/null)" ]] ) ; then
+        docker pull -q \${alpine_image} &
+      fi
       wait
       # debug how much space the images have taken.  df reports the node's filesystem: an emptyDir has no
       # size of its own, so this sees node pressure coming, never the docker-storage sizeLimit
@@ -587,7 +721,6 @@ def getNodeLabel(command, cell) {
     // those jenkins agents need to be manually configured to have the "cassandra-amd64-large-dedicated" label
     label = "${label}-dedicated"
   }
-  echo "using node label: ${label}"
   return label
 }
 
@@ -608,63 +741,132 @@ def copyToNightlies(sourceFiles, remoteDirectory='') {
   }
 }
 
-def cleanAgent(job_name) {
-  // get any public IP which is more helpful correlating back to the cloud instance
-  sh script: 'hostname; curl -sm 10 ifconfig.me', returnStatus: true
+// One best-effort sh step: the controller processes a build's steps serially, and over a thousand cells issue
+// enough of them to make that the build's bottleneck.
+// report: log the agent's disk usage as the run left it, so only when called after the run.
+// The agent-wide work runs at most once per agent every half hour, see onceShell.
+def cleanAgent(job_name, report = false) {
   def agentScriptsUrl = "https://raw.githubusercontent.com/apache/cassandra-builds/trunk/jenkins-dsl/agent_scripts/"
+  // get any public IP which is more helpful correlating back to the cloud instance
+  def script = """#!/bin/bash
+      set +e
+      hostname ; curl -sm 10 ifconfig.me ; echo
+    """ + onceShell()
   if (isCanonical()) {
-    cleanAgentDocker(job_name, agentScriptsUrl)
-  }
-  logAgentInfo(job_name, agentScriptsUrl)
-  cleanWs()
-  if (isCanonical()) {
-    // in the workspace prune any abandoned or uncleaned builds (CASSANDRA-20436)
-    sh label: "prune abandoned and uncleaned workspace builds files...", script: """#!/bin/bash
-        set +e
+    // prune docker, and in the workspace any abandoned or uncleaned builds (CASSANDRA-20436)
+    script += """
+      if once clean ; then
+        ${cleanAgentDockerScript(agentScriptsUrl)}
         find /home/jenkins/jenkins-*/workspace/ -mindepth 2 -maxdepth 2 -type d -regextype posix-extended -regex '.*/[0-9]+' -mtime +31 -print -exec rm -rf {} +
+        ${pruneCcmCacheScript()}
+      fi
     """
   }
+  if (report) {
+    script += logAgentInfoScript(agentScriptsUrl)
+  }
+  // exit status 0: there is an agent report to copy
+  script += """
+      ls *-disk-usage-stats.txt >/dev/null 2>&1
+    """
+  def status = sh label: "cleaning agent for '${job_name}' on ${NODE_NAME}...", script: script, returnStatus: true
+  if (report && isCanonical() && 0 == status) {
+    copyToNightlies("*-disk-usage-stats.txt", "cassandra/ci-cassandra.apache.org/agents/${NODE_NAME}/disk-usage/")
+  }
+  cleanWs()
 }
 
-def cleanAgentDocker(job_name, agentScriptsUrl) {
+// For cleanAgent's script: `once <name>` is true for the first cell on the agent to ask in each half hour, as the
+// agents with many executors would otherwise repeat their agent-wide work for each cell. Always true outside a
+// cell's own workspace.
+def onceShell() {
+  def workspaceRoot = agentWorkspaceRoot()
+  if (null == workspaceRoot) {
+    return """
+      once() { true ; }
+    """
+  }
+  def dir = "${workspaceRoot}/.agent-maintenance"
+  return """
+      once() {
+        mkdir -p '${dir}' || return 0
+        find '${dir}' -mindepth 1 -maxdepth 1 -mmin +60 -delete 2>/dev/null
+        mkdir "${dir}/\$1.\$(( \$(date +%s) / 1800 ))" 2>/dev/null
+      }
+    """
+}
+
+// The ccm cache keeps each version's latest compile, unless no cell has used it for a week, and the others for a day
+def pruneCcmCacheScript() {
+  def workspaceRoot = agentWorkspaceRoot()
+  if (null == workspaceRoot) {
+    return ""
+  }
+  return """
+        for latest in '${workspaceRoot}'/.ccm-cache/*/*/*/latest ; do
+          [ -L "\${latest}" ] || continue
+          if [ -n "\$(find "\${latest}" -maxdepth 0 -mtime +7)" ] ; then
+            rm -rf "\${latest%/latest}"
+          else
+            find "\${latest%/latest}" -mindepth 1 -maxdepth 1 -mmin +1440 ! -name latest ! -name "\$(readlink "\${latest}")" -exec rm -rf {} +
+          fi
+        done
+    """
+}
+
+def cleanAgentDockerScript(agentScriptsUrl) {
   // we don't expect any build to have been running for longer than maxBuildHours
   def maxBuildHours = 12
-  sh label: "Pruning docker for '${job_name}' on ${NODE_NAME}...", script: """#!/bin/bash
-      set +e
+  return """
       wget -q ${agentScriptsUrl}/docker_image_pruner.py
       wget -q ${agentScriptsUrl}/docker_agent_cleaner.sh
       bash docker_agent_cleaner.sh ${maxBuildHours}
     """
 }
 
-def logAgentInfo(job_name, agentScriptsUrl) {
+def logAgentInfoScript(agentScriptsUrl) {
   // post-run remaining build/ and docker usage. used to validate the agents' ephemeral-storage budget
-  sh label: "log build usage...", script: """
-      { set +x; } 2>/dev/null
-      du -sh ${WORKSPACE}/build/m2 ${WORKSPACE}/build/tmp ${WORKSPACE}/build/test ${WORKSPACE}/build 2>/dev/null || true
-      df -h / || true
+  def script = """
+      du -sh ${WORKSPACE}/build/m2 ${WORKSPACE}/build/tmp ${WORKSPACE}/build/test ${WORKSPACE}/build 2>/dev/null
+      df -h /
     """
   if (isCanonical()) {
-    sh label: "running agent_report.sh for disk usage stats (and more)...", script: """#!/bin/bash
-        set +e -o pipefail
+    // its du of the whole disk takes half a minute on the agents with many executors
+    script += """
+      if once report ; then
         wget -q ${agentScriptsUrl}/agent_report.sh
         bash -x agent_report.sh | tee -a \$(date +"%Y%m%d%H%M")-disk-usage-stats.txt
-      """
-    copyToNightlies("*-disk-usage-stats.txt", "cassandra/ci-cassandra.apache.org/agents/${NODE_NAME}/disk-usage/")
+      fi
+    """
   }
+  return script
 }
 
+// `ant jar` resolved the dependencies (build-test depends on resolver-dist-lib), so the marker lets the test cells
+// skip resolving them again, see .build/run-tests.sh. Only the cells that build again need the maven cache, which
+// has a stash of its own (see mavenCache). The Accord build output stays: the dtests' byteman checks read its jar.
 def _stash(cell) {
-  sh label: "check stash size...", script: """
+  def name = "${cell.arch}_${cell.jdk}".toString()
+  sh label: "preparing the stash...", script: """
       { set +x; } 2>/dev/null
+      touch build/deps-resolved
       free_gib=\$(df --output=avail -B 1073741824 / | tail -1 | tr -d ' ')
-      stash_gb=\$(du -sb ${WORKSPACE} | awk '{printf "%.1f", \$1/1024/1024/1024}')
-      echo "stash size: \${stash_gb}G (node free: \${free_gib}Gi)"
+      # as stashed below, and stash's default excludes leave out .git
+      sizes=\$(du -ab -d 3 --exclude=.git --exclude=.gradle . | sort -rn)
+      stash_gb=\$(echo "\${sizes}" | head -1 | awk '{printf "%.1f", \$1/1024/1024/1024}')
+      echo "stash size: \${stash_gb}G with build/m2, stashed apart (node free: \${free_gib}Gi), its largest parts (each also counted in its parents):"
+      echo "\${sizes}" | sed -n '2,31p' | awk '{printf "%7.1fM %s\\n", \$1/1024/1024, \$2}'
       if [ "\${free_gib}" -le 10 ] ; then
         echo "WARNING: only \${free_gib}Gi free on the node after building stash (\${stash_gb}G) — review jnlp's resourceLimitEphemeralStorage in .jenkins/k8s/jenkins-deployment.yaml"
       fi
     """
-  stash name: "${cell.arch}_${cell.jdk}"
+  // a retry after the maven cache's stash failed leaves this one, which the cells may be reading
+  if (!jarStashes[name]) {
+    stash name: name, excludes: 'build/m2/**,modules/accord/**/.gradle/**'
+    jarStashes[name] = true
+  }
+  stash name: "${name}_m2", includes: 'build/m2/**'
+  jarStashes["${name}_m2".toString()] = true
 }
 
 // One line per cell, for the split balance table .build/ci/cell_balance.py puts in ci_summary.html.
@@ -674,11 +876,13 @@ def _stash(cell) {
 //
 // outcome is ok, timeout, or failed.  A timed-out cell's duration is its deadline and so a lower bound, and a
 // failed cell's may be short because the failure ended it.
-def recordCellTime(cell, cell_suffix, splits, timeout_hours, duration_ms, outcome) {
+//
+// The cell's stage log is archived with it, so a failed cell keeps its log too.
+def recordCellTime(cell, cell_suffix, logfile, splits, timeout_hours, duration_ms, outcome) {
   try {
     dir("build") {
       writeCellTime(cell, cell_suffix, splits, timeout_hours, duration_ms, outcome)
-      archiveArtifacts artifacts: "test/cell-times/**", fingerprint: true
+      archiveArtifacts artifacts: "test/cell-times/**,${logfile}"
     }
   } catch (hudson.AbortException | IOException exc) {
     echo "no cell time recorded for ${cell.step}${cell_suffix}: ${exc}"
@@ -687,25 +891,26 @@ def recordCellTime(cell, cell_suffix, splits, timeout_hours, duration_ms, outcom
 
 def processResults(cell, cell_suffix, logfile, splits) {
   dir("build") {
-    organiseTestResultFiles(cell, cell_suffix)
+    // one step: see cleanAgent
+    sh label: "organise, check for oom kills and compress test result files...", script: organiseTestResultFilesScript(cell, cell_suffix) + debugOomKillerScript() + compressTestResultFilesScript()
     // microbench too: .build/sh/jmh-junit-report.py writes a failed benchmark as a failed test
     junit testResults: "test/**/TEST-*.xml,test/**/cqlshlib*.xml,test/**/nosetests*.xml"
-    debugOomKiller()
-    compressTestResultFiles()
-    archiveArtifacts artifacts: "test/logs/**,test/**/TEST-*.xml.xz,test/**/cqlshlib*.xml.xz,test/**/nosetests*.xml.xz,test/**/jmh-result.json", fingerprint: true
+    archiveArtifacts artifacts: "test/logs/**,test/**/TEST-*.xml.xz,test/**/cqlshlib*.xml.xz,test/**/nosetests*.xml.xz,test/**/jmh-result.json"
     copyToNightlies("${logfile},test/logs/**,test/**/jmh-result.json", "${cell.step}/${cell.arch}/jdk${cell.jdk}/python${cell.python}/cython_${cell.cython}/" + "split_${cell.split}_${splits}".replace("/", "_"))
   }
 }
 
 // The .tsv and the .suites of one cell, written in build/
 def writeCellTime(cell, cell_suffix, splits, timeout_hours, duration_ms, outcome) {
-  // Both files are written before organiseTestResultFiles: here test/output/ holds only this cell's results,
+  // Both files are written before organiseTestResultFilesScript: here test/output/ holds only this cell's results,
   // and one step later they are merged with the split gone from every path, so no report can say which cell
   // ran which test again.
   //
   // Aggregated by a testcase's classname. The cell's whole test time is recorded too, so
   // cell_balance.py can subtract it from the duration and state the setup time spent exactly.
+  def formattedTime = String.format("%tT.%tL", duration_ms, duration_ms)
   sh label: "recording cell time...", script: """
+      echo 'Time ${cell.step}${cell_suffix}: ${formattedTime}'
       mkdir -p test/cell-times
       suites='test/cell-times/${cell.step}${cell_suffix}.suites'
 
@@ -738,8 +943,8 @@ def writeCellTime(cell, cell_suffix, splits, timeout_hours, duration_ms, outcome
     """
 }
 
-def organiseTestResultFiles(cell, cell_suffix) {
-  sh label: "organise test result files...", script: """
+def organiseTestResultFilesScript(cell, cell_suffix) {
+  return """
       mkdir -p test/output/${cell.step}
       find test/output -type f -name "TEST*.xml" -execdir mkdir -p jdk_${cell.jdk}/${cell.arch} ';' -execdir mv {} jdk_${cell.jdk}/${cell.arch}/{} ';'
       find test/output -name cqlshlib.xml -execdir mv cqlshlib.xml ${cell.step}/cqlshlib${cell_suffix}.xml ';'
@@ -747,10 +952,10 @@ def organiseTestResultFiles(cell, cell_suffix) {
     """
 }
 
-def debugOomKiller() {
+def debugOomKillerScript() {
   // check if we had Linux OOM killer active within the test container which could kill forked JUnit JVM processes.
   // .build/docker/run-tests.sh saves the container's memory.events before the container is removed
-  sh label: "checking for oom kills...", script: """
+  return """
       { set +x; } 2>/dev/null
       for f in test/logs/memory_events_*.txt ; do
         [ -f "\${f}" ] || continue
@@ -762,12 +967,13 @@ def debugOomKiller() {
     """
 }
 
-def compressTestResultFiles() {
-  sh label: "compress test result files...", script: """${cpusShell}
+def compressTestResultFilesScript() {
+  return """${cpusShell}
       { set +x; } 2>/dev/null
       # -n64, not -n1: one xz per file is a fork and an exec for a few kilobytes, and 64 per process still
       # leaves more batches than parallel slots. cpus(), not nproc: see cpusShell.
-      find test/output -type f -name "*.xml" -print0 | xargs -0 -r -n64 -P"\$(cpus)" xz -f
+      # -k: junit reads the .xml files after this
+      find test/output -type f -name "*.xml" -print0 | xargs -0 -r -n64 -P"\$(cpus)" xz -kf
       echo "\$(find test/output -type f -name "*.xml.xz" | wc -l) test result files compressed"
     """
 }
@@ -794,7 +1000,7 @@ def generateTestReports() {
           ) ${teeSuffix}
          """
     } else {
-      copyArtifacts filter: 'test/cell-times/**,test/**/TEST-*.xml.xz,test/**/cqlshlib*.xml.xz,test/**/nosetests*.xml.xz,test/**/jmh-result.json', fingerprintArtifacts: true, projectName: env.JOB_NAME, selector: specific(env.BUILD_NUMBER), target: "build/", optional: true
+      copyArtifacts filter: 'test/cell-times/**,test/**/TEST-*.xml.xz,test/**/cqlshlib*.xml.xz,test/**/nosetests*.xml.xz,test/**/jmh-result.json', projectName: env.JOB_NAME, selector: specific(env.BUILD_NUMBER), target: "build/", optional: true
     }
     // merge and summarise test reports
     if (fileExists('build/test/output') && sh(script: 'test -n "$(find build/test/output -type f -name "*.xml.xz" -print -quit)"', returnStatus: true) == 0) {
@@ -837,7 +1043,7 @@ def generateTestReports() {
           """
 
       dir('build/') {
-        archiveArtifacts artifacts: "ci_summary.html,results_details.tar.xz,${logfile}", fingerprint: true
+        archiveArtifacts artifacts: "ci_summary.html,results_details.tar.xz,${logfile}"
         copyToNightlies("ci_summary.html,results_details.tar.xz,${logfile}")
       }
     }
@@ -861,7 +1067,7 @@ print(f'combined {len(m)} results')
   '''
     jmhReport('build/test/output/combined-result.json')
     dir('build/') {
-      archiveArtifacts artifacts: "test/output/combined-result.json", fingerprint: true
+      archiveArtifacts artifacts: "test/output/combined-result.json"
       copyToNightlies('test/output/combined-result.json')
     }
   }

@@ -459,7 +459,13 @@ _main() {
 
   # cheap trick to ensure dependency libraries are in place. allows us to stash only project specific build artifacts.
   #  also recreate some of the non-build files we need
-  ant -quiet -silent resolver-dist-lib _createVersionPropFile
+  #  CI skips the resolve when its stash brings the dependencies the build resolved, see .jenkins/Jenkinsfile. But not
+  #  for the jvm upgrade tests: building the dtest jars deletes the accord jars from build/lib, see _build-accord
+  if [ -f "${DIST_DIR}/deps-resolved" ] && [[ ! "${target}" =~ ^jvm-dtest-upgrade ]] ; then
+    ant -quiet -silent _createVersionPropFile
+  else
+    ant -quiet -silent resolver-dist-lib _createVersionPropFile
+  fi
 
   case ${target} in
     "stress-test")

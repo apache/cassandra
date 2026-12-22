@@ -22,7 +22,7 @@
 ################################
 
 if [ "$1" == "-h" ]; then
-   echo "$0 [-h] <username> <uid> <gid>"
+   echo "$0 [-h] <username> <uid> <gid> [<build_caches>]"
    echo " this script is used internally by other scripts in the same directory to create a user with the running host user's same uid and gid"
    exit 1
 fi
@@ -31,6 +31,8 @@ fi
 username=$1
 uid=$2
 gid=$3
+# false skips copying in the image's maven repository and gradle wrapper, which only building needs
+build_caches=${4:-true}
 
 ################################
 #
@@ -52,10 +54,14 @@ chmod 0440 /etc/sudoers.d/${username}
 mkdir -p ${BUILD_HOME}/docker ${DIST_DIR} ${BUILD_HOME}/.ssh
 
 # rsync in cached maven dependencies
-echo "Syncing maven dependencies and gradle wrapper"
-rsync -a /home/image-cache/.m2/repository/ ${BUILD_HOME}/.m2/repository/
-cp -a /home/image-cache/.gradle ${BUILD_HOME}/
-chown -R ${username}:${username} ${BUILD_HOME}/.gradle ${BUILD_HOME}/.m2
+if [ "false" != "${build_caches}" ] ; then
+  echo "Syncing maven dependencies and gradle wrapper"
+  rsync -a /home/image-cache/.m2/repository/ ${BUILD_HOME}/.m2/repository/
+  cp -a /home/image-cache/.gradle ${BUILD_HOME}/
+  chown -R ${username}:${username} ${BUILD_HOME}/.gradle ${BUILD_HOME}/.m2
+else
+  chown ${username}:${username} ${BUILD_HOME}/.m2
+fi
 
 # we need to make SSH less strict to prevent various dtests from failing when they attempt to
 # git clone a given commit/tag/etc
