@@ -134,7 +134,8 @@ python --version
 virtualenv --version
 
 # cheap trick to ensure dependency libraries are in place. allows us to stash only project specific build artifacts.
-ant -quiet -silent resolver-dist-lib
+#  CI skips it when its stash brings the dependencies the build resolved, see .jenkins/Jenkinsfile
+[ -f "${DIST_DIR}/deps-resolved" ] || ant -quiet -silent resolver-dist-lib
 
 # Set up venv with dtest dependencies
 set -e # enable immediate exit if venv setup fails
