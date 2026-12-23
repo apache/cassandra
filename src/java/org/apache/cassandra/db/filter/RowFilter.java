@@ -78,6 +78,7 @@ import org.apache.cassandra.utils.FBUtilities;
 import static org.apache.cassandra.cql3.statements.RequestValidations.checkBindValueSet;
 import static org.apache.cassandra.cql3.statements.RequestValidations.checkFalse;
 import static org.apache.cassandra.cql3.statements.RequestValidations.checkNotNull;
+import static org.apache.cassandra.cql3.statements.RequestValidations.checkTrue;
 
 /**
  * A filter on which rows a given query should include or exclude.
@@ -935,6 +936,9 @@ public class RowFilter implements Iterable<RowFilter.Expression>
         @Override
         public ByteBuffer getIndexValue()
         {
+            checkTrue(CompositeType.canBuild(ByteBufferAccessor.instance, key, value),
+                      "Map entry restriction on column %s has a key (%d bytes) or value (%d bytes) that is too large to encode",
+                      column.name, key.remaining(), value.remaining());
             return CompositeType.build(ByteBufferAccessor.instance, key, value);
         }
 
