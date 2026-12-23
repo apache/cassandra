@@ -37,6 +37,14 @@ implements IncrementalTrieWriter<VALUE>
     protected final Deque<NODE> stack = new ArrayDeque<>();
     protected final TrieSerializer<VALUE, ? super DEST> serializer;
     protected final DEST dest;
+    /**
+     * The previous key, which is read again by the next {@link #add} call to find the common prefix.
+     * <p>
+     * WARNING: Callers reuse the bytes behind a key soon after they pass it (see {@code PartitionIndexBuilder}). This
+     * field is the only reference to a caller's key that a writer may keep, and it may read it only in the next
+     * {@code add}. Do not keep {@code prev}, or any other key, in another field, in a node, or past the next
+     * {@code add}. If a key is needed for longer, copy its bytes first.
+     */
     protected ByteComparable prev = null;
     long count = 0;
 
