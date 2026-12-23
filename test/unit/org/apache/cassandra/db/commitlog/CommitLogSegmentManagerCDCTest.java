@@ -40,6 +40,7 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.concurrent.ScheduledExecutors;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
@@ -386,6 +387,111 @@ public class CommitLogSegmentManagerCDCTest extends CQLTester
             }
             if (!found)
                 Assert.fail(String.format("Unexpected new CDCIndexData found after replay: %s\n", ncid));
+        }
+    }
+
+    @Test
+    public void testReplayToleratesDeletedSegment() throws Throwable
+    {
+        // The previous test drops its tables asynchronously; wait for that drop (and its
+        // commit log recycle) to finish before creating this fixture, so no in-flight
+        // discard can delete a segment the fixture relies on. OptionalTasks is
+        // single-threaded, so a queued marker runs after the drop.
+        ScheduledExecutors.optionalTasks.submit(() -> {}).get(2, TimeUnit.MINUTES);
+
+        testWithCDCSpaceInMb(8, this::createTableAndBulkWrite);
+
+        CommitLog.instance.sync(true);
+        CommitLog.instance.stopUnsafe(false);
+        File victim = null;
+        File retained = null;
+        List<File> cdcSegments = new ArrayList<>();
+        CommitLogDescriptor retainedDesc = null;
+        try
+        {
+            try
+            {
+                // Sync writes a CDC index file for CONTAINS segments only, so an index in cdc_raw
+                // names a segment that provably holds CDC mutations. The bulk write's final
+                // allocation can leave allocatingFrom on a fresh, empty segment, so it is not used.
+                // Only segments indexed by this sync are replayed: the directory also holds
+                // segments left by earlier tests, whose tables are dropped, and replaying those
+                // would fail deserialization.
+                for (File f : getCDCRawFiles())
+                {
+                    if (f.name().endsWith("_cdc.idx"))
+                    {
+                        String segmentName = f.name().substring(0, f.name().length() - "_cdc.idx".length()) + ".log";
+                        File candidate = new File(DatabaseDescriptor.getCommitLogLocation(), segmentName);
+                        if (candidate.exists())
+                            cdcSegments.add(candidate);
+                    }
+                }
+                Assert.assertFalse("Expected a CDC-bearing segment to retain", cdcSegments.isEmpty());
+                retained = cdcSegments.get(0);
+                retainedDesc = CommitLogDescriptor.fromFileName(retained.name());
+
+                // The victim is a copy of the retained segment under a fresh segment name: it stands
+                // in for a segment the running commit log deleted between listing and open
+                // (CASSANDRA-21944). It is replayed first, so the test proves replay continues
+                // past the missing entry; the filter preserves list order.
+                victim = new File(DatabaseDescriptor.getCommitLogLocation(),
+                                  "CommitLog-" + retainedDesc.version + "-" + (retainedDesc.id + 1000000) + ".log");
+                try
+                {
+                    Files.copy(retained.toPath(), victim.toPath());
+                    victim.delete();
+                }
+                finally
+                {
+                    victim.deleteIfExists();
+                }
+
+                deleteCDCRawFiles();
+                Assert.assertEquals("Expected 0 files in CDC folder after deletion. ",
+                                    0, getCDCRawFiles().length);
+            }
+            finally
+            {
+                // Restarting is required: assertions hang the test shutdown without a running commit log.
+                CommitLog.instance.start();
+                CommitLog.instance.segmentManager.awaitManagementTasksCompletion();
+            }
+
+            Assert.assertNotNull("Expected a victim segment", victim);
+            Assert.assertNotNull("Expected a retained segment", retained);
+            Assert.assertNotNull("Expected a retained segment descriptor", retainedDesc);
+            File[] replay = new File[] { victim, retained };
+            CDCTestReplayer replayer = new CDCTestReplayer();
+            replayer.replayFiles(replay);
+
+            // The skipped victim must not produce a CDC index.
+            Assert.assertFalse("Skipped segment must not produce a CDC index",
+                               new File(DatabaseDescriptor.getCDCLogLocation(),
+                                        CommitLogDescriptor.fromFileName(victim.name()).cdcIndexFileName()).exists());
+
+            // Replay must have regenerated the retained segment's completed index.
+            File retainedIndex = new File(DatabaseDescriptor.getCDCLogLocation(), retainedDesc.cdcIndexFileName());
+            Assert.assertTrue("Expected CDC index file for retained segment after replay: " + retainedIndex,
+                              retainedIndex.exists());
+            try (BufferedReader in = new BufferedReader(new FileReader(retainedIndex)))
+            {
+                Assert.assertNotNull("Expected offset line in CDC index file: " + retainedIndex, in.readLine());
+                Assert.assertEquals("Expected COMPLETED in CDC index file: " + retainedIndex, "COMPLETED", in.readLine());
+            }
+        }
+        finally
+        {
+            // The fixture's CDC-bearing segments are no longer tracked by the restarted
+            // manager; remove them so a later test listing the directory does not replay
+            // them. This runs even if fixture setup failed after the segments were
+            // identified, and covers every CDC-bearing segment the bulk write filled, not
+            // just the one replayed. The allocating segment is not deleted: the restart
+            // reuses it, so it is live again.
+            for (File f : cdcSegments)
+                f.deleteIfExists();
+            if (victim != null)
+                victim.deleteIfExists();
         }
     }
 
