@@ -111,6 +111,14 @@ public interface SchemaTransformation
     {
     }
 
+    /**
+     * Called before this is executed on other metadata than it was validated on, as the execution doesn't check guardrails.
+     */
+    default void validateAgain(ClusterMetadata metadata)
+    {
+        apply(metadata);
+    }
+
     default String keyspace()
     {
         return null;
