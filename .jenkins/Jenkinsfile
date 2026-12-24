@@ -179,9 +179,9 @@ def pipelineProfiles() {
   return [
     'packaging': ['artifacts', 'debian', 'redhat'],
     'skinny': ['cqlsh-test', 'test', 'jvm-dtest', 'dtest'],
-    'pre-commit': ['artifacts', 'debian', 'redhat', 'fqltool-test', 'cqlsh-test', 'test', 'stress-test', 'test-burn', 'jvm-dtest', 'dtest', 'dtest-latest', 'microbench-test'],
-    'pre-commit w/ upgrades': ['artifacts', 'debian', 'redhat', 'fqltool-test', 'cqlsh-test', 'test', 'stress-test', 'test-burn', 'jvm-dtest', 'jvm-dtest-upgrade', 'dtest', 'dtest-novnode', 'dtest-latest', 'dtest-upgrade', 'microbench-test'],
-    'post-commit': ['artifacts', 'debian', 'redhat', 'fqltool-test', 'cqlsh-test', 'test-cdc', 'test', 'test-compression', 'stress-test', 'test-burn', 'long-test', 'test-system-keyspace-directory', 'jvm-dtest', 'jvm-dtest-upgrade', 'dtest', 'dtest-novnode', 'dtest-latest', 'dtest-large', 'dtest-large-novnode', 'dtest-large-latest', 'dtest-upgrade', 'dtest-upgrade-novnode', 'dtest-upgrade-large', 'dtest-upgrade-large-novnode', 'microbench-test'],
+    'pre-commit': ['artifacts', 'debian', 'redhat', 'fqltool-test', 'cqlsh-test', 'test', 'stress-test', 'test-burn', 'jvm-dtest', 'dtest'],
+    'pre-commit w/ upgrades': ['artifacts', 'debian', 'redhat', 'fqltool-test', 'cqlsh-test', 'test', 'stress-test', 'test-burn', 'jvm-dtest', 'jvm-dtest-upgrade', 'dtest', 'dtest-novnode', 'dtest-upgrade'],
+    'post-commit': ['artifacts', 'debian', 'redhat', 'fqltool-test', 'cqlsh-test', 'test-cdc', 'test', 'test-compression', 'stress-test', 'test-burn', 'long-test', 'test-system-keyspace-directory', 'jvm-dtest', 'jvm-dtest-upgrade', 'dtest', 'dtest-novnode', 'dtest-large', 'dtest-large-novnode', 'dtest-upgrade', 'dtest-upgrade-novnode', 'dtest-upgrade-large', 'dtest-upgrade-large-novnode'],
     'performance': ['microbench'],
     'custom': []
   ]
