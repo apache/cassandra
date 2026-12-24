@@ -197,6 +197,23 @@ _get_env_var() {
   echo "${BASH_REMATCH[1]}"
 }
 
+# Print the home of a JDK 8 installation, fetching one into the maven cache
+# (via .build/docker/_ensure_jdk8.sh) when the image carries none. Mirrors the
+# JDK 8 resolution in .build/docker/_set_java.sh.
+_resolve_jdk8_home() {
+    if [ -x /opt/java/openjdk8/bin/javac ]; then
+        printf '%s' /opt/java/openjdk8
+        return 0
+    fi
+    local home
+    home=$(compgen -G '/usr/lib/jvm/java-8-openjdk-*/bin/javac' | head -n 1) || true
+    if [ -n "${home}" ]; then
+        printf '%s' "${home%/bin/javac}"
+        return 0
+    fi
+    "${CASSANDRA_DIR}/.build/docker/_ensure_jdk8.sh" "${HOME}/.m2/repository/.ci-jdks"
+}
+
 _build_all_dtest_jars() {
     # build the dtest-jar for the branch under test. remember to `ant clean` if you want a new dtest jar built
     dtest_jar_version=$(grep 'property\s*name=\"base.version\"' build.xml |sed -ne 's/.*value=\"\([^"]*\)\".*/\1/p')
@@ -225,8 +242,11 @@ _build_all_dtest_jars() {
 
     pushd ${TMP_DIR}/cassandra-dtest-jars >/dev/null
     # Note: cassandra-5.0.7 tag is used instead of cassandra-5.0 branch to enable
-    # testing upgrades from 5.0.7 to the current local build for autorepair feature
-    for branch in cassandra-4.0 cassandra-4.1 cassandra-5.0.7 ; do
+    # testing upgrades from 5.0.7 to the current local build for autorepair feature.
+    # cassandra-2.2/3.0/3.11 are JDK 8 only: their build.xml forks javac with
+    # -Xbootclasspath/p, which was removed in JDK 9, so they are built under JDK 8
+    # (see below) while the other branches build under the selected java_version.
+    for branch in cassandra-2.2 cassandra-3.0 cassandra-3.11 cassandra-4.0 cassandra-4.1 cassandra-5.0.7 ; do
         git clean -qxdff && git reset --hard HEAD  || echo "WARNING: could not reset/clean ${TMP_DIR}/cassandra-dtest-jars… continuing…"
         git checkout --quiet $branch
         dtest_jar_version=$(grep 'property\s*name=\"base.version\"' build.xml |sed -ne 's/.*value=\"\([^"]*\)\".*/\1/p')
@@ -234,10 +254,29 @@ _build_all_dtest_jars() {
             echo "Skipping dtest jar build for branch ${branch} as ${DIST_DIR}/dtest-${dtest_jar_version}.jar already exists"
             continue
         fi
+        # switch to JDK 8 for the JDK 8-only branches when not already on it,
+        # restoring the selected JDK afterwards
+        switched_jdk8=false
+        case "${branch}" in
+            cassandra-2.2|cassandra-3.0|cassandra-3.11)
+                if [ "${java_version}" -ne 8 ]; then
+                    jdk8_home=$(_resolve_jdk8_home) || error 1 "could not find or fetch JDK 8, needed to build the dtest jar for ${branch}"
+                    saved_java_home="${JAVA_HOME:-}"
+                    saved_path="${PATH}"
+                    export JAVA_HOME="${jdk8_home}"
+                    export PATH="${JAVA_HOME}/bin:${PATH}"
+                    switched_jdk8=true
+                fi
+                ;;
+        esac
         # redefine the build.dir to local build folder, rightmost definition wins with java command line system properties
         ant realclean -Dbuild.dir=${TMP_DIR}/cassandra-dtest-jars/build
         ant jar dtest-jar ${ANT_TEST_OPTS} -Dbuild.dir=${TMP_DIR}/cassandra-dtest-jars/build
         cp "${TMP_DIR}/cassandra-dtest-jars/build/dtest-${dtest_jar_version}.jar" ${DIST_DIR}/
+        if [ "${switched_jdk8}" = true ]; then
+            export JAVA_HOME="${saved_java_home}"
+            export PATH="${saved_path}"
+        fi
     done
     popd >/dev/null
     ls -l ${DIST_DIR}/dtest*.jar
