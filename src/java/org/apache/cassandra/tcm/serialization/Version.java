@@ -88,6 +88,11 @@ public enum Version
      * - SchemaTransformation CQL serialized as raw bytes to avoid utf string limit
      */
     V10(10),
+    /**
+     * - Serialize AutoRepairParams when serializing TableParams
+     * - Comments of tables, bodies of functions, WHERE clauses of views and INITCONDs can be longer than 64KiB
+     */
+    V11(11),
 
     UNKNOWN(Integer.MAX_VALUE);
 

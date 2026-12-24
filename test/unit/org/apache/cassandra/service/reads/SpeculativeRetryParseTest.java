@@ -68,6 +68,7 @@ public class SpeculativeRetryParseTest
                 { "99.9PERCENTILE", new PercentileSpeculativeRetryPolicy(99.9) },
                 { "99.95PERCENTILE", new PercentileSpeculativeRetryPolicy(99.95) },
                 { "99.99PERCENTILE", new PercentileSpeculativeRetryPolicy(99.99) },
+                { "99.99999PERCENTILE", new PercentileSpeculativeRetryPolicy(99.99999) },
                 { "21.1percentile", new PercentileSpeculativeRetryPolicy(21.1) },
                 { "78.11p", new PercentileSpeculativeRetryPolicy(78.11) },
 

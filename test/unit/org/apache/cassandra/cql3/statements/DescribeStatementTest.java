@@ -811,6 +811,34 @@ public class DescribeStatementTest extends CQLTester
     }
 
     @Test
+    public void testDescribeRoundtripWithEmptyType() throws Throwable
+    {
+        String table = createTable(KEYSPACE_PER_TEST, "CREATE TABLE %s (" +
+                                                      "k int, " +
+                                                      "c 'org.apache.cassandra.db.marshal.EmptyType', " +
+                                                      "v 'org.apache.cassandra.db.marshal.EmptyType', " +
+                                                      "PRIMARY KEY (k, c)) WITH CLUSTERING ORDER BY (c DESC)");
+        String describe = "DESCRIBE TABLE " + KEYSPACE_PER_TEST + '.' + table;
+        String output = executeDescribeNet(describe).all().get(0).getString("create_statement");
+
+        execute("DROP TABLE " + KEYSPACE_PER_TEST + '.' + table);
+        execute(output);
+        assertRowsNet(executeDescribeNet(describe), row(KEYSPACE_PER_TEST, "table", table, output));
+
+        String function = createFunction(KEYSPACE_PER_TEST,
+                                         "'org.apache.cassandra.db.marshal.EmptyType'",
+                                         "CREATE FUNCTION %s(a 'org.apache.cassandra.db.marshal.EmptyType') " +
+                                         "CALLED ON NULL INPUT " +
+                                         "RETURNS int " +
+                                         "LANGUAGE java " +
+                                         "AS 'return 1;'");
+        output = executeDescribeNet("DESCRIBE FUNCTION " + function).all().get(0).getString("create_statement");
+
+        execute("DROP FUNCTION " + function);
+        execute(output);
+    }
+
+    @Test
     public void testDescribeWithCustomIndex() throws Throwable
     {
         String table = createTable(KEYSPACE_PER_TEST, "CREATE TABLE %s (id int PRIMARY KEY, value text);");
