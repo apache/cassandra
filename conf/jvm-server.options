@@ -101,6 +101,16 @@
 # Imposes an upper bound on hint lifetime below the normal min gc_grace_seconds
 #-Dcassandra.maxHintTTL=max_hint_ttl_in_seconds
 
+# Select the Java UDF sandbox: securitymanager, bytecode, or auto (the default), which uses
+# securitymanager up to Java 23 and bytecode on Java 24 and later.
+#-Dcassandra.udf.security_mechanism=auto
+
+# JMX operation parameters use the JDK serialization filter pattern below by default.
+# Larger arrays or deeper object graphs can cause a call to fail.
+# A JVM-wide jdk.serialFilter is added to the default, and does not apply to these parameters when the property is set.
+# This setting does not change the separate limits on login credentials.
+#-Dcassandra.jmx.serial_filter=maxarray=4194304;maxdepth=64
+
 ########################
 # GENERAL JVM SETTINGS #
 ########################
