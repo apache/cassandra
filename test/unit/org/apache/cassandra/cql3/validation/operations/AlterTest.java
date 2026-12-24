@@ -32,12 +32,15 @@ import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.SyntaxException;
 import org.apache.cassandra.index.StubIndex;
+import org.apache.cassandra.schema.KeyspaceParams;
 import org.apache.cassandra.schema.MemtableParams;
+import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.SchemaKeyspaceTables;
 
 import static java.lang.String.format;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -512,6 +515,29 @@ public class AlterTest extends CQLTester
         assertAlterKeyspaceThrowsException(ConfigurationException.class,
                                            "Unrecognized strategy option {INVALID_DC} passed to NetworkTopologyStrategy for keyspace " + currentKeyspace(),
                                            "ALTER KEYSPACE %s WITH replication={ 'class' : 'NetworkTopologyStrategy', '" + DATA_CENTER + "' : 2 , 'INVALID_DC': 1}");
+    }
+
+    @Test
+    public void testAlterKeyspaceToMetaStrategy() throws Throwable
+    {
+        createKeyspace("CREATE KEYSPACE %s WITH replication = {'class' : 'SimpleStrategy', 'replication_factor' : 1}");
+        assertAlterKeyspaceThrowsException(InvalidRequestException.class,
+                                           "Can not alter a keyspace to use MetaReplicationStrategy",
+                                           "ALTER KEYSPACE %s WITH replication = {'class' : 'MetaStrategy'}");
+    }
+
+    @Test
+    public void testAlterKeyspaceKeepsDescriptions() throws Throwable
+    {
+        String ks = createKeyspace("CREATE KEYSPACE %s WITH replication = {'class' : 'SimpleStrategy', 'replication_factor' : 1}");
+        execute("COMMENT ON KEYSPACE " + ks + " IS 'comment'");
+        execute("SECURITY LABEL ON KEYSPACE " + ks + " IS 'label'");
+        alterKeyspace("ALTER KEYSPACE %s WITH durable_writes = false");
+
+        KeyspaceParams params = Schema.instance.getKeyspaceMetadata(ks).params;
+        assertFalse(params.durableWrites);
+        assertEquals("comment", params.comment);
+        assertEquals("label", params.securityLabel);
     }
 
     @Test

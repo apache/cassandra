@@ -401,14 +401,14 @@ public final class CreateTableStatement extends AlterSchemaStatement
         {
             ColumnProperties properties = partitionKeyColumnProperties.get(i);
             ColumnIdentifier columnIdentifier = partitionKeyColumns.get(i);
-            builder.addPartitionKeyColumn(columnIdentifier, properties.type, properties.mask, columnConstraints.get(columnIdentifier));
+            builder.addPartitionKeyColumn(columnIdentifier, properties.type, properties.mask, columnConstraints.get(columnIdentifier).copy());
         }
 
         for (int i = 0; i < clusteringColumns.size(); i++)
         {
             ColumnProperties properties = clusteringColumnProperties.get(i);
             ColumnIdentifier columnIdentifier = clusteringColumns.get(i);
-            builder.addClusteringColumn(columnIdentifier, properties.type, properties.mask, columnConstraints.get(columnIdentifier));
+            builder.addClusteringColumn(columnIdentifier, properties.type, properties.mask, columnConstraints.get(columnIdentifier).copy());
         }
 
         if (useCompactStorage)
@@ -419,9 +419,9 @@ public final class CreateTableStatement extends AlterSchemaStatement
         {
             columns.forEach((column, properties) -> {
                 if (staticColumns.contains(column))
-                    builder.addStaticColumn(column, properties.type, properties.mask, columnConstraints.get(column));
+                    builder.addStaticColumn(column, properties.type, properties.mask, columnConstraints.get(column).copy());
                 else
-                    builder.addRegularColumn(column, properties.type, properties.mask, columnConstraints.get(column));
+                    builder.addRegularColumn(column, properties.type, properties.mask, columnConstraints.get(column).copy());
             });
         }
 
