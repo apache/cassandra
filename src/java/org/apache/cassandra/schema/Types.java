@@ -536,7 +536,7 @@ public final class Types implements Iterable<UserType>
                 out.writeUTF(type.getNameAsString());
                 List<FieldIdentifier> fieldIdentifiers = type.fieldNames();
                 List<String> fieldNames = fieldIdentifiers.stream().map(FieldIdentifier::toString).collect(toList());
-                List<String> fieldTypes = type.fieldTypes().stream().map(AbstractType::asCQL3Type).map(CQL3Type::toString).collect(toList());
+                List<String> fieldTypes = type.fieldTypes().stream().map(CQL3Type::nestedText).collect(toList());
                 out.writeInt(fieldNames.size());
                 for (String s : fieldNames)
                     out.writeUTF(s);
@@ -590,7 +590,7 @@ public final class Types implements Iterable<UserType>
                 size += sizeof(type.getNameAsString());
                 List<FieldIdentifier> fieldIdentifiers = type.fieldNames();
                 List<String> fieldNames = fieldIdentifiers.stream().map(FieldIdentifier::toString).collect(toList());
-                List<String> fieldTypes = type.fieldTypes().stream().map(AbstractType::asCQL3Type).map(CQL3Type::toString).collect(toList());;
+                List<String> fieldTypes = type.fieldTypes().stream().map(CQL3Type::nestedText).collect(toList());
                 size += sizeof(fieldNames.size());
                 for (String s : fieldNames)
                     size += sizeof(s);

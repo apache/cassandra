@@ -27,6 +27,7 @@ import java.util.stream.Collectors;
 import org.apache.cassandra.cql3.AssignmentTestable;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.ColumnSpecification;
+import org.apache.cassandra.cql3.CqlBuilder;
 import org.apache.cassandra.cql3.FieldIdentifier;
 import org.apache.cassandra.cql3.FunctionContext;
 import org.apache.cassandra.cql3.Operation;
@@ -209,7 +210,11 @@ public final class UserTypes
 
         public String getText()
         {
-            return userTypeToString(entries, Term.Raw::getText);
+            CqlBuilder builder = new CqlBuilder().append('{');
+            builder.appendWithSeparators(entries.entrySet(), (b, entry) -> b.appendQuotingIfNeeded(entry.getKey().toString())
+                                                                             .append(": ")
+                                                                             .append(entry.getValue().getText()), ", ");
+            return builder.append('}').toString();
         }
     }
 

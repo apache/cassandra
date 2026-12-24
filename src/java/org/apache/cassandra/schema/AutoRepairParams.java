@@ -81,7 +81,7 @@ public final class AutoRepairParams
                 {
                     throw new ConfigurationException(format("Unknown property '%s'", entry.getKey()));
                 }
-                optionsMap.put(entry.getKey(), entry.getValue());
+                optionsMap.put(toLowerCaseLocalized(entry.getKey()), entry.getValue());
             }
         }
         return new AutoRepairParams(optionsMap);
