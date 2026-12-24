@@ -147,6 +147,26 @@ expect_invocation "_docker_run.sh sets the java version before the positional" "
 expect_invocation "_docker_run.sh passes only the positional to the run script" "_build-redhat.sh rpm"
 expect_no_invocation "_docker_run.sh does not pass the version with the positional" "_build-redhat.sh 8"
 
+# build-debian.sh is a plain _docker_run.sh call again: debian/rules no longer
+# runs `ant realclean`, so Ant writes to the bind-mounted DIST_DIR (ANT_OPTS)
+# and install reads the jar from BUILD_DIR, and no sidecar package directory
+# is needed to keep build/ removable. The java version must still reach the
+# container, and no CASSANDRA_DOCKER_USE_DEFAULT_BUILD_DIR may suppress the
+# -Dbuild.dir redirection.
+reset_stub
+run_case "${cassandra_dir}/.build/docker/build-debian.sh" 8
+expect_rc "build-debian.sh runs with a java version" 0
+expect_invocation "build-debian.sh delegates to _docker_run.sh for _build-debian.sh" "docker/_build-debian.sh"
+expect_invocation "build-debian.sh passes the java version on" "_set_java.sh 8"
+expect_invocation "build-debian.sh points Ant at the bind-mounted DIST_DIR" "ANT_OPTS=\"-Dbuild.dir"
+
+# _docker_run.sh still honours the escape hatch for build-redhat.sh (rpmbuild's
+# nested Ant must keep the default build/ in its extracted source tree)
+reset_stub
+CASSANDRA_DOCKER_USE_DEFAULT_BUILD_DIR=true run_case "${cassandra_dir}/.build/docker/_docker_run.sh" almalinux-build.docker docker/_build-redhat.sh 8 rpm
+expect_rc "_docker_run.sh runs with CASSANDRA_DOCKER_USE_DEFAULT_BUILD_DIR" 0
+expect_no_invocation "_docker_run.sh drops -Dbuild.dir when the escape hatch is set" "ANT_OPTS=\"-Dbuild.dir"
+
 ################################
 #
 # Cases: _set_java.sh argument handling (no java is actually installed here)

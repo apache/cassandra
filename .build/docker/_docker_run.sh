@@ -142,8 +142,9 @@ fi
 [ $DEBUG ] && docker_env_args+=("--env" "DEBUG=1")
 
 # Docker commands:
-#  change ant's build directory to $DIST_DIR (except packaging scripts whose clean
-#  target must remove build/ and therefore cannot use the bind-mount root)
+#  change ant's build directory to $DIST_DIR (except the redhat build, whose
+#  rpmbuild runs Ant again inside its extracted source tree – see
+#  build-redhat.sh, which sets CASSANDRA_DOCKER_USE_DEFAULT_BUILD_DIR)
 #  set java to java_version
 #  execute the run_script
 ant_build_dir="-Dbuild.dir=\${DIST_DIR}"
