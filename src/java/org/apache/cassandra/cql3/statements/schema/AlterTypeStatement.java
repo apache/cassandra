@@ -170,7 +170,7 @@ public abstract class AlterTypeStatement extends AlterSchemaStatement
             List<FieldIdentifier> fieldNames = new ArrayList<>(userType.fieldNames()); fieldNames.add(fieldName);
             List<AbstractType<?>> fieldTypes = new ArrayList<>(userType.fieldTypes()); fieldTypes.add(fieldType);
 
-            return new UserType(keyspaceName, userType.name, fieldNames, fieldTypes, true);
+            return userType.withFields(fieldNames, fieldTypes);
         }
 
         private static Collection<TableMetadata> findTablesReferencingTypeInPartitionKey(KeyspaceMetadata keyspace, UserType userType)
@@ -237,7 +237,7 @@ public abstract class AlterTypeStatement extends AlterSchemaStatement
                     throw ire("Duplicate field name %s in type %s", name, keyspaceName, userType.getCqlTypeName());
             });
 
-            return new UserType(keyspaceName, userType.name, fieldNames, userType.fieldTypes(), true);
+            return userType.withFields(fieldNames, userType.fieldTypes());
         }
     }
 

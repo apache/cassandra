@@ -660,8 +660,8 @@ The node logs a warning for each of these functions.
 They can be dropped as usual.
 
 A state or final function used by an aggregate cannot be dropped while the aggregate exists.
-After fixing the function with `CREATE OR REPLACE FUNCTION`, re-create the aggregate with `CREATE OR REPLACE AGGREGATE` so that it uses the fixed function.
-The column masks that use the function need no change.
+Fix the function with `CREATE OR REPLACE FUNCTION` instead.
+The aggregates and column masks that use the function need no change.
 
 The coordinator and the Cluster Metadata Service (CMS) member that commits `CREATE FUNCTION` both validate the function, and the statement fails if either rejects it.
 Other nodes with a different sandbox, Java version or UDF settings can still fail to load the function, and queries that use it then fail on those nodes.
