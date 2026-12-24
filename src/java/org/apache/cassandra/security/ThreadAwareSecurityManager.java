@@ -27,16 +27,11 @@ import java.security.PermissionCollection;
 import java.security.Permissions;
 import java.security.Policy;
 import java.security.ProtectionDomain;
-import java.util.Collections;
-import java.util.Enumeration;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.utils.logging.LoggingSupportFactory;
-
-import io.netty.util.concurrent.FastThreadLocal;
 
 /**
  * Custom {@link SecurityManager} and {@link Policy} implementation that only performs access checks
@@ -48,24 +43,6 @@ import io.netty.util.concurrent.FastThreadLocal;
 public final class ThreadAwareSecurityManager extends SecurityManager
 {
     private static final Logger logger = LoggerFactory.getLogger(ThreadAwareSecurityManager.class);
-
-    public static final PermissionCollection noPermissions = new PermissionCollection()
-    {
-        public void add(Permission permission)
-        {
-            throw new UnsupportedOperationException();
-        }
-
-        public boolean implies(Permission permission)
-        {
-            return false;
-        }
-
-        public Enumeration<Permission> elements()
-        {
-            return Collections.emptyEnumeration();
-        }
-    };
 
     private static final RuntimePermission CHECK_MEMBER_ACCESS_PERMISSION = new RuntimePermission("accessDeclaredMembers");
     private static final RuntimePermission MODIFY_THREAD_PERMISSION = new RuntimePermission("modifyThread");
@@ -80,7 +57,7 @@ public final class ThreadAwareSecurityManager extends SecurityManager
 
     private static volatile boolean installed;
 
-    public static void install()
+    static synchronized void install()
     {
         if (installed)
             return;
@@ -92,12 +69,12 @@ public final class ThreadAwareSecurityManager extends SecurityManager
         //noinspection PlaceholderCountMatchesArgumentCount
         logger.trace("Initialized thread aware security manager", AccessControlException.class.getName());
 
+        installPolicy();
         System.setSecurityManager(new ThreadAwareSecurityManager());
-        LoggingSupportFactory.getLoggingSupport().onStartup();
         installed = true;
     }
 
-    static
+    private static void installPolicy()
     {
         //
         // Use own security policy to be easier (and faster) since the C* has no fine grained permissions.
@@ -163,26 +140,8 @@ public final class ThreadAwareSecurityManager extends SecurityManager
         });
     }
 
-    private static final FastThreadLocal<Boolean> initializedThread = new FastThreadLocal<>();
-
     private ThreadAwareSecurityManager()
     {
-    }
-
-    public static boolean isSecuredThread()
-    {
-        ThreadGroup tg = Thread.currentThread().getThreadGroup();
-        if (!(tg instanceof SecurityThreadGroup))
-            return false;
-        Boolean threadInitialized = initializedThread.get();
-        if (threadInitialized == null)
-        {
-            initializedThread.set(false);
-            ((SecurityThreadGroup) tg).initializeThread();
-            initializedThread.set(true);
-            threadInitialized = true;
-        }
-        return threadInitialized;
     }
 
     public void checkAccess(Thread t)
@@ -190,7 +149,7 @@ public final class ThreadAwareSecurityManager extends SecurityManager
         // need to override since the default implementation only checks the permission if the current thread's
         // in the root-thread-group
 
-        if (isSecuredThread())
+        if (SecurityThreadGroup.initializeSecuredThread())
             throw new AccessControlException("access denied: " + MODIFY_THREAD_PERMISSION, MODIFY_THREAD_PERMISSION);
         super.checkAccess(t);
     }
@@ -200,7 +159,7 @@ public final class ThreadAwareSecurityManager extends SecurityManager
         // need to override since the default implementation only checks the permission if the current thread's
         // in the root-thread-group
 
-        if (isSecuredThread())
+        if (SecurityThreadGroup.initializeSecuredThread())
             throw new AccessControlException("access denied: " + MODIFY_THREADGROUP_PERMISSION, MODIFY_THREADGROUP_PERMISSION);
         super.checkAccess(g);
     }
@@ -210,7 +169,7 @@ public final class ThreadAwareSecurityManager extends SecurityManager
         if (!DatabaseDescriptor.enableUserDefinedFunctionsThreads() && !DatabaseDescriptor.allowExtraInsecureUDFs() && SET_SECURITY_MANAGER_PERMISSION.equals(perm))
             throw new AccessControlException("Access denied");
 
-        if (!isSecuredThread())
+        if (!SecurityThreadGroup.initializeSecuredThread())
             return;
 
         // required by JavaDriver 2.2.0-rc3 and 3.0.0-a2 or newer
@@ -234,13 +193,13 @@ public final class ThreadAwareSecurityManager extends SecurityManager
 
     public void checkPermission(Permission perm, Object context)
     {
-        if (isSecuredThread())
+        if (SecurityThreadGroup.initializeSecuredThread())
             super.checkPermission(perm, context);
     }
 
     public void checkPackageAccess(String pkg)
     {
-        if (!isSecuredThread())
+        if (!SecurityThreadGroup.initializeSecuredThread())
             return;
 
         if (!((SecurityThreadGroup) Thread.currentThread().getThreadGroup()).isPackageAllowed(pkg))

@@ -107,6 +107,14 @@ public class YamlConfigurationLoaderTest
     }
 
     @Test
+    public void jmxServerOptionsWithoutEncryptionOptions()
+    {
+        Config config = YamlConfigurationLoader.fromMap(ImmutableMap.of("jmx_server_options", ImmutableMap.of("enabled", true, "remote", false)), true, Config.class);
+        Config.log(config);
+        assertThat(config.jmx_server_options.toString()).contains("jmx_encryption_options=disabled");
+    }
+
+    @Test
     public void validateTypes()
     {
         Predicate<Field> isDurationSpec = f -> f.getType().getTypeName().equals("org.apache.cassandra.config.DurationSpec");

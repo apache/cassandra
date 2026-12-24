@@ -605,6 +605,23 @@ representing a single table in `test_keyspace`, while granting the same
 permission for all table level MBeans in that keyspace to the `ks_owner`
 role.
 
+Subscribing to the notifications of an MBean requires `DESCRIBE` on
+that MBean, and a role receives them only while it has that permission.
+The `jmx` role above has `DESCRIBE` on all MBeans. `nodetool repair`
+subscribes to `org.apache.cassandra.db:type=StorageService`, so a role
+with narrower grants that runs it also needs:
+
+[source,cql]
+----
+GRANT DESCRIBE ON MBEAN 'org.apache.cassandra.db:type=StorageService' TO ks_user;
+----
+
+JMX clients also try to subscribe to
+`JMImplementation:type=MBeanServerDelegate`, which announces the MBeans
+that are registered and unregistered, and continue when they are
+refused; the audit log records the refusal. A role with `DESCRIBE` on it
+is told only about the MBeans that it may describe.
+
 Adding/removing roles and granting/revoking of permissions is handled
 dynamically once the initial setup is complete, so no further restarts
 are required if permissions are altered.
