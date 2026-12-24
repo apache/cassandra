@@ -22,6 +22,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
+import com.google.common.collect.ImmutableSet;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -116,6 +118,15 @@ public interface CQL3Type
     default ByteBuffer fromCQLLiteral(String keyspaceName, String literal)
     {
         return Term.asBytes(keyspaceName, literal, getType());
+    }
+
+    /**
+     * The text of a type inside another one or in a statement. CQL has no name for {@link EmptyType}, so empty would be
+     * a user type there.
+     */
+    static String nestedText(AbstractType<?> type)
+    {
+        return type.unwrap() == EmptyType.instance ? "'" + EmptyType.class.getName() + '\'' : type.asCQL3Type().toString();
     }
 
     enum Native implements CQL3Type
@@ -338,16 +349,16 @@ public interface CQL3Type
             {
                 case LIST:
                     AbstractType<?> listType = ((ListType<?>) type).getElementsType();
-                    sb.append("list<").append(listType.asCQL3Type());
+                    sb.append("list<").append(nestedText(listType));
                     break;
                 case SET:
                     AbstractType<?> setType = ((SetType<?>) type).getElementsType();
-                    sb.append("set<").append(setType.asCQL3Type());
+                    sb.append("set<").append(nestedText(setType));
                     break;
                 case MAP:
                     AbstractType<?> keysType = ((MapType<?, ?>) type).getKeysType();
                     AbstractType<?> valuesType = ((MapType<?, ?>) type).getValuesType();
-                    sb.append("map<").append(keysType.asCQL3Type()).append(", ").append(valuesType.asCQL3Type());
+                    sb.append("map<").append(nestedText(keysType)).append(", ").append(nestedText(valuesType));
                     break;
                 default:
                     throw new AssertionError();
@@ -361,6 +372,21 @@ public interface CQL3Type
 
     class UserDefined implements CQL3Type
     {
+        // The names that are not a user type without quotes, although other identifiers don't need them
+        private static final ImmutableSet<String> KEYWORDS_TO_QUOTE = ImmutableSet.of("ttl", "count", "writetime", "maxwritetime", "cast", "json", "distinct",
+                                                                                      "byte", "complex", "enum", "interval", "macaddr", "bitstring",
+                                                                                      "true", "false");
+        private static final ImmutableSet<String> NAMES_TO_QUOTE;
+
+        static
+        {
+            ImmutableSet.Builder<String> builder = ImmutableSet.builder();
+            for (Native type : Native.values())
+                if (type != Native.EMPTY)
+                    builder.add(type.toString());
+            NAMES_TO_QUOTE = builder.addAll(KEYWORDS_TO_QUOTE).build();
+        }
+
         // Keeping this separately from type just to simplify toString()
         private final String name;
         private final UserType type;
@@ -449,10 +475,24 @@ public interface CQL3Type
         @Override
         public String toString()
         {
-            if (type.isMultiCell())
-                return ColumnIdentifier.maybeQuote(name);
-            else
-                return "frozen<" + ColumnIdentifier.maybeQuote(name) + '>';
+            if (!type.isMultiCell())
+                return "frozen<" + quoted(name) + '>';
+            // CQL has no native type called empty, but CQLTypeParser reads it as one when it isn't inside another type
+            return name.equals(Native.EMPTY.toString()) ? '"' + name + '"' : quoted(name);
+        }
+
+        /**
+         * The text of an argument type in system_schema.functions and aggregates. It is part of their keys, so it must stay
+         * as earlier versions wrote it, without the quotes that {@link org.apache.cassandra.schema.CQLTypeParser} doesn't need.
+         */
+        public String toSchemaKey()
+        {
+            return type.isMultiCell() && KEYWORDS_TO_QUOTE.contains(name) ? name : toString();
+        }
+
+        private static String quoted(String name)
+        {
+            return NAMES_TO_QUOTE.contains(name) ? '"' + name + '"' : ColumnIdentifier.maybeQuote(name);
         }
     }
 
@@ -549,7 +589,7 @@ public interface CQL3Type
             {
                 if (i > 0)
                     sb.append(", ");
-                sb.append(type.type(i).asCQL3Type());
+                sb.append(nestedText(type.type(i)));
             }
             sb.append('>');
             if (withFrozen)
@@ -623,7 +663,7 @@ public interface CQL3Type
         public String toString()
         {
             StringBuilder sb = new StringBuilder();
-            sb.append("vector<").append(type.elementType.asCQL3Type()).append(", ").append(type.dimension).append('>');
+            sb.append("vector<").append(nestedText(type.elementType)).append(", ").append(type.dimension).append('>');
             return sb.toString();
         }
     }
@@ -1046,10 +1086,10 @@ public interface CQL3Type
             @Override
             public String toString()
             {
-                if (frozen)
-                    return "frozen<" + name.toString() + '>';
-                else
-                    return name.toString();
+                String text = UserDefined.quoted(name.getStringTypeName());
+                if (name.hasKeyspace())
+                    text = ColumnIdentifier.maybeQuote(name.getKeyspace()) + '.' + text;
+                return frozen ? "frozen<" + text + '>' : text;
             }
         }
 

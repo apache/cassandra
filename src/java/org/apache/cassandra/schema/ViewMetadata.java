@@ -36,6 +36,7 @@ import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.db.marshal.UserType;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.tcm.serialization.LongTextSerializer;
 import org.apache.cassandra.tcm.serialization.UDTAndFunctionsAwareMetadataSerializer;
 import org.apache.cassandra.tcm.serialization.Version;
 
@@ -258,7 +259,7 @@ public final class ViewMetadata implements SchemaElement
             TableMetadata.serializer.serialize(t.metadata, out, version);
             out.writeBoolean(t.includeAllColumns);
             t.baseTableId.serialize(out);
-            out.writeUTF(t.whereClause.toCQLString());
+            LongTextSerializer.instance.serialize(t.whereClause.toCQLString(), out, version);
             out.writeUTF(t.baseTableName);
         }
 
@@ -267,7 +268,7 @@ public final class ViewMetadata implements SchemaElement
             TableMetadata meta = TableMetadata.serializer.deserialize(in, types, functions, version);
             boolean includeAllColumns = in.readBoolean();
             TableId tableId = TableId.deserialize(in);
-            String whereClause = in.readUTF();
+            String whereClause = LongTextSerializer.instance.deserialize(in, version);
             String baseTableName = in.readUTF();
 
             WhereClause wc;
@@ -288,7 +289,7 @@ public final class ViewMetadata implements SchemaElement
             long size = TableMetadata.serializer.serializedSize(t.metadata, version);
             size += TypeSizes.sizeof(t.includeAllColumns);
             size += t.baseTableId.serializedSize();
-            size += TypeSizes.sizeof(t.whereClause.toCQLString());
+            size += LongTextSerializer.instance.serializedSize(t.whereClause.toCQLString(), version);
             size += TypeSizes.sizeof(t.baseTableName);
             return size;
         }
