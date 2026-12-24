@@ -62,6 +62,7 @@ import org.apache.cassandra.schema.Difference;
 import org.apache.cassandra.schema.Types;
 import org.apache.cassandra.schema.UserFunctions;
 import org.apache.cassandra.service.ClientWarn;
+import org.apache.cassandra.tcm.serialization.LongTextSerializer;
 import org.apache.cassandra.tcm.serialization.UDTAwareMetadataSerializer;
 import org.apache.cassandra.tcm.serialization.Version;
 import org.apache.cassandra.tracing.Tracing;
@@ -749,7 +750,7 @@ public abstract class UDFunction extends UserFunction implements ScalarFunction
         {
             out.writeUTF(t.name().keyspace);
             out.writeUTF(t.name().name);
-            out.writeUTF(t.body());
+            LongTextSerializer.instance.serialize(t.body(), out, version);
             out.writeUTF(t.language());
             out.writeUTF(t.returnType().asCQL3Type().toString());
             out.writeBoolean(t.isCalledOnNullInput());
@@ -768,7 +769,7 @@ public abstract class UDFunction extends UserFunction implements ScalarFunction
             String keyspace = in.readUTF();
             String name = in.readUTF();
             FunctionName fn = new FunctionName(keyspace, name);
-            String body = in.readUTF();
+            String body = LongTextSerializer.instance.deserialize(in, version);
             String language = in.readUTF();
             AbstractType<?> returnType = CQLTypeParser.parse(keyspace, in.readUTF(), types).udfType();
             boolean isCalledOnNullInput = in.readBoolean();
@@ -789,7 +790,7 @@ public abstract class UDFunction extends UserFunction implements ScalarFunction
         {
             long size = sizeof(t.name().keyspace);
             size += sizeof(t.name().name);
-            size += sizeof(t.body());
+            size += LongTextSerializer.instance.serializedSize(t.body(), version);
             size += sizeof(t.language());
             size += sizeof(t.returnType().asCQL3Type().toString());
             size += sizeof(t.isCalledOnNullInput());
