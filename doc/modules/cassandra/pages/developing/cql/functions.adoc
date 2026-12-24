@@ -663,7 +663,7 @@ A state or final function used by an aggregate cannot be dropped while the aggre
 Fix the function with `CREATE OR REPLACE FUNCTION` instead.
 The aggregates and column masks that use the function need no change.
 
-The coordinator and the Cluster Metadata Service (CMS) member that commits `CREATE FUNCTION` both validate the function, and the statement fails if either rejects it.
+The coordinator of `CREATE FUNCTION` validates the function, and the statement fails if the coordinator rejects it.
 Other nodes with a different sandbox, Java version or UDF settings can still fail to load the function, and queries that use it then fail on those nodes.
 Use the same UDF settings on all nodes.
 
