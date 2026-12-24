@@ -138,6 +138,20 @@ public class DistributedSchema implements MetadataValue<DistributedSchema>
     }
 
     /**
+     * Adds the distributed system keyspaces unless they were read from disk, when upgrading. Their replication depends
+     * on the configuration of the node, so only the node that initializes the CMS should do this.
+     */
+    public DistributedSchema withDistributedSystemKeyspaces()
+    {
+        if (keyspaces.containsKeyspace(SystemDistributedKeyspace.NAME))
+            return this;
+        return new DistributedSchema(keyspaces.withAddedOrReplaced(Keyspaces.of(TraceKeyspace.metadata(),
+                                                                                SystemDistributedKeyspace.metadata(),
+                                                                                AuthKeyspace.metadata())),
+                                     epoch);
+    }
+
+    /**
      * @deprecated since TCM, used on upgrade from gossip to populate system schema tables with the correct generation
      */
     @Deprecated(since = "TCM")

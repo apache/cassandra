@@ -91,6 +91,8 @@ public enum Version
     /**
      * - Serialize AutoRepairParams when serializing TableParams
      * - Comments of tables, bodies of functions, WHERE clauses of views and INITCONDs can be longer than 64KiB
+     * - AlterSchema has the schema elements that changed instead of the statement
+     * - Initialize has the distributed system keyspaces in its base state
      */
     V11(11),
 
