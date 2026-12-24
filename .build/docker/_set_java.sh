@@ -32,8 +32,11 @@ java_version_default=`grep 'property\s*name="java.default"' ${CASSANDRA_DIR}/bui
 java_version_supported=`grep 'property\s*name="java.supported"' ${CASSANDRA_DIR}/build.xml |sed -ne 's/.*value="\([^"]*\)".*/\1/p'`
 
 if [ "$1" == "-h" ]; then
-   echo "$0 [-h] [<java version>]"
+   echo "$0 [-h] [<java version>] [all]"
    echo " if Java version is not set, it is set to ${java_version_default} by default, valid ${java_version_supported}"
+   echo " 'all' also exports JAVA<n>_HOME for every supported version, so a child process (ccm) can"
+   echo "   switch JVMs per node: the 2.2/3.x nodes of a dtest-upgrade run need JDK 8 even when the"
+   echo "   run itself is on the default JDK. without 'all' only JAVA_HOME is set, as before"
    echo
    echo " this script is used internally by other scripts in the same directory to ensure the correct java version is used inside the docker container"
    exit 1
@@ -46,6 +49,10 @@ java_version=$1
 regx_java_version="(${java_version_supported//,/|})"
 if [[ ! "$java_version" =~ $regx_java_version ]]; then
    echo "Error: Java version is not in ${java_version_supported}, it is set to $java_version"
+   exit 1
+fi
+if [ -n "${2:-}" ] && [ "$2" != "all" ]; then
+   echo "Error: second argument must be 'all' (or unset), it is '$2'" >&2
    exit 1
 fi
 
@@ -78,4 +85,45 @@ else
     sudo alternatives --set javac $(alternatives --display javac | grep "family java-${java_version}-openjdk" | cut -d' ' -f1)
     export JAVA_HOME=$(readlink -f /usr/bin/javac | sed "s:/bin/javac::")
 fi
+
 echo "Using Java ${java_version} from ${JAVA_HOME}"
+export "JAVA${java_version}_HOME=${JAVA_HOME}"
+
+# Print the home of JDK $1 (its bin/javac present), or fail. For JDK 8, fall back to
+# fetching Temurin 8 into the maven cache when the image carries no JDK 8 at all.
+_resolve_java_home() {
+    local version=$1 home
+    if [ "${version}" = "8" ] && [ -x /opt/java/openjdk8/bin/javac ]; then
+        printf '%s' /opt/java/openjdk8
+        return 0
+    fi
+    home=$(compgen -G "/usr/lib/jvm/java-${version}-openjdk-*/bin/javac" | head -n 1) || true
+    if [ -n "${home}" ]; then
+        printf '%s' "${home%/bin/javac}"
+        return 0
+    fi
+    if [ "${version}" = "8" ]; then
+        "${CASSANDRA_DIR}/.build/docker/_ensure_jdk8.sh" "${HOME}/.m2/repository/.ci-jdks"
+        return $?
+    fi
+    return 1
+}
+
+if [ "${2:-}" = "all" ]; then
+    # Export JAVA<n>_HOME for every other supported version, so ccm can start each
+    # node of an upgrade path on the JDK its version needs (e.g. JDK 8 for 2.2/3.x
+    # under a JDK 11 run). JDK 8 is mandatory for that; any other version that
+    # cannot be resolved is left unset, as ccm then falls back to JAVA_HOME.
+    for version in ${java_version_supported//,/ }; do
+        [ "${version}" = "${java_version}" ] && continue
+        if home=$(_resolve_java_home "${version}"); then
+            export "JAVA${version}_HOME=${home}"
+        elif [ "${version}" = "8" ]; then
+            echo >&2 "Error: cannot find or fetch JDK 8, needed by the 2.2/3.x nodes of a dtest-upgrade run"
+            exit 1
+        else
+            unset "JAVA${version}_HOME"
+            echo >&2 "warning: cannot find JDK ${version}, leaving JAVA${version}_HOME unset"
+        fi
+    done
+fi
