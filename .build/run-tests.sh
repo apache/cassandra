@@ -441,8 +441,13 @@ _main() {
 
   # cheap trick to ensure dependency libraries are in place. allows us to stash only project specific build artifacts.
   #  also recreate some of the non-build files we need
-  # createVersionPropFile is 4.x's name for 5.x's _createVersionPropFile
-  ant -quiet -silent resolver-dist-lib createVersionPropFile
+  #  CI skips the resolve when its stash brings the dependencies the build resolved, see .jenkins/Jenkinsfile
+  #  createVersionPropFile is 4.x's name for 5.x's _createVersionPropFile
+  if [ -f "${DIST_DIR}/deps-resolved" ] ; then
+    ant -quiet -silent createVersionPropFile
+  else
+    ant -quiet -silent resolver-dist-lib createVersionPropFile
+  fi
 
   case ${target} in
     "stress-test")
