@@ -339,7 +339,14 @@ logfile="${build_dir}/test/logs/docker_attach_${container_name}.log"
 #  execute the run_script
 [ -n "${test_name_regexp}" ] && test_name_regexp_arg="-t ${test_name_regexp}" || split_chunk_arg="-c ${split_chunk}"
 
-docker_command="source \${CASSANDRA_DIR}/.build/docker/_set_java.sh ${java_version} ; \
+# dtest-upgrade* runs upgrade paths from 2.2/3.x, which are JDK 8 only, so the container
+# needs JAVA8_HOME (and JAVA<n>_HOME for every other supported version) exported: ccm only
+# switches JVM per node when those are set, and the upgrade manifest keeps only paths whose
+# JDKs are available. 'all' fetches JDK 8 into the maven cache when the image lacks it.
+upgrade_all_java=""
+[[ "${target}" =~ ^dtest-upgrade ]] && upgrade_all_java="all"
+
+docker_command="source \${CASSANDRA_DIR}/.build/docker/_set_java.sh ${java_version} ${upgrade_all_java} ; \
             \${CASSANDRA_DIR}/.build/docker/_docker_init_tests.sh -a ${target} ${split_chunk_arg} ${test_name_regexp_arg} ${summary_arg} ${env_vars} ${extra_args} ; exit \$?"
 
 # start the container, timeout after 4 hours
@@ -372,6 +379,12 @@ if [ -n "${DTEST_TMPDIR_LOCAL}" ] && [[ "${target}" =~ ^dtest-upgrade ]] ; then
         mkdir -p "${DTEST_TMPDIR_LOCAL}/.ccm/repository"
         "${cassandra_dir}/.build/docker/_ccm_cache.sh" seed "${ccm_cache}" "${DTEST_TMPDIR_LOCAL}/.ccm/repository" | tee -a ${logfile}
     fi
+    # Fetch JDK 8 up front (into the shared maven cache, as _set_java.sh 'all' will) so
+    # the ccm repository copy and ccm's builds of the 2.2/3.x versions see it on the
+    # first run; the docker_command's _set_java.sh 'all' then exports JAVA8_HOME.
+    # ccm builds an old version with the JDK its build.xml supports, so a 2.2/3.x
+    # build under JDK 11 alone fails before any node is even started.
+    docker exec --user cassandra ${container_name} bash -c "\${CASSANDRA_DIR}/.build/docker/_ensure_jdk8.sh \${HOME}/.m2/repository/.ci-jdks >/dev/null" | tee -a ${logfile}
     # prepopulate a tmp ccm repository directory, if running dtest-upgrade tests
     docker exec --user cassandra ${container_name} bash -c "\${CASSANDRA_DIR}/.build/docker/_copy_ccm_repositories.sh" | tee -a ${logfile}
     trap 'nohup rm -rf "${DTEST_TMPDIR_LOCAL}/.ccm/repository" >/dev/null 2>&1 &' EXIT

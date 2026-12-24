@@ -149,6 +149,28 @@ expect_no_invocation "_docker_run.sh does not pass the version with the position
 
 ################################
 #
+# Cases: _set_java.sh argument handling (no java is actually installed here)
+#
+################################
+
+reset_stub
+run_case "${cassandra_dir}/.build/docker/_set_java.sh" -h
+# -h exits 1 (documented), but must not touch the java alternatives
+[ "${LAST_RC}" -eq 1 ] && pass "_set_java.sh -h exits 1" || fail "_set_java.sh -h exits 1: got ${LAST_RC}"
+expect_out "_set_java.sh -h documents 'all'" "all"
+
+reset_stub
+run_case "${cassandra_dir}/.build/docker/_set_java.sh" 99
+[ "${LAST_RC}" -eq 1 ] && pass "_set_java.sh rejects an unsupported version" || fail "_set_java.sh rejects an unsupported version: got ${LAST_RC}"
+expect_out "_set_java.sh names the supported versions" "Java version is not in"
+
+reset_stub
+run_case "${cassandra_dir}/.build/docker/_set_java.sh" 11 bogus
+[ "${LAST_RC}" -eq 1 ] && pass "_set_java.sh rejects a second argument that is not 'all'" || fail "_set_java.sh rejects a bad second argument: got ${LAST_RC}"
+expect_out "_set_java.sh explains the second argument" "second argument must be 'all'"
+
+################################
+#
 # Cases: docker/run-tests.sh, and its long flags
 #
 ################################
@@ -202,6 +224,30 @@ reset_stub
 run_case "${cassandra_dir}/.build/docker/run-tests.sh" -a test -t StorageServiceServerTest -b 4.1
 expect_rc "docker/run-tests.sh runs with an argument it does not know" 0
 expect_invocation "docker/run-tests.sh passes the unknown argument downstream" "\-b 4.1"
+
+# dtest-upgrade* runs upgrade paths from 2.2/3.x, which are JDK 8 only, so the
+# container must get 'all' (JAVA<n>_HOME for every supported version) and a JDK 8
+# pre-fetch before ccm starts, even when the run itself is on the default JDK 11.
+# Plain dtest targets must not get either.
+_dtest_stub_dir="${STUB_DIR}/cassandra-dtest"
+mkdir -p "${_dtest_stub_dir}"
+touch "${_dtest_stub_dir}/dtest.py"
+cassandra_dtest_dir="${_dtest_stub_dir}" run_case "${cassandra_dir}/.build/docker/run-tests.sh" -a dtest-upgrade -c 1/128 -j 11
+[ "${LAST_RC}" -eq 0 ] && pass "docker/run-tests.sh runs dtest-upgrade on jdk 11" || fail "docker/run-tests.sh runs dtest-upgrade on jdk 11: got ${LAST_RC}"
+expect_invocation "docker/run-tests.sh sets 'all' java homes for dtest-upgrade" "_set_java.sh 11 all"
+expect_invocation "docker/run-tests.sh pre-fetches JDK 8 for dtest-upgrade" "_ensure_jdk8.sh"
+
+cassandra_dtest_dir="${_dtest_stub_dir}" run_case "${cassandra_dir}/.build/docker/run-tests.sh" -a dtest-upgrade-novnode -c 1/128 -j 11
+[ "${LAST_RC}" -eq 0 ] && pass "docker/run-tests.sh runs dtest-upgrade-novnode on jdk 11" || fail "docker/run-tests.sh runs dtest-upgrade-novnode on jdk 11: got ${LAST_RC}"
+expect_invocation "docker/run-tests.sh sets 'all' java homes for dtest-upgrade-novnode" "_set_java.sh 11 all"
+expect_invocation "docker/run-tests.sh pre-fetches JDK 8 for dtest-upgrade-novnode" "_ensure_jdk8.sh"
+
+reset_stub
+cassandra_dtest_dir="${_dtest_stub_dir}" run_case "${cassandra_dir}/.build/docker/run-tests.sh" -a dtest -c 1/64 -j 11
+[ "${LAST_RC}" -eq 0 ] && pass "docker/run-tests.sh runs plain dtest on jdk 11" || fail "docker/run-tests.sh runs plain dtest on jdk 11: got ${LAST_RC}"
+expect_invocation "docker/run-tests.sh sets only the requested java for plain dtest" "_set_java.sh 11"
+expect_no_invocation "docker/run-tests.sh does not set 'all' java homes for plain dtest" "_set_java.sh 11 all"
+expect_no_invocation "docker/run-tests.sh does not pre-fetch JDK 8 for plain dtest" "_ensure_jdk8.sh"
 
 # the sibling docker scripts take the java version positionally, so refuse that form here
 # rather than let the downstream script reject the token after the container is up
