@@ -449,7 +449,7 @@ public class DecommissionTest extends TestBaseImpl
             cluster.get(2).nodetoolResult("decommission", "--force").asserts().success();
             long mark = cluster.get(1).logs().mark();
             cluster.coordinator(1).execute(withKeyspace("create table %s.tbl (id int primary key)"), ConsistencyLevel.ONE);
-            cluster.get(3).logs().watchFor("Enacted.*CreateTableStatement.*tbl");
+            cluster.get(3).logs().watchFor("Enacted.*CREATE TABLE .*tbl");
             assertTrue(cluster.get(1).logs().grep(mark, "Replicating newly committed transformations up to.*127.0.0.2.*").getResult().isEmpty());
         }
     }

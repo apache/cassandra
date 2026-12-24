@@ -19,17 +19,27 @@
 package org.apache.cassandra.distributed.test.tcm;
 
 import java.io.IOException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
+import org.assertj.core.api.Assertions;
+import org.awaitility.Awaitility;
 import org.junit.Test;
 
 import org.apache.cassandra.distributed.Cluster;
+import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.Feature;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
+import org.apache.cassandra.distributed.shared.ClusterUtils;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.net.Verb;
+import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.service.StorageService;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
 public class LostCommitReqResTest extends TestBaseImpl
 {
@@ -135,6 +145,43 @@ public class LostCommitReqResTest extends TestBaseImpl
             assertNormal(cluster.get(2));
             cluster.get(2).nodetoolResult("decommission", "--force").asserts().success();
         }
+    }
+
+    @Test
+    public void lostSchemaChangeResponseTest() throws Exception
+    {
+        try (Cluster cluster = init(builder().withNodes(2)
+                                             .withConfig(c -> c.with(Feature.NETWORK, Feature.GOSSIP)
+                                                               .set("request_timeout", "5s")
+                                                               .set("cms_await_timeout", "30s"))
+                                             .start()))
+        {
+            cluster.schemaChange(withKeyspace("CREATE TABLE %s.t (k int PRIMARY KEY) WITH comment = 'initial'"));
+            cluster.filters().verbs(Verb.TCM_COMMIT_RSP.id).from(1).to(2).drop();
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try
+            {
+                Future<?> lost = executor.submit(() -> cluster.coordinator(2).execute(withKeyspace("ALTER TABLE %s.t WITH comment = 'first'"), ConsistencyLevel.ONE));
+                Awaitility.await().until(() -> comment(cluster.get(1)).equals("first"));
+                cluster.coordinator(1).execute(withKeyspace("ALTER TABLE %s.t WITH comment = 'second'"), ConsistencyLevel.ONE);
+                // whether it is reported as failed or not, the change must not be done again over the later one
+                Assertions.catchThrowable(() -> lost.get(1, TimeUnit.MINUTES));
+                assertTrue(lost.isDone());
+            }
+            finally
+            {
+                executor.shutdownNow();
+            }
+            cluster.filters().reset();
+            ClusterUtils.waitForCMSToQuiesce(cluster, cluster.get(1));
+            assertEquals("second", comment(cluster.get(1)));
+            assertEquals("second", comment(cluster.get(2)));
+        }
+    }
+
+    private static String comment(IInvokableInstance i)
+    {
+        return i.callOnInstance(() -> Schema.instance.getTableMetadata(KEYSPACE, "t").params.comment);
     }
 
     private static void assertNormal(IInvokableInstance i)

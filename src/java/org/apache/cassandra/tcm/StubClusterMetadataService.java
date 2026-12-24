@@ -101,7 +101,7 @@ public class StubClusterMetadataService extends ClusterMetadataService
     }
 
     @Override
-    public <T1> T1 commit(Transformation transform, CommitSuccessHandler<T1> onSuccess, CommitFailureHandler<T1> onFailure)
+    public <T1> T1 commit(Transformation transform, CommitSuccessHandler<T1> onSuccess, CommitFailureHandler<T1> onFailure, long deadlineLimitNanos)
     {
         Transformation.Result result = execute(transform);
         if (result.isSuccess())
