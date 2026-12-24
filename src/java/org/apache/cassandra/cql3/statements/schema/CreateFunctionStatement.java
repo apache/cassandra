@@ -33,6 +33,7 @@ import org.apache.cassandra.cql3.CQL3Type;
 import org.apache.cassandra.cql3.CQLStatement;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.functions.FunctionName;
+import org.apache.cassandra.cql3.functions.UDAggregate;
 import org.apache.cassandra.cql3.functions.UDFunction;
 import org.apache.cassandra.cql3.functions.UserFunction;
 import org.apache.cassandra.db.marshal.AbstractType;
@@ -40,6 +41,7 @@ import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Keyspaces;
 import org.apache.cassandra.schema.Keyspaces.KeyspacesDiff;
 import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.UserFunctions;
 import org.apache.cassandra.schema.UserFunctions.FunctionsDiff;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.tcm.ClusterMetadata;
@@ -91,7 +93,6 @@ public final class CreateFunctionStatement extends AlterSchemaStatement
         return metadata.directory.commonSerializationVersion.isAtLeast(Version.V0);
     }
 
-    // TODO: replace affected aggregates !!
     public Keyspaces apply(ClusterMetadata metadata)
     {
         if (ifNotExists && orReplace)
@@ -133,6 +134,7 @@ public final class CreateFunctionStatement extends AlterSchemaStatement
                               language,
                               body);
 
+        UserFunctions functions = keyspace.userFunctions.withAddedOrUpdated(function);
         UserFunction existingFunction = keyspace.userFunctions.find(function.name(), argumentTypes).orElse(null);
         if (null != existingFunction)
         {
@@ -160,10 +162,18 @@ public final class CreateFunctionStatement extends AlterSchemaStatement
                           existingFunction.returnType().asCQL3Type());
             }
 
-            // TODO: update dependent aggregates
+            for (UserFunction other : keyspace.userFunctions)
+            {
+                if (!other.isAggregate() || !((UDAggregate) other).hasReferenceTo(existingFunction))
+                    continue;
+                // the state and return types of the aggregate are those of its functions
+                if (!returnType.equals(existingFunction.returnType()))
+                    throw ire("Cannot change the return type of function '%s', as it is used by aggregate '%s'", functionName, other.name());
+                functions = functions.withAddedOrUpdated(((UDAggregate) other).withReplacedFunction(existingFunction, function));
+            }
         }
 
-        return schema.withAddedOrUpdated(keyspace.withSwapped(keyspace.userFunctions.withAddedOrUpdated(function)));
+        return schema.withAddedOrUpdated(keyspace.withSwapped(functions));
     }
 
     SchemaChange schemaChangeEvent(KeyspacesDiff diff)

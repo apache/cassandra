@@ -154,6 +154,16 @@ public class UDAggregate extends UserFunction implements AggregateFunction
                                initcond);
     }
 
+    public UDAggregate withReplacedFunction(Function function, UDFunction replacement)
+    {
+        return new UDAggregate(name,
+                               argTypes,
+                               returnType,
+                               stateFunction == function ? replacement : stateFunction,
+                               finalFunction == function ? replacement : finalFunction,
+                               initcond);
+    }
+
     @Override
     public void addFunctionsTo(List<Function> functions)
     {
