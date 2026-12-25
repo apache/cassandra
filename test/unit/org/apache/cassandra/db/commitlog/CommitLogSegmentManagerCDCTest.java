@@ -197,9 +197,12 @@ public class CommitLogSegmentManagerCDCTest extends CQLTester
             @Override
             public void discard(CommitLogSegment segment, boolean delete)
             {
-                discards.incrementAndGet();
-                if (archived.compareAndSet(false, true))
-                    archiveAndDiscard(segment);
+                if (segment == allocatingFrom())
+                {
+                    discards.incrementAndGet();
+                    if (archived.compareAndSet(false, true))
+                        archiveAndDiscard(segment);
+                }
                 super.discard(segment, delete);
             }
         };
@@ -418,6 +421,44 @@ public class CommitLogSegmentManagerCDCTest extends CQLTester
         CommitLog.instance.forceRecycleAllSegments();
         Assert.assertTrue("File does not exist: " + linked, Files.exists(linked));
         Assert.assertTrue("Expected cdc index file after recycle but found none: " + cdcIndexFile, cdcIndexFile.exists());
+    }
+
+    @Test
+    public void testNoOrphanedCDCLinkAfterShutdown() throws Throwable
+    {
+        CommitLogSegmentManagerCDC cdcMgr = (CommitLogSegmentManagerCDC) CommitLog.instance.segmentManager;
+
+        createTable("CREATE TABLE %s (idx int, data text, primary key(idx)) WITH cdc=false;");
+        new RowUpdateBuilder(currentTableMetadata(), 0, 1)
+            .add("data", "x")
+            .build().apply();
+
+        CommitLog.instance.forceRecycleAllSegments();
+        cdcMgr.awaitManagementTasksCompletion();
+
+        // Shut down the way drain/SIGTERM does.
+        CommitLog.instance.shutdownBlocking();
+
+        try
+        {
+            for (File f : getCDCRawFiles())
+            {
+                if (!CommitLogDescriptor.isValid(f.name()))
+                    continue;
+
+                int links = (Integer) Files.getAttribute(f.toPath(), "unix:nlink");
+                File cdcIndexFile = CommitLogDescriptor.inferCdcIndexFile(f);
+                Assert.assertFalse("Orphaned CDC hard link left in cdc_raw after shutdown: " + f
+                                + " (link count " + links + ", no index file)",
+                                links == 1 && !cdcIndexFile.exists());
+            }
+        }
+        finally
+        {
+            // Replay the segment that was left active, as a real restart would, so the commit log is
+            // running again and later tests see a clean state.
+            CommitLog.instance.restartUnsafe();
+        }
     }
 
     @Test
