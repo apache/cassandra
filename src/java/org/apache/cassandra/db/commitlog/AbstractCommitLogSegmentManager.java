@@ -527,7 +527,7 @@ public abstract class AbstractCommitLogSegmentManager
             availableSegment = null;
         }
         if (next != null)
-            next.discard(true);
+            discard(next, true);
     }
 
     /**
