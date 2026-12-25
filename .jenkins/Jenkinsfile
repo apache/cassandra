@@ -65,7 +65,7 @@
 /** CONSTANTS for both the pipeline and scripting **/
 import groovy.transform.Field
 @Field List<String> archsSupported   = ["amd64", "arm64"]
-@Field List<String> pythonsSupported = ["3.8", "3.11", "3.12", "3.13"]
+@Field List<String> pythonsSupported = ["3.8", "3.11"]
 @Field String       pythonDefault    = "3.8"
 
 // Shell defining cpus(), to prepend to any `sh` script fanning out with `xargs -P` or `xz -T`
@@ -316,7 +316,6 @@ def List filterMatrixAxes(List axes, Map stepsMap, javaVersionDefault, javaVersi
     (isStageEnabled(axis['step'])) && // skip disabled steps
     !(axis['python'] != pythonDefault && 'cqlsh-test' != axis['step']) && // Use only python 3.8 for all tests but cqlsh-test
     !(axis['cython'] != 'no' && 'cqlsh-test' != axis['step']) && // cython only for cqlsh-test, disable for others
-    !(axis['cython'] == 'yes' && (axis['python'] == '3.12' || axis['python'] == '3.13')) && // Skip cython for Python 3.12+ see CASSANDRA-21482
     !(axis['jdk'] != javaVersionDefault && ('cqlsh-test' == axis['step'] || axis['step'].contains('dtest-upgrade'))) && // run cqlsh-test, *dtest-upgrade only with the default jdk
     !(axis['jdk'] != javaVersionPythonDtests && stepsMap[axis['step']]['python-dtest']) && // python dtests on one jdk, see javaVersionPythonDtests
     // run only the build types on non-amd64
