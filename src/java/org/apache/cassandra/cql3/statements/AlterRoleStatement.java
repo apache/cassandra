@@ -32,6 +32,7 @@ import org.apache.cassandra.auth.IRoleManager.Option;
 import org.apache.cassandra.auth.Permission;
 import org.apache.cassandra.auth.RoleOptions;
 import org.apache.cassandra.auth.RoleResource;
+import org.apache.cassandra.auth.Roles;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.PasswordObfuscator;
 import org.apache.cassandra.cql3.RoleName;
@@ -129,6 +130,9 @@ public class AlterRoleStatement extends AuthenticationStatement
         {
             // if not attempting to alter another role, ensure we have ALTER permissions on it
             super.checkPermission(state, Permission.ALTER, role);
+
+            if (DatabaseDescriptor.getRoleManager().isExistingRole(role) && Roles.hasSuperuserStatus(role))
+                throw new UnauthorizedException("Only superusers can alter a role with superuser status");
         }
     }
 
