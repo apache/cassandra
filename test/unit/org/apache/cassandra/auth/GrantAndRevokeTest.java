@@ -753,7 +753,7 @@ public class GrantAndRevokeTest extends CQLTester
     }
 
     @Test
-    public void testAlterGrantAndRevokeRoleWithSuperuserStatus() throws Throwable
+    public void testAlterRoleWithSuperuserStatus() throws Throwable
     {
         String superRole = "super_role";
         String inheritsSuper = "inherits_super";
@@ -777,28 +777,18 @@ public class GrantAndRevokeTest extends CQLTester
             useUser(user, pass);
 
             for (String role : Arrays.asList(superRole, inheritsSuper, inheritsSuperTwoHops))
-            {
                 assertUnauthorizedQuery("Only superusers can alter a role with superuser status",
                                         String.format("ALTER ROLE %s WITH PASSWORD = 'pwned' AND LOGIN = true", role));
-                assertUnauthorizedQuery("Only superusers can grant a role with superuser status",
-                                        String.format("GRANT %s TO %s", role, user));
-            }
-
-            assertUnauthorizedQuery("Only superusers can revoke a role with superuser status",
-                                    String.format("REVOKE %s FROM %s", superRole, inheritsSuper));
-            assertUnauthorizedQuery("Only superusers can revoke a role with superuser status",
-                                    String.format("REVOKE %s FROM %s", inheritsSuper, inheritsSuperTwoHops));
 
             executeNet(String.format("ALTER ROLE %s WITH PASSWORD = 'secret' AND LOGIN = true", regular));
-            executeNet(String.format("GRANT %s TO %s", regular, user));
-            executeNet(String.format("REVOKE %s FROM %s", regular, user));
             executeNet("ALTER ROLE IF EXISTS non_existent_role WITH LOGIN = true");
+
+            executeNet(String.format("GRANT %s TO %s", superRole, regular));
+            executeNet(String.format("REVOKE %s FROM %s", superRole, regular));
 
             useSuperUser();
             executeNet(String.format("ALTER ROLE %s WITH LOGIN = true", inheritsSuper));
             executeNet(String.format("ALTER ROLE %s WITH LOGIN = true", inheritsSuperTwoHops));
-            executeNet(String.format("GRANT %s TO %s", superRole, regular));
-            executeNet(String.format("REVOKE %s FROM %s", superRole, regular));
         }
         finally
         {

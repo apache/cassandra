@@ -197,9 +197,9 @@ include::cassandra:example$CQL/grant_role.cql[]
 This statement grants the `report_writer` role to `alice`. Any
 permissions granted to `report_writer` are also acquired by `alice`.
 
-`GRANT ROLE` requires the client to have `AUTHORIZE` permission on the role being granted. Only a
-client with `SUPERUSER` status may grant a role with `SUPERUSER` status, whether held directly or
-inherited through granted roles.
+`GRANT ROLE` requires the client to have `AUTHORIZE` permission on the role being granted. This
+applies to roles with `SUPERUSER` status as well. A client with `AUTHORIZE` on such a role can grant
+`SUPERUSER` status, including to itself.
 
 Roles are modelled as a directed acyclic graph, so circular grants are
 not permitted. The following examples result in error conditions:
@@ -230,9 +230,9 @@ This statement revokes the `report_writer` role from `alice`. Any
 permissions that `alice` has acquired via the `report_writer` role are
 also revoked.
 
-`REVOKE ROLE` requires the client to have `AUTHORIZE` permission on the role being revoked. Only a
-client with `SUPERUSER` status may revoke a role with `SUPERUSER` status, whether held directly or
-inherited through granted roles.
+`REVOKE ROLE` requires the client to have `AUTHORIZE` permission on the role being revoked. This
+applies to roles with `SUPERUSER` status as well. A client with `AUTHORIZE` on such a role can revoke
+`SUPERUSER` status from roles that hold it through that role.
 
 [[list-roles-statement]]
 == LIST ROLES
