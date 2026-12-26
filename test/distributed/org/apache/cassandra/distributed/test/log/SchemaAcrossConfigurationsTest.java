@@ -94,6 +94,45 @@ public class SchemaAcrossConfigurationsTest extends TestBaseImpl
         }
     }
 
+    @Test
+    public void testFunctionsDisabledOnOneNode() throws Exception
+    {
+        // the first node is the CMS
+        for (int disabled = 1; disabled <= 2; disabled++)
+        {
+            int node = disabled;
+            try (Cluster cluster = init(Cluster.build(2)
+                                               .withConfig(c -> c.set("user_defined_functions_enabled", c.num() != node)
+                                                                 .set("dynamic_data_masking_enabled", true))
+                                               .start()))
+            {
+                for (String statement : new String[]{
+                    "CREATE FUNCTION %s.f(v int) CALLED ON NULL INPUT RETURNS int LANGUAGE java AS 'return v;'",
+                    "CREATE FUNCTION %s.total(s int, v int) CALLED ON NULL INPUT RETURNS int LANGUAGE java AS 'return s + v;'",
+                    "CREATE AGGREGATE %s.agg(int) SFUNC total STYPE int INITCOND 0",
+                    "CREATE TABLE %1$s.t (k int PRIMARY KEY, v int MASKED WITH %1$s.f())" })
+                    cluster.coordinator(3 - disabled).execute(withKeyspace(statement), ALL);
+                assertSameSchema(cluster);
+
+                // from the log, and then from a snapshot
+                restart(cluster.get(disabled));
+                assertSameSchema(cluster);
+                cluster.get(1).nodetoolResult("cms", "snapshot").asserts().success();
+                restart(cluster.get(disabled));
+                assertSameSchema(cluster);
+
+                cluster.coordinator(disabled).execute(withKeyspace("CREATE TABLE %s.t2 (k int PRIMARY KEY)"), ALL);
+                assertSameSchema(cluster);
+            }
+        }
+    }
+
+    private static void restart(IInvokableInstance node) throws Exception
+    {
+        node.shutdown().get();
+        node.startup();
+    }
+
     private static void configure(IInstanceConfig config, boolean first)
     {
         config.set("user_defined_functions_enabled", true)
