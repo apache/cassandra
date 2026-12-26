@@ -58,6 +58,14 @@
     <property name="build.lib" value="${basedir}/lib"/>
     <property name="build.dir" value="${basedir}/build"/>
     <property name="build.dir.lib" value="${build.dir}/lib"/>
+    <!-- the directory under ${build.lib} with the Amazon Corretto Crypto Provider jar for this machine, as bin/cassandra.in.sh picks it -->
+    <condition property="accp.lib.dir" value="arm64">
+        <os family="mac" arch="aarch64"/>
+    </condition>
+    <condition property="accp.lib.dir" value="aarch64">
+        <os arch="aarch64"/>
+    </condition>
+    <property name="accp.lib.dir" value="x86_64"/>
     <property name="build.test.dir" value="${build.dir}/test"/>
     <property name="build.test.output.dir" value="${build.test.dir}/output"/>
     <property name="build.test.report.dir" value="${build.test.dir}/reports" />
@@ -79,6 +87,7 @@
     <property name="test.methods" value=""/>
     <property name="test.anttasks.src" value="${test.dir}/anttasks"/>
     <property name="test.unit.src" value="${test.dir}/unit"/>
+    <property name="test.udf.sandbox.surface.src" value="${test.dir}/udf-sandbox-surface"/>
     <property name="test.long.src" value="${test.dir}/long"/>
     <property name="test.burn.src" value="${test.dir}/burn"/>
     <property name="test.memory.src" value="${test.dir}/memory"/>
@@ -275,6 +284,7 @@
         <string>--add-exports java.base/jdk.internal.ref=ALL-UNNAMED</string>
         <string>--add-exports java.base/sun.nio.ch=ALL-UNNAMED</string>
         <string>--add-exports java.management.rmi/com.sun.jmx.remote.internal.rmi=ALL-UNNAMED</string>
+        <string>--add-exports java.management/com.sun.jmx.remote.security=ALL-UNNAMED</string>
         <string>--add-exports java.rmi/sun.rmi.registry=ALL-UNNAMED</string>
         <string>--add-exports java.rmi/sun.rmi.server=ALL-UNNAMED</string>
         <string>--add-exports java.rmi/sun.rmi.transport.tcp=ALL-UNNAMED</string>
@@ -304,6 +314,7 @@
 
         <string>--add-exports java.base/jdk.internal.misc=ALL-UNNAMED</string>
         <string>--add-exports java.management.rmi/com.sun.jmx.remote.internal.rmi=ALL-UNNAMED</string>
+        <string>--add-exports java.management/com.sun.jmx.remote.security=ALL-UNNAMED</string>
         <string>--add-exports java.rmi/sun.rmi.registry=ALL-UNNAMED</string>
         <string>--add-exports java.rmi/sun.rmi.server=ALL-UNNAMED</string>
         <string>--add-exports java.rmi/sun.rmi.transport.tcp=ALL-UNNAMED</string>
@@ -372,6 +383,7 @@
         <string>--add-exports java.base/jdk.internal.ref=ALL-UNNAMED</string>
         <string>--add-exports java.base/sun.nio.ch=ALL-UNNAMED</string>
         <string>--add-exports java.management.rmi/com.sun.jmx.remote.internal.rmi=ALL-UNNAMED</string>
+        <string>--add-exports java.management/com.sun.jmx.remote.security=ALL-UNNAMED</string>
         <string>--add-exports java.rmi/sun.rmi.registry=ALL-UNNAMED</string>
         <string>--add-exports java.rmi/sun.rmi.server=ALL-UNNAMED</string>
         <string>--add-exports java.rmi/sun.rmi.transport.tcp=ALL-UNNAMED</string>
@@ -478,7 +490,9 @@
         <file file="${build.dir}/${final.name}.jar"/> <!-- we need the jar for tests and benchmarks (multi-version jar) -->
         <fileset dir="${build.dir.lib}">
             <include name="**/*.jar" />
+            <exclude name="**/AmazonCorrettoCryptoProvider-*.jar" /> <!-- for the build machine; tests may run on another -->
         </fileset>
+        <fileset dir="${build.lib}/${accp.lib.dir}" includes="*.jar" erroronmissingdir="false"/>
         <fileset dir="${test.lib}/jars">
             <include name="**/*.jar" />
             <exclude name="**/ant-*.jar"/>
@@ -1326,6 +1340,7 @@
      <compilerarg line="${jdk11plus-javac-exports}"/>
      <src path="${test.anttasks.src}"/>
      <src path="${test.unit.src}"/>
+     <src path="${test.udf.sandbox.surface.src}"/>
      <src path="${test.long.src}"/>
      <src path="${test.burn.src}"/>
      <src path="${test.memory.src}"/>
@@ -1428,7 +1443,7 @@
         <condition><not><equals arg1="${build.test.dir}" arg2="${basedir}/build/test"/></not></condition>
       </fail>
       <condition property="additionalagent"
-                 value="-javaagent:${build.dir.lib}/jars/jacocoagent.jar=destfile=${jacoco.partialexecfile}"
+                 value="-javaagent:${build.dir.lib}/jars/jacocoagent.jar=destfile=${jacoco.partialexecfile},excludes=org.apache.cassandra.cql3.udf.gen.*"
                  else="">
         <istrue value="${usejacoco}"/>
       </condition>
@@ -1506,7 +1521,7 @@
           <pathelement location="${sstableloader.test.classes}"/>
           <pathelement location="${test.conf}"/>
           <pathelement path="${java.class.path}"/>
-          <path refid="cassandra.classpath" />
+          <pathelement location="${build.classes.main}"/>
           <fileset dir="${test.lib}">
             <include name="**/*.jar" />
               <exclude name="**/ant-*.jar"/>
@@ -1755,6 +1770,19 @@
     </path>
     <property name="all-test-classes" refid="all-test-classes-path"/>
     <testhelper testdelegate="testlist-system-keyspace-directory" />
+  </target>
+
+  <target name="test-udf-sandbox-surface" depends="maybe-build-test"
+          description="Compare UDF members on the selected JVM with the recorded surface">
+    <property name="udf.sandbox.surface.java" location="${java.home}/bin/java"/>
+    <java classname="org.junit.runner.JUnitCore" fork="true" failonerror="true"
+          jvm="${udf.sandbox.surface.java}">
+      <classpath>
+        <pathelement location="${test.classes}"/>
+        <path refid="cassandra.classpath.test"/>
+      </classpath>
+      <arg value="org.apache.cassandra.cql3.functions.UDFSandboxSurfaceTest"/>
+    </java>
   </target>
 
   <target name="msg-ser-gen-test" depends="maybe-build-test" description="Generates message serializations">
