@@ -119,6 +119,34 @@ public class ColumnMaskWithUDFTest extends ColumnMaskTester
         assertRowsNet(executeNet(viewQuery), maskedRows);
     }
 
+    @Test
+    public void testReplaceUDF() throws Throwable
+    {
+        String function = createAddFunction();
+        createTable(format("CREATE TABLE %%s (k int, c int MASKED WITH %s(100), v int MASKED WITH %<s(7), PRIMARY KEY (k, c)) " +
+                           "WITH CLUSTERING ORDER BY (c DESC)", function));
+        String view = createView("CREATE MATERIALIZED VIEW %s AS SELECT * FROM %s " +
+                                 "WHERE k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL " +
+                                 "PRIMARY KEY (v, k, c)");
+        execute("INSERT INTO %s (k, c, v) VALUES (0, 1, 10)");
+        waitForViewMutations();
+
+        Session session = sessionNet();
+        String tableQuery = "SELECT k, c, v FROM %s";
+        String viewQuery = format("SELECT k, c, v FROM %s.%s", KEYSPACE, view);
+        BoundStatement tablePrepared = session.prepare(formatQuery(tableQuery)).bind();
+        assertRowsNet(executeNet(tableQuery), row(0, 101, 17));
+        assertRowsNet(executeNet(viewQuery), row(0, 101, 17));
+        assertRowsNet(session.execute(tablePrepared), row(0, 101, 17));
+
+        // the masks use the new definition of the function
+        schemaChange(format("CREATE OR REPLACE FUNCTION %s (a int, b int) CALLED ON NULL INPUT RETURNS int " +
+                            "LANGUAGE java AS 'return a - b;'", function));
+        assertRowsNet(executeNet(tableQuery), row(0, -99, 3));
+        assertRowsNet(executeNet(viewQuery), row(0, -99, 3));
+        assertRowsNet(session.execute(tablePrepared), row(0, -99, 3));
+    }
+
     /**
      * Verifies that queries dropping a UDF that is used for masking columns are rejected.
      */

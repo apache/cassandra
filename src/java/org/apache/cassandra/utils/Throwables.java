@@ -24,6 +24,7 @@ import java.util.Arrays;
 import java.util.Iterator;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Predicate;
@@ -33,6 +34,7 @@ import javax.annotation.Nonnull;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Iterables;
+import com.google.common.collect.Sets;
 
 import org.apache.cassandra.io.FSReadError;
 import org.apache.cassandra.io.FSWriteError;
@@ -55,12 +57,42 @@ public final class Throwables
 
     public static boolean anyCauseMatches(Throwable t, Predicate<Throwable> cause)
     {
-        do
-        {
-            if (cause.test(t))
+        for (Throwable c : causeChain(t))
+            if (cause.test(c))
                 return true;
-        } while ((t = t.getCause()) != null);
         return false;
+    }
+
+    /**
+     * @return {@code t} followed by its causes, stopping before a cause that repeats an earlier one
+     */
+    public static Iterable<Throwable> causeChain(Throwable t)
+    {
+        return () -> new AbstractIterator<Throwable>()
+        {
+            private Throwable next = t;
+            private Set<Throwable> seen; // identity, since Throwable.equals can be overridden
+
+            @Override
+            protected Throwable computeNext()
+            {
+                if (next == null)
+                    return endOfData();
+                Throwable current = next;
+                next = current.getCause();
+                if (next != null)
+                {
+                    if (seen == null)
+                    {
+                        seen = Sets.newIdentityHashSet();
+                        seen.add(current);
+                    }
+                    if (!seen.add(next))
+                        next = null;
+                }
+                return current;
+            }
+        };
     }
 
     public static <T extends Throwable> T merge(T existingFail, T newFail)

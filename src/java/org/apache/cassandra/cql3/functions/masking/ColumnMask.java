@@ -40,9 +40,11 @@ import org.apache.cassandra.cql3.functions.Function;
 import org.apache.cassandra.cql3.functions.FunctionName;
 import org.apache.cassandra.cql3.functions.FunctionResolver;
 import org.apache.cassandra.cql3.functions.ScalarFunction;
+import org.apache.cassandra.cql3.functions.UserFunction;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.ReversedType;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.transport.ProtocolVersion;
 
 import static java.lang.String.format;
@@ -125,7 +127,19 @@ public class ColumnMask
      */
     public Masker masker(ProtocolVersion version)
     {
-        return new Masker(version, function, partialArgumentValues);
+        return new Masker(version, currentFunction(), partialArgumentValues);
+    }
+
+    /**
+     * @return The latest definition of the function, as {@code CREATE OR REPLACE FUNCTION} doesn't update the masks
+     * that use it.
+     */
+    private ScalarFunction currentFunction()
+    {
+        if (function.isNative())
+            return function;
+
+        return (ScalarFunction) Schema.instance.findUserFunction(function.name(), function.argTypes()).orElse((UserFunction) function);
     }
 
     public static class Masker
