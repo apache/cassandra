@@ -31,7 +31,6 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import com.google.common.base.Joiner;
-import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Sets;
@@ -99,21 +98,13 @@ public final class SystemDistributedKeyspace
 
     public static final String AUTO_REPAIR_PRIORITY = "auto_repair_priority";
 
-    private static final Set<String> TABLE_NAMES = ImmutableSet.of(REPAIR_HISTORY, PARENT_REPAIR_HISTORY,
-                                                                    VIEW_BUILD_STATUS, PARTITION_DENYLIST_TABLE);
-    private static final Set<String> TABLE_NAMES_WITH_AUTO_REPAIR = ImmutableSet.of(REPAIR_HISTORY, PARENT_REPAIR_HISTORY,
-                                                                                     VIEW_BUILD_STATUS, PARTITION_DENYLIST_TABLE,
-                                                                                     AUTO_REPAIR_HISTORY, AUTO_REPAIR_PRIORITY);
-
     /**
      * Returns the set of table names for the system_distributed keyspace.
      * When AUTOREPAIR_ENABLE is false, auto-repair tables are not included.
      */
     public static Set<String> getTableNames()
     {
-        return CassandraRelevantProperties.AUTOREPAIR_ENABLE.getBoolean()
-               ? TABLE_NAMES_WITH_AUTO_REPAIR
-               : TABLE_NAMES;
+        return SchemaConstants.getDistributedKeyspaceTableNames();
     }
 
 
