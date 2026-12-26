@@ -72,6 +72,69 @@ public final class SchemaConstants
     /* replicate system keyspace names (the ones with a "true" replication strategy) */
     public static final Set<String> REPLICATED_SYSTEM_KEYSPACE_NAMES =
         ImmutableSet.of(TRACE_KEYSPACE_NAME, AUTH_KEYSPACE_NAME, DISTRIBUTED_KEYSPACE_NAME, METADATA_KEYSPACE_NAME);
+
+    /*
+     * System table name sets aliased by the keyspace classes. These MUST only reference compile-time String
+     * constants (inlined by javac), so Converters.TABLE_COUNT_THRESHOLD_TO_GUARDRAIL can run during YAML parsing
+     * without initializing keyspace classes before DatabaseDescriptor is configured (CASSANDRA-21156).
+     * SchemaKeyspaceTables.ALL is the only non-constant; that class only holds table name constants.
+     */
+    public static final Set<String> SYSTEM_KEYSPACE_TABLE_NAMES =
+        ImmutableSet.of(SystemKeyspace.BATCHES,
+                        SystemKeyspace.PAXOS,
+                        SystemKeyspace.PAXOS_REPAIR_HISTORY,
+                        SystemKeyspace.BUILT_INDEXES,
+                        SystemKeyspace.LOCAL,
+                        SystemKeyspace.PEERS_V2,
+                        SystemKeyspace.PEER_EVENTS_V2,
+                        SystemKeyspace.COMPACTION_HISTORY,
+                        SystemKeyspace.SSTABLE_ACTIVITY_V2,
+                        SystemKeyspace.TABLE_ESTIMATES,
+                        SystemKeyspace.AVAILABLE_RANGES_V2,
+                        SystemKeyspace.TRANSFERRED_RANGES_V2,
+                        SystemKeyspace.VIEW_BUILDS_IN_PROGRESS,
+                        SystemKeyspace.BUILT_VIEWS,
+                        SystemKeyspace.PREPARED_STATEMENTS,
+                        SystemKeyspace.REPAIRS,
+                        SystemKeyspace.TOP_PARTITIONS,
+                        SystemKeyspace.LEGACY_PEERS,
+                        SystemKeyspace.LEGACY_PEER_EVENTS,
+                        SystemKeyspace.LEGACY_TRANSFERRED_RANGES,
+                        SystemKeyspace.LEGACY_AVAILABLE_RANGES,
+                        SystemKeyspace.LEGACY_SIZE_ESTIMATES,
+                        SystemKeyspace.LEGACY_SSTABLE_ACTIVITY,
+                        SystemKeyspace.METADATA_LOG,
+                        SystemKeyspace.SNAPSHOT_TABLE_NAME,
+                        SystemKeyspace.CONSENSUS_MIGRATION_STATE);
+
+    public static final Set<String> TRACE_KEYSPACE_TABLE_NAMES =
+        ImmutableSet.of(TraceKeyspace.SESSIONS, TraceKeyspace.EVENTS);
+
+    public static final Set<String> AUTH_KEYSPACE_TABLE_NAMES =
+        ImmutableSet.of(AuthKeyspace.ROLES,
+                        AuthKeyspace.ROLE_MEMBERS,
+                        AuthKeyspace.ROLE_PERMISSIONS,
+                        AuthKeyspace.RESOURCE_ROLE_INDEX,
+                        AuthKeyspace.NETWORK_PERMISSIONS,
+                        AuthKeyspace.CIDR_PERMISSIONS,
+                        AuthKeyspace.CIDR_GROUPS,
+                        AuthKeyspace.IDENTITY_TO_ROLES);
+
+    public static final Set<String> DISTRIBUTED_KEYSPACE_TABLE_NAMES =
+        ImmutableSet.of(SystemDistributedKeyspace.REPAIR_HISTORY,
+                        SystemDistributedKeyspace.PARENT_REPAIR_HISTORY,
+                        SystemDistributedKeyspace.VIEW_BUILD_STATUS,
+                        SystemDistributedKeyspace.PARTITION_DENYLIST_TABLE,
+                        SystemDistributedKeyspace.AUTO_REPAIR_HISTORY,
+                        SystemDistributedKeyspace.AUTO_REPAIR_PRIORITY,
+                        SystemDistributedKeyspace.COMPRESSION_DICTIONARIES);
+
+    public static final Set<String> ACCORD_KEYSPACE_TABLE_NAMES =
+        ImmutableSet.of(AccordKeyspace.COMMANDS_FOR_KEY, AccordKeyspace.JOURNAL);
+
+    public static final Set<String> METADATA_KEYSPACE_TABLE_NAMES =
+        ImmutableSet.of(DistributedMetadataLogKeyspace.TABLE_NAME);
+
     /**
      * The longest permissible KS or CF name.
      *
@@ -190,18 +253,20 @@ public final class SchemaConstants
     }
     
     /**
-     * Returns the set of all local and replicated system table names
+     * Returns the set of all local and replicated system table names.
+     * Safe to call before {@link org.apache.cassandra.config.DatabaseDescriptor} is configured.
      * @return all local and replicated system table names
      */
     public static Set<String> getLocalAndReplicatedSystemTableNames()
     {
         return ImmutableSet.<String>builder()
-                           .addAll(SystemKeyspace.TABLE_NAMES)
+                           .addAll(SYSTEM_KEYSPACE_TABLE_NAMES)
                            .addAll(SchemaKeyspaceTables.ALL)
-                           .addAll(TraceKeyspace.TABLE_NAMES)
-                           .addAll(AuthKeyspace.TABLE_NAMES)
-                           .addAll(SystemDistributedKeyspace.TABLE_NAMES)
-                           .addAll(AccordKeyspace.TABLE_NAMES)
+                           .addAll(TRACE_KEYSPACE_TABLE_NAMES)
+                           .addAll(AUTH_KEYSPACE_TABLE_NAMES)
+                           .addAll(DISTRIBUTED_KEYSPACE_TABLE_NAMES)
+                           .addAll(ACCORD_KEYSPACE_TABLE_NAMES)
+                           .addAll(METADATA_KEYSPACE_TABLE_NAMES)
                            .build();
     }
 }
