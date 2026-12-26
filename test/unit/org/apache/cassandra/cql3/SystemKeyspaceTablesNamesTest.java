@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.cql3;
 
+import java.util.HashSet;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -34,6 +35,7 @@ import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.SchemaKeyspaceTables;
 import org.apache.cassandra.schema.SystemDistributedKeyspace;
+import org.apache.cassandra.service.accord.AccordKeyspace;
 import org.apache.cassandra.tracing.TraceKeyspace;
 
 import static java.lang.String.format;
@@ -88,17 +90,48 @@ public class SystemKeyspaceTablesNamesTest extends CQLTester
                                        "SystemDistributedKeyspace.TABLE_NAMES",
                                        SystemDistributedKeyspace.TABLE_NAMES);
     }
-    
+
+    @Test
+    public void testSystemAccordKeyspaceTableNames()
+    {
+        assertExpectedTablesInKeyspace(SchemaConstants.ACCORD_KEYSPACE_NAME,
+                                       "AccordKeyspace.TABLE_NAMES",
+                                       AccordKeyspace.TABLE_NAMES);
+    }
+
+    /**
+     * The tables counted when converting the legacy table_count_warn_threshold must be the tables of every local and
+     * replicated system keyspace (CASSANDRA-21156).
+     */
+    @Test
+    public void testLocalAndReplicatedSystemTableNames()
+    {
+        Set<String> actualTables = new HashSet<>();
+        for (String keyspaceName : SchemaConstants.getLocalAndReplicatedSystemKeyspaceNames())
+            actualTables.addAll(tableNames(keyspaceName));
+        assertSameTables("SchemaConstants.getLocalAndReplicatedSystemTableNames()",
+                         SchemaConstants.getLocalAndReplicatedSystemTableNames(),
+                         actualTables);
+    }
+
     private static void assertExpectedTablesInKeyspace(String keyspaceName, String expectedTableSource, Set<String> expectedTables)
     {
-        KeyspaceMetadata keyspace = Schema.instance.getKeyspaceMetadata(keyspaceName);
-        assertNotNull(keyspace);
-        Set<String> actualKeyspaceTables = keyspace.tables.stream().map(t -> t.name).collect(Collectors.toSet());
+        assertSameTables(expectedTableSource, expectedTables, tableNames(keyspaceName));
+    }
 
-        Sets.SetView<String> diff = Sets.difference(actualKeyspaceTables, expectedTables);
+    private static Set<String> tableNames(String keyspaceName)
+    {
+        KeyspaceMetadata keyspace = Schema.instance.getKeyspaceMetadata(keyspaceName);
+        assertNotNull(keyspaceName, keyspace);
+        return keyspace.tables.stream().map(t -> t.name).collect(Collectors.toSet());
+    }
+
+    private static void assertSameTables(String expectedTableSource, Set<String> expectedTables, Set<String> actualTables)
+    {
+        Sets.SetView<String> diff = Sets.difference(actualTables, expectedTables);
         assertTrue(format("The following tables are missing from %s: %s", expectedTableSource, diff), diff.isEmpty());
 
-        diff = Sets.difference(expectedTables, actualKeyspaceTables);
+        diff = Sets.difference(expectedTables, actualTables);
         assertTrue(format("The following tables are in %s but should not be: %s", expectedTableSource,  diff), diff.isEmpty());
     }
 }
