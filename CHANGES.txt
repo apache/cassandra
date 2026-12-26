@@ -16,6 +16,7 @@
  * Allow nodetool garbagecollect to take a user defined list of SSTables (CASSANDRA-16767)
  * Add a guardrail for misprepared statements (CASSANDRA-21139)
 Merged from 6.0:
+ * Make nodes that replay the cluster metadata log end with the same schema (CASSANDRA-18954)
  * Bound the wait for TCM requests by their retry deadline to fix simulator tests failing on shutdown (CASSANDRA-21953)
  * Fix race in CassandraRoleManager invalid role disconnect task rescheduling (CASSANDRA-21476)
  * Journal compaction did not get a reference to segments, segfault due to use-after-free (CASSANDRA-21412)

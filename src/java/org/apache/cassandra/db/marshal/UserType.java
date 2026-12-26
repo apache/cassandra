@@ -529,6 +529,24 @@ public class UserType extends TupleType implements SchemaElement
         return new UserType(keyspace, name, fieldNames, fieldTypes(), isMultiCell(), comment, securityLabel, fieldComments, fieldSecurityLabels);
     }
 
+    /**
+     * @return this type with some fields renamed or added at the end
+     */
+    public UserType withFields(List<FieldIdentifier> fieldNames, List<AbstractType<?>> fieldTypes)
+    {
+        Map<FieldIdentifier, String> newFieldComments = new HashMap<>();
+        Map<FieldIdentifier, String> newFieldSecurityLabels = new HashMap<>();
+        for (int i = 0; i < this.fieldNames.size(); i++)
+        {
+            FieldIdentifier previous = this.fieldNames.get(i);
+            if (fieldComments.containsKey(previous))
+                newFieldComments.put(fieldNames.get(i), fieldComments.get(previous));
+            if (fieldSecurityLabels.containsKey(previous))
+                newFieldSecurityLabels.put(fieldNames.get(i), fieldSecurityLabels.get(previous));
+        }
+        return new UserType(keyspace, name, fieldNames, fieldTypes, isMultiCell(), comment, securityLabel, newFieldComments, newFieldSecurityLabels);
+    }
+
     public UserType withFieldComment(FieldIdentifier fieldName, String fieldComment)
     {
         if (fieldPosition(fieldName) == -1)

@@ -97,10 +97,10 @@ public class ValidatingClusterMetadataService extends StubClusterMetadataService
     }
 
     @Override
-    public <T1> T1 commit(Transformation transform, CommitSuccessHandler<T1> onSuccess, CommitFailureHandler<T1> onFailure)
+    public <T1> T1 commit(Transformation transform, CommitSuccessHandler<T1> onSuccess, CommitFailureHandler<T1> onFailure, long deadlineLimitNanos)
     {
         testSerde(transform.kind().serializer(), transform);
-        return super.commit(transform, onSuccess, onFailure);
+        return super.commit(transform, onSuccess, onFailure, deadlineLimitNanos);
     }
 
     @Override

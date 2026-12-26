@@ -21,10 +21,14 @@ package org.apache.cassandra.db.guardrails;
 import org.junit.Test;
 
 import org.apache.cassandra.config.Converters;
+import org.apache.cassandra.cql3.QueryProcessor;
+import org.apache.cassandra.cql3.statements.schema.AlterSchemaStatement;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.tcm.ClusterMetadata;
 
 import static java.lang.String.format;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Tests the guardrail for the max number of user tables, {@link Guardrails#tables}.
@@ -63,6 +67,34 @@ public class GuardrailTablesTest extends ThresholdTester
         int convertedValue = (int) Converters.TABLE_COUNT_THRESHOLD_TO_GUARDRAIL.convert(Schema.instance.getNumberOfTables());
         Guardrails.instance.setTablesThreshold(convertedValue, TABLES_LIMIT_FAIL_THRESHOLD);
         assertCreateTable();
+    }
+
+    /**
+     * Tables that were created after the statement was validated count too.
+     */
+    @Test
+    public void testCreateTableOnChangedSchema() throws Throwable
+    {
+        ClusterMetadata validated = ClusterMetadata.current();
+        assertCreateTableValid();
+
+        String tableName = createTableName();
+        assertWarns(() -> submit(tableName, validated),
+                    format("Creating table %s, current number of tables 2 exceeds warning threshold of 1", tableName));
+
+        assertThatThrownBy(() -> submit(createTableName(), validated))
+            .isInstanceOf(GuardrailViolatedException.class)
+            .hasMessageContaining("Cannot have more than 2 tables");
+    }
+
+    private void submit(String tableName, ClusterMetadata validated)
+    {
+        AlterSchemaStatement statement = (AlterSchemaStatement) QueryProcessor.getStatement(createTableQuery(tableName), userClientState);
+        // as QueryProcessor does, when there were no tables
+        guardrails().setTablesThreshold(-1, -1);
+        statement.validate(userClientState);
+        guardrails().setTablesThreshold(TABLES_LIMIT_WARN_THRESHOLD, TABLES_LIMIT_FAIL_THRESHOLD);
+        Schema.instance.submitWithDiff(statement, validated);
     }
 
     private void assertCreateTable() throws Throwable

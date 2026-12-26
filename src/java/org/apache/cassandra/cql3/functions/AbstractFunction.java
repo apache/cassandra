@@ -18,6 +18,7 @@
 package org.apache.cassandra.cql3.functions;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.List;
 
 import com.google.common.base.Objects;
@@ -30,8 +31,6 @@ import org.apache.cassandra.cql3.CQL3Type.Tuple;
 import org.apache.cassandra.cql3.ColumnSpecification;
 import org.apache.cassandra.cql3.CqlBuilder;
 import org.apache.cassandra.db.marshal.AbstractType;
-
-import static java.util.stream.Collectors.toList;
 
 /**
  * Base class for our native/hardcoded functions.
@@ -66,10 +65,13 @@ public abstract class AbstractFunction implements Function
 
     public List<String> argumentsList()
     {
-        return argTypes().stream()
-                         .map(AbstractType::asCQL3Type)
-                         .map(CQL3Type::toString)
-                         .collect(toList());
+        List<String> arguments = new ArrayList<>(argTypes().size());
+        for (AbstractType<?> argType : argTypes())
+        {
+            CQL3Type type = argType.asCQL3Type();
+            arguments.add(type instanceof CQL3Type.UserDefined ? ((CQL3Type.UserDefined) type).toSchemaKey() : type.toString());
+        }
+        return arguments;
     }
 
     @Override
@@ -160,7 +162,7 @@ public abstract class AbstractFunction implements Function
     protected String toCqlString(AbstractType<?> type)
     {
         return type.isTuple() ? ((Tuple) type.asCQL3Type()).toString(false)
-                              : type.asCQL3Type().toString();
+                              : CQL3Type.nestedText(type);
     }
 
     @Override

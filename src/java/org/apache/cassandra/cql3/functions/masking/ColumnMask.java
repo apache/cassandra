@@ -204,7 +204,7 @@ public class ColumnMask
             ByteBuffer value = partialArgumentValues[i];
             arguments.add(type.toCQLLiteral(value));
         }
-        return format("%s(%s)", function.name(), StringUtils.join(arguments, ", "));
+        return new CqlBuilder().append(function.name()).append('(').append(StringUtils.join(arguments, ", ")).append(')').toString();
     }
 
     public void appendCqlTo(CqlBuilder builder)

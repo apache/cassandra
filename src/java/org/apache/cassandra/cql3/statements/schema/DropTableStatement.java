@@ -38,6 +38,7 @@ import org.apache.cassandra.tcm.transformations.PrepareDropAccordTable;
 import org.apache.cassandra.transport.Event.SchemaChange;
 import org.apache.cassandra.transport.Event.SchemaChange.Change;
 import org.apache.cassandra.transport.Event.SchemaChange.Target;
+import org.apache.cassandra.utils.Pair;
 
 import static com.google.common.collect.Iterables.isEmpty;
 import static com.google.common.collect.Iterables.transform;
@@ -56,15 +57,21 @@ public final class DropTableStatement extends AlterSchemaStatement
     }
 
     @Override
-    protected ClusterMetadata commit(ClusterMetadata metadata)
+    protected Pair<ClusterMetadata, KeyspacesDiff> commit(ClusterMetadata metadata)
     {
-        KeyspaceMetadata keyspace = metadata.schema.getKeyspaces().getNullable(keyspaceName);
-        TableMetadata table = null == keyspace
-                              ? null
-                              : keyspace.getTableOrViewNullable(tableName);
+        TableMetadata table = table(metadata);
         if (table == null // this can happen when ifExists=true... since its already been validated can skip
             || !table.requiresAccordSupport())
-            return super.commit(metadata);
+        {
+            try
+            {
+                return super.commit(metadata);
+            }
+            catch (ChangedToAccordException e)
+            {
+                return commit(e.metadata);
+            }
+        }
 
         // Multi-Step Operation
         // 1) mark the table as pending delete
@@ -72,7 +79,23 @@ public final class DropTableStatement extends AlterSchemaStatement
         // 3) drop table
         TableReference ref = TableReference.from(table);
         ClusterMetadataService.instance().commit(new PrepareDropAccordTable(ref));
-        return InProgressSequences.finishInProgressSequences(ref);
+        ClusterMetadata result = InProgressSequences.finishInProgressSequences(ref);
+        return Pair.create(result, Keyspaces.diff(metadata.schema.getKeyspaces(), result.schema.getKeyspaces()));
+    }
+
+    @Override
+    public void validateAgain(ClusterMetadata metadata)
+    {
+        super.validateAgain(metadata);
+        TableMetadata table = table(metadata);
+        if (table != null && table.requiresAccordSupport())
+            throw new ChangedToAccordException(metadata);
+    }
+
+    private TableMetadata table(ClusterMetadata metadata)
+    {
+        KeyspaceMetadata keyspace = metadata.schema.getKeyspaces().getNullable(keyspaceName);
+        return null == keyspace ? null : keyspace.getTableOrViewNullable(tableName);
     }
 
     public boolean compatibleWith(ClusterMetadata metadata)
@@ -135,6 +158,19 @@ public final class DropTableStatement extends AlterSchemaStatement
     public String toString()
     {
         return String.format("%s (%s, %s)", getClass().getSimpleName(), keyspaceName, tableName);
+    }
+
+    /**
+     * The table uses Accord since the statement was validated, so it can't be dropped at once
+     */
+    private static final class ChangedToAccordException extends RuntimeException
+    {
+        private final ClusterMetadata metadata;
+
+        private ChangedToAccordException(ClusterMetadata metadata)
+        {
+            this.metadata = metadata;
+        }
     }
 
     public static final class Raw extends CQLStatement.Raw
