@@ -753,51 +753,26 @@ public abstract class LocalLog implements Closeable
             if (executor.isTerminated())
                 throw new IllegalStateException("Global log follower has shutdown");
 
+            // The runnable takes the condition out of subscriber before it processes the pending entries and signals it
+            // afterwards. Whichever condition is there, ours or another thread's, therefore covers all entries that are
+            // pending at this point.
             Condition ours = Condition.newOneTimeCondition();
-            for (int i = 0; i < 2; i++)
+            Condition current = runnable.subscriber.compareAndExchange(null, ours);
+            if (current == null)
             {
-                Condition current = runnable.subscriber.get();
-
-                // If another thread has already initiated the follower runnable to execute, this will be non-null.
-                // If so, we'll wait for it to ensure that the inflight, partial execution of the runnable's loop is
-                // complete.
-                if (current != null)
-                {
-                    if (duration == null)
-                    {
-
-                        current.awaitThrowUncheckedOnInterrupt();
-                    }
-                    else if (!current.awaitThrowUncheckedOnInterrupt(duration.to(TimeUnit.MILLISECONDS), TimeUnit.MILLISECONDS))
-                    {
-                        throw new TimeoutException(String.format("Timed out waiting for follower to run at least once. " +
-                                                                 "Pending is %s and current is now at epoch %s.",
-                                                                 pending.keySet().stream().map((re) -> re.epoch).collect(Collectors.toList()),
-                                                                 metadata().epoch));
-                    }
-                }
-
-                // Either the runnable was already running (but we cannot know at what point in its processing it
-                // was when we started to wait on the current condition), or the runnable was not running when we
-                // entered this loop.
-                // If the CAS here succeeds, we know that waiting on our condition will guarantee a full
-                // execution of the runnable.
-                // If we fail to CAS, that's also ok as it means another thread beat us to it and we can just go around
-                // again and wait for the condition _it_ set to complete as this also guarantees a full execution of the
-                // runnable's loop.
-
-                // If we reach this point on our second iteration we can exit, even if current was null both times
-                // as it means that the condition we lost the CAS to on the first iteration has completed and therefore
-                // a full execution of the runnable has completed.
-                if (i == 1)
-                    return;
-
-                if (runnable.subscriber.compareAndSet(null, ours))
-                {
-                    runnable.logNotifier.signalAll();
-                    ours.awaitThrowUncheckedOnInterrupt();
-                    return;
-                }
+                runnable.logNotifier.signalAll();
+                ours.awaitThrowUncheckedOnInterrupt();
+            }
+            else if (duration == null)
+            {
+                current.awaitThrowUncheckedOnInterrupt();
+            }
+            else if (!current.awaitThrowUncheckedOnInterrupt(duration.to(TimeUnit.MILLISECONDS), TimeUnit.MILLISECONDS))
+            {
+                throw new TimeoutException(String.format("Timed out waiting for follower to run at least once. " +
+                                                         "Pending is %s and current is now at epoch %s.",
+                                                         pending.keySet().stream().map((re) -> re.epoch).collect(Collectors.toList()),
+                                                         metadata().epoch));
             }
         }
 

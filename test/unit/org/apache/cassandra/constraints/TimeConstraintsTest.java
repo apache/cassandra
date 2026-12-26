@@ -122,6 +122,9 @@ public class TimeConstraintsTest
         evaluateTimestamp(GT, "2025-03-18 12:34:56", "2025-03-18 12:34:57");
         evaluateTimestamp(GTE, "2025-03-18 12:34:56", "2025-03-18 12:34:56");
         evaluateTimestamp(LTE, "2025-03-18 12:34:56", "2025-03-18 12:34:56");
+        // before year 1 and after year 9999
+        evaluateTimestamp(GT, "-100000000000000", "-99999999999999");
+        evaluateTimestamp(LT, "253402300800000", "253402300799999");
 
         assertThatThrownBy(() -> evaluateTimestamp(GT, "2025-03-18 12:34:56", "2025-03-18 12:34:55"))
         .isInstanceOf(ConstraintViolationException.class);
@@ -137,7 +140,7 @@ public class TimeConstraintsTest
 
         assertThatThrownBy(() -> evaluate(timestampColumn, TimestampType.instance, GT, "2025-03-18 12:34:56", LT, "2025-03-18 12:35:56", "2025-03-18 13:35:12"))
         .isInstanceOf(ConstraintViolationException.class)
-        .hasMessage("Column value does not satisfy value constraint for column 'a_column'. It should be a_column < '2025-03-18 12:35:56'");
+        .hasMessage("Column value does not satisfy value constraint for column 'a_column'. It should be a_column < '2025-03-18T12:35:56.000Z'");
 
         assertThatThrownBy(() -> evaluate(timestampColumn, TimestampType.instance, GT, "2025-03-18 12:34:56", LT, "2025-03-18 12:33:56", "2025-03-18 12:35:12"))
         .isInstanceOf(InvalidConstraintDefinitionException.class)
@@ -170,6 +173,8 @@ public class TimeConstraintsTest
     private void evaluate(AbstractType<?> type, ColumnMetadata columnMetadata, Operator operator, String term, String value)
     {
         ColumnConstraints constraint = new ColumnConstraints(of(new Raw(columnIdentifier, operator, term).prepare()));
+        constraint.validate(columnMetadata);
+        // the text that validation gave it must be read as the same value
         constraint.validate(columnMetadata);
 
         constraint.evaluate(type, type.fromString(value));

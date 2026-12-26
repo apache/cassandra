@@ -240,7 +240,8 @@ public class ColumnIdentifier implements IMeasurableMemory, Comparable<ColumnIde
 
     public static String maybeQuote(String text)
     {
-        if (UNQUOTED_IDENTIFIER.matcher(text).matches() && !ReservedKeywords.isReserved(text))
+        // true and false are boolean literals, which aren't among the reserved keywords
+        if (UNQUOTED_IDENTIFIER.matcher(text).matches() && !ReservedKeywords.isReserved(text) && !text.equals("true") && !text.equals("false"))
             return text;
         return '"' + PATTERN_DOUBLE_QUOTE.matcher(text).replaceAll(ESCAPED_DOUBLE_QUOTE) + '"';
     }

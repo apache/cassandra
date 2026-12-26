@@ -26,7 +26,7 @@ import org.apache.cassandra.cql3.Operator;
 public abstract class AbstractFunctionConstraint<T> extends ColumnConstraint<T>
 {
     protected final Operator relationType;
-    protected final String term;
+    protected String term;
 
     public AbstractFunctionConstraint(Operator relationType, String term)
     {
