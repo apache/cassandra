@@ -62,7 +62,7 @@ public class SSTableRewriter extends Transactional.AbstractTransactional impleme
     private final ILifecycleTransaction transaction; // the readers we are rewriting (updated as they are replaced)
     private final List<SSTableReader> preparedForCommit = new ArrayList<>();
 
-    private long currentlyOpenedEarlyAt; // the position (in MiB) in the target file we last (re)opened at
+    private long currentlyOpenedEarlyAt; // the uncompressed byte position in the target file we last reopened or skipped cache at
 
     private final List<SSTableWriter> writers = new ArrayList<>();
     private final boolean keepOriginals; // true if we do not want to obsolete the originals
@@ -166,6 +166,8 @@ public class SSTableRewriter extends Transactional.AbstractTransactional impleme
                     RowIndexEntry index = reader.getPosition(key, SSTableReader.Operator.GE);
                     NativeLibrary.trySkipCache(reader.getFilename(), 0, index == null ? 0 : index.position);
                 }
+                // reset here too, so the cache skip runs once per interval and not for every later partition
+                currentlyOpenedEarlyAt = writer.getFilePointer();
             }
             else
             {
