@@ -30,7 +30,7 @@ import org.apache.cassandra.utils.ByteBufferUtil;
 
 public interface Statement extends Element
 {
-    enum Kind { SELECT, MUTATION, TXN }
+    enum Kind { SELECT, MUTATION, TXN, DCL, USE }
     Kind kind();
 
     default Mutation asMutation()

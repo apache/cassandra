@@ -427,6 +427,18 @@ public interface GuardrailsConfig
     void setVectorTypeEnabled(boolean enabled);
 
     /**
+     * @return Whether granting proxy permission on or proxying as a superuser role is enabled.
+     */
+    boolean getProxySuperuserEnabled();
+
+    /**
+     * Sets whether granting proxy permission on or proxying as a superuser role is enabled.
+     *
+     * @param enabled {@code true} if proxying as a superuser role is enabled, {@code false} otherwise.
+     */
+    void setProxySuperuserEnabled(boolean enabled);
+
+    /**
      * @return The threshold to warn when creating a vector with more dimensions than threshold.
      */
     int getVectorDimensionsWarnThreshold();

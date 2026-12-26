@@ -38,9 +38,9 @@ import org.apache.cassandra.transport.messages.ResultMessage;
 
 public class RevokePermissionsStatement extends PermissionsManagementStatement
 {
-    public RevokePermissionsStatement(Set<Permission> permissions, IResource resource, RoleName grantee)
+    public RevokePermissionsStatement(Set<Permission> permissions, IResource resource, RoleName grantee, boolean isAll)
     {
-        super(permissions, resource, grantee);
+        super(permissions, resource, grantee, isAll);
     }
 
     public ResultMessage execute(ClientState state) throws RequestValidationException, RequestExecutionException
@@ -50,7 +50,7 @@ public class RevokePermissionsStatement extends PermissionsManagementStatement
 
         // We want to warn the client if all the specified permissions have not been revoked and the client did
         // not specify ALL in the query.
-        if (!revoked.equals(permissions) && !permissions.equals(resource.applicablePermissions()))
+        if (!revoked.equals(permissions) && !isAll)
         {
             String permissionsStr = permissions.stream()
                                                .filter(permission -> !revoked.contains(permission))
