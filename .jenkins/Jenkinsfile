@@ -281,6 +281,13 @@ def tasks() {
   def javaVersionsSupported = extractBuildXmlProperty(build_xml, 'java.supported').split(',') as List
   // python dtests run on one JDK only: the requested one, else the default
   def javaVersionPythonDtests = params.jdk?.trim() ?: javaVersionDefault
+  // The python upgrade dtests run on the lowest supported JDK, not the default:
+  // the jar is built for the cell's JDK, but ccm restores the starting version's
+  // JDK (8 for 2.x/3.x) when starting the upgraded node, so a jar built for a
+  // newer JDK dies with UnsupportedClassVersionError and every test fails with
+  // "Node node1 is not running".
+  def javaVersionPythonUpgradeDtests = javaVersionsSupported[0]
+  javaVersionsSupported.each { if ((it as int) < (javaVersionPythonUpgradeDtests as int)) javaVersionPythonUpgradeDtests = it }
 
   // define matrix axes, each step gets its splits once the others are filtered
   def Map matrix_axes = [
@@ -291,7 +298,7 @@ def tasks() {
     step: stepsMap.keySet()
   ]
 
-  def List _axes = addSplits(filterMatrixAxes(getMatrixAxes(matrix_axes), stepsMap, javaVersionDefault, javaVersionPythonDtests), stepsMap)
+  def List _axes = addSplits(filterMatrixAxes(getMatrixAxes(matrix_axes), stepsMap, javaVersionDefault, javaVersionPythonDtests, javaVersionPythonUpgradeDtests), stepsMap)
 
   def Map tasks = [
     jars: [failFast: true],
@@ -310,15 +317,16 @@ def tasks() {
 }
 
 @NonCPS
-def List filterMatrixAxes(List axes, Map stepsMap, javaVersionDefault, javaVersionPythonDtests) {
+def List filterMatrixAxes(List axes, Map stepsMap, javaVersionDefault, javaVersionPythonDtests, javaVersionPythonUpgradeDtests) {
   return axes.findAll { axis ->
     (isArchEnabled(axis['arch'])) && // skip disabled archs
     (isJdkEnabled(axis['jdk'])) && // skip disabled jdks
     (isStageEnabled(axis['step'])) && // skip disabled steps
     !(axis['python'] != pythonDefault && 'cqlsh-test' != axis['step']) && // Use only python 3.8 for all tests but cqlsh-test
     !(axis['cython'] != 'no' && 'cqlsh-test' != axis['step']) && // cython only for cqlsh-test, disable for others
-    !(axis['jdk'] != javaVersionDefault && ('cqlsh-test' == axis['step'] || 'simulator-dtest' == axis['step'] || axis['step'].contains('dtest-upgrade'))) && // run cqlsh-test, simulator-dtest, *dtest-upgrade only with the default jdk
-    !(axis['jdk'] != javaVersionPythonDtests && stepsMap[axis['step']]['python-dtest']) && // python dtests on one jdk, see javaVersionPythonDtests
+    !(axis['jdk'] != javaVersionDefault && ('cqlsh-test' == axis['step'] || 'simulator-dtest' == axis['step'] || 'jvm-dtest-upgrade' == axis['step'])) && // run cqlsh-test, simulator-dtest and jvm-dtest-upgrade only with the default jdk
+    !(axis['jdk'] != javaVersionPythonUpgradeDtests && axis['step'].startsWith('dtest-upgrade')) && // python upgrade dtests only with the lowest supported jdk, see javaVersionPythonUpgradeDtests
+    !(axis['jdk'] != javaVersionPythonDtests && stepsMap[axis['step']]['python-dtest'] && !axis['step'].startsWith('dtest-upgrade')) && // python dtests on one jdk, see javaVersionPythonDtests (upgrade dtests pinned above)
     // run only the build types on non-amd64
     !(axis['arch'] != 'amd64' && !stepsMap.findAll { entry -> 'build' == entry.value.type }.keySet().contains(axis['step']))
   }
