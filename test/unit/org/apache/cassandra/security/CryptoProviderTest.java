@@ -18,9 +18,16 @@
 
 package org.apache.cassandra.security;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.lang.management.ManagementFactory;
+import java.nio.charset.StandardCharsets;
 import java.security.Provider;
 import java.security.Security;
 import java.util.HashMap;
+import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 
 import com.amazon.corretto.crypto.provider.AmazonCorrettoCryptoProvider;
 
@@ -39,6 +46,8 @@ import static com.google.common.collect.ImmutableMap.of;
 import static java.lang.String.format;
 import static org.apache.cassandra.config.CassandraRelevantProperties.CRYPTO_PROVIDER_CLASS_NAME;
 import static org.apache.cassandra.config.CassandraRelevantProperties.FAIL_ON_MISSING_CRYPTO_PROVIDER;
+import static org.apache.cassandra.config.CassandraRelevantProperties.OS_ARCH;
+import static org.apache.cassandra.config.CassandraRelevantProperties.OS_NAME;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TEST_SKIP_CRYPTO_PROVIDER_INSTALLATION;
 import static org.apache.cassandra.security.AbstractCryptoProvider.FAIL_ON_MISSING_PROVIDER_KEY;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -205,14 +214,27 @@ public class CryptoProviderTest
         Provider originalProvider = Security.getProviders()[0];
 
         provider.install();
-        assertTrue(provider.isHealthyInstallation());
-        Provider installedProvider = Security.getProviders()[0];
-        assertEquals(installedProvider.getName(), provider.getProviderName());
+        if (isAccpSupportedPlatform())
+        {
+            assertTrue(provider.isHealthyInstallation());
+            Provider installedProvider = Security.getProviders()[0];
+            assertEquals(installedProvider.getName(), provider.getProviderName());
 
-        provider.uninstall();
-        Provider currentProvider = Security.getProviders()[0];
-        assertNotEquals(currentProvider.getName(), installedProvider.getName());
-        assertEquals(originalProvider.getName(), currentProvider.getName());
+            provider.uninstall();
+            Provider currentProvider = Security.getProviders()[0];
+            assertNotEquals(currentProvider.getName(), installedProvider.getName());
+            assertEquals(originalProvider.getName(), currentProvider.getName());
+        }
+        else
+        {
+            assertFalse(provider.isHealthyInstallation());
+            assertEquals(originalProvider.getName(), Security.getProviders()[0].getName());
+            assertNotInstalledDefaultProvider();
+
+            AbstractCryptoProvider strictProvider = new DefaultCryptoProvider(of(FAIL_ON_MISSING_PROVIDER_KEY, "true"));
+            assertThatExceptionOfType(ConfigurationException.class).isThrownBy(strictProvider::install);
+            assertNotInstalledDefaultProvider();
+        }
     }
 
     @Test
@@ -315,6 +337,18 @@ public class CryptoProviderTest
         AbstractCryptoProvider provider = new DefaultCryptoProvider(new HashMap<>());
         provider.install();
 
+        if (!isAccpSupportedPlatform())
+        {
+            assertEquals(originalProvider.getName(), Security.getProviders()[0].getName());
+            assertEquals(originalProvidersCount, Security.getProviders().length);
+
+            provider.install();
+
+            assertEquals(originalProvider.getName(), Security.getProviders()[0].getName());
+            assertEquals(originalProvidersCount, Security.getProviders().length);
+            return;
+        }
+
         assertEquals(provider.getProviderName(), Security.getProviders()[0].getName());
         assertEquals(originalProvidersCount + 1, Security.getProviders().length);
 
@@ -329,6 +363,104 @@ public class CryptoProviderTest
 
         assertEquals(originalProvider.getName(), Security.getProviders()[0].getName());
         assertEquals(originalProvidersCount, Security.getProviders().length);
+    }
+
+    public static boolean isAccpSupportedPlatform()
+    {
+        String osName = OS_NAME.getString("").toLowerCase(Locale.ROOT);
+        String osArch = OS_ARCH.getString("").toLowerCase(Locale.ROOT);
+        if (osName.startsWith("linux"))
+        {
+            String glibc = detectGlibcVersion();
+            return glibc == null || isVersionAtLeast(glibc, 2, 34);
+        }
+        if (osName.startsWith("mac"))
+        {
+            if (!"aarch64".equals(osArch) && !"arm64".equals(osArch))
+                return false;
+            String osVersion = ManagementFactory.getOperatingSystemMXBean().getVersion();
+            return osVersion == null || osVersion.isEmpty() || isVersionAtLeast(osVersion, 15, 0);
+        }
+        return true;
+    }
+
+    private static String detectGlibcVersion()
+    {
+        String line = readFirstCommandLine("getconf", "GNU_LIBC_VERSION");
+        if (line != null && line.toLowerCase(Locale.ROOT).startsWith("glibc "))
+            return line.substring("glibc ".length()).trim();
+
+        line = readFirstCommandLine("ldd", "--version");
+        if (line != null)
+        {
+            String lower = line.toLowerCase(Locale.ROOT);
+            if (lower.contains("glibc") || lower.contains("gnu libc"))
+            {
+                int lastSpace = line.lastIndexOf(' ');
+                if (lastSpace >= 0 && lastSpace + 1 < line.length())
+                    return line.substring(lastSpace + 1).trim();
+            }
+        }
+        return null;
+    }
+
+    private static String readFirstCommandLine(String... command)
+    {
+        Process process = null;
+        try
+        {
+            process = new ProcessBuilder(command).redirectErrorStream(true).start();
+            if (!process.waitFor(5, TimeUnit.SECONDS))
+            {
+                process.destroyForcibly();
+                return null;
+            }
+            if (process.exitValue() != 0)
+                return null;
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8)))
+            {
+                String line = reader.readLine();
+                return line != null ? line.trim() : null;
+            }
+        }
+        catch (IOException e)
+        {
+            return null;
+        }
+        catch (InterruptedException e)
+        {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+        finally
+        {
+            if (process != null)
+                process.destroyForcibly();
+        }
+    }
+
+    static boolean isVersionAtLeast(String version, int minMajor, int minMinor)
+    {
+        int i = 0;
+        int len = version.length();
+        int major = 0;
+        int majorDigits = 0;
+        while (i < len && Character.isDigit(version.charAt(i)))
+        {
+            major = major * 10 + (version.charAt(i++) - '0');
+            majorDigits++;
+        }
+        if (majorDigits == 0)
+            return true;
+
+        int minor = 0;
+        if (i < len && version.charAt(i) == '.')
+        {
+            i++;
+            while (i < len && Character.isDigit(version.charAt(i)))
+                minor = minor * 10 + (version.charAt(i++) - '0');
+        }
+        return major > minMajor || (major == minMajor && minor >= minMinor);
     }
 
     @Test

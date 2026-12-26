@@ -28,6 +28,8 @@ import com.datastax.driver.core.exceptions.InvalidQueryException;
 import org.junit.Assert;
 import org.junit.Test;
 
+import org.apache.cassandra.config.Config;
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
@@ -35,10 +37,13 @@ import org.apache.cassandra.cql3.functions.FunctionName;
 import org.apache.cassandra.cql3.functions.UDFunction;
 import org.apache.cassandra.db.marshal.CollectionType;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.io.util.DataInputBuffer;
+import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaTestUtil;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.tcm.serialization.Version;
 import org.apache.cassandra.transport.Event.SchemaChange.Change;
 import org.apache.cassandra.transport.Event.SchemaChange.Target;
 import org.apache.cassandra.transport.ProtocolVersion;
@@ -856,6 +861,33 @@ public class UFTest extends CQLTester
 
         assertInvalidThrowMessage("foo bar is broken", InvalidRequestException.class,
                                   "SELECT key, " + fName + "(dval) FROM %s");
+    }
+
+    @Test
+    public void testDeserializeFunctionWithUdfsDisabled() throws Throwable
+    {
+        String name = createJavaFunction("int", "int", "return val;");
+        KeyspaceMetadata ksm = Schema.instance.getKeyspaceMetadata(KEYSPACE);
+        UDFunction original = (UDFunction) ksm.userFunctions.get(parseFunctionName(name)).iterator().next();
+        Assert.assertFalse(original.isBroken());
+        Version version = Version.minCommonSerializationVersion();
+        Config conf = DatabaseDescriptor.getRawConfig();
+        boolean enabled = conf.user_defined_functions_enabled;
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            UDFunction.serializer.serialize(original, out, version);
+            try (DataInputBuffer in = new DataInputBuffer(out.buffer(), false))
+            {
+                conf.user_defined_functions_enabled = false;
+                UDFunction loaded = UDFunction.serializer.deserialize(in, ksm.types, version);
+                Assert.assertTrue(loaded.isBroken());
+                Assert.assertEquals(name + "(int)", loaded.signature());
+            }
+        }
+        finally
+        {
+            conf.user_defined_functions_enabled = enabled;
+        }
     }
 
     @Test
