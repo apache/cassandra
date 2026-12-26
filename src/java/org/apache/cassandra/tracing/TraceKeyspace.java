@@ -21,8 +21,6 @@ import java.net.InetAddress;
 import java.nio.ByteBuffer;
 import java.util.*;
 
-import com.google.common.collect.ImmutableSet;
-
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.cql3.statements.schema.CreateTableStatement;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -68,7 +66,7 @@ public final class TraceKeyspace
 
     public static final String SESSIONS = "sessions";
     public static final String EVENTS = "events";
-    public static final Set<String> TABLE_NAMES = ImmutableSet.of(SESSIONS, EVENTS);
+    public static final Set<String> TABLE_NAMES = SchemaConstants.TRACE_KEYSPACE_TABLE_NAMES;
 
     private static final TableMetadata Sessions =
         parse(SESSIONS,
