@@ -44,7 +44,6 @@
 
     <!-- These are referenced in build.xml, so need to be propagated from there -->
     <asm.version>@asm.version@</asm.version>
-    <jamm.version>@jamm.version@</jamm.version>
     <allocation-instrumenter.version>@allocation-instrumenter.version@</allocation-instrumenter.version>
     <ecj.version>@ecj.version@</ecj.version>
     <jacoco.version>@jacoco.version@</jacoco.version>
@@ -481,9 +480,9 @@
         <version>1.0.6</version>
       </dependency>
       <dependency>
-        <groupId>com.github.jbellis</groupId>
-        <artifactId>jamm</artifactId>
-        <version>${jamm.version}</version>
+        <groupId>org.apache.cassandra</groupId>
+        <artifactId>cassandra-jamm</artifactId>
+        <version>@version@</version>
       </dependency>
       <dependency>
         <groupId>tools.profiler</groupId>

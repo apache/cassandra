@@ -31,9 +31,6 @@
 -XX:+UseZGC
 -XX:+ZGenerational
 
-# Temporary workaround for jamm's incorrect default CompressedOops; if you're using ZGC this needs to be set
--XX:-UseCompressedOops
-
 # Blanket enabling of all the THP / large pages available in the env
 # -XX:+UseLargePages
 
@@ -90,6 +87,7 @@
 --add-exports java.base/java.lang.ref=ALL-UNNAMED
 --add-exports java.base/jdk.internal.misc=ALL-UNNAMED
 --add-exports java.management.rmi/com.sun.jmx.remote.internal.rmi=ALL-UNNAMED
+--add-exports java.management/com.sun.jmx.remote.security=ALL-UNNAMED
 --add-exports java.rmi/sun.rmi.registry=ALL-UNNAMED
 --add-exports java.rmi/sun.rmi.server=ALL-UNNAMED
 --add-exports java.sql/java.sql=ALL-UNNAMED
@@ -147,6 +145,7 @@
 
 
 # Need to explicitly allow security manager on JDK21; deprecated for removal
+# Used by the securitymanager UDF sandbox. The launch scripts omit this option on Java 24 and later.
 -Djava.security.manager=allow
 
 # The newline in the end of file is intentional

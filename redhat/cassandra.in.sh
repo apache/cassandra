@@ -84,7 +84,9 @@ if [ -f "$CASSANDRA_HOME"/lib/jsr223/scala/scala-compiler.jar ] ; then
 fi
 
 # set JVM javaagent opts to avoid warnings/errors
-JAVA_AGENT="$JAVA_AGENT -javaagent:$CASSANDRA_HOME/lib/jamm-0.4.0.jar"
+for jamm_jar in "$CASSANDRA_HOME"/lib/cassandra-jamm-*.jar; do
+    JAVA_AGENT="$JAVA_AGENT -javaagent:$jamm_jar"
+done
 
 # Added sigar-bin to the java.library.path CASSANDRA-7838
 JAVA_OPTS="$JAVA_OPTS:-Djava.library.path=$CASSANDRA_HOME/lib/sigar-bin"
@@ -126,8 +128,18 @@ fi
 java_versions_supported=(11 17 21)
 java_version_string=$(IFS=" "; echo "${java_versions_supported[*]}")
 
-# Determine the sort of JVM we'll be running on.
-JAVA_VERSION=$(java -version 2>&1 | grep '[openjdk|java] version' | cut -d '"' -f2 | cut -d '.' -f1)
+# Determine the major version of the selected JVM
+JAVA_VERSION_OUTPUT=$("$JAVA" -version 2>&1)
+JAVA_VERSION=$(printf '%s\n' "$JAVA_VERSION_OUTPUT" \
+               | grep -E '^(openjdk|java) version "' | head -n 1 \
+               | cut -d '"' -f2 | sed -e 's/^1\.//' -e 's/[^0-9].*$//')
+case "$JAVA_VERSION" in
+  ''|*[!0-9]*)
+    echo "Unable to determine the Java version of $JAVA from the output of $JAVA -version:" >&2
+    printf '%s\n' "$JAVA_VERSION_OUTPUT" >&2
+    exit 1
+    ;;
+esac
 
 supported=0
 for version in "${java_versions_supported[@]}"; do
@@ -161,6 +173,10 @@ fi
 
 for opt in `grep "^-" $JVM_OPTS_FILE` `grep "^-" $JVM_DEP_OPTS_FILE`
 do
+  # Java 24 and later use the jvm21 options but refuse to start with this one
+  if [ "$opt" = "-Djava.security.manager=allow" ] && [ "$JAVA_VERSION" -ge 24 ]; then
+    continue
+  fi
   JVM_OPTS="$JVM_OPTS $opt"
 done
 

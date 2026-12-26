@@ -24,6 +24,9 @@ import java.util.Set;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import org.apache.cassandra.audit.AuditLogContext;
 import org.apache.cassandra.audit.AuditLogEntryType;
 import org.apache.cassandra.auth.FunctionResource;
@@ -36,13 +39,16 @@ import org.apache.cassandra.cql3.functions.FunctionName;
 import org.apache.cassandra.cql3.functions.UDFunction;
 import org.apache.cassandra.cql3.functions.UserFunction;
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.schema.Diff;
 import org.apache.cassandra.schema.KeyspaceMetadata;
+import org.apache.cassandra.schema.KeyspaceMetadata.KeyspaceDiff;
 import org.apache.cassandra.schema.Keyspaces;
 import org.apache.cassandra.schema.Keyspaces.KeyspacesDiff;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.UserFunctions.FunctionsDiff;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.tcm.ClusterMetadata;
+import org.apache.cassandra.tcm.log.LocalLog;
 import org.apache.cassandra.tcm.serialization.Version;
 import org.apache.cassandra.transport.Event.SchemaChange;
 import org.apache.cassandra.transport.Event.SchemaChange.Change;
@@ -52,6 +58,8 @@ import static java.util.stream.Collectors.toList;
 
 public final class CreateFunctionStatement extends AlterSchemaStatement
 {
+    private static final Logger logger = LoggerFactory.getLogger(CreateFunctionStatement.class);
+
     private final String functionName;
     private final List<ColumnIdentifier> argumentNames;
     private final List<CQL3Type.Raw> rawArgumentTypes;
@@ -97,7 +105,9 @@ public final class CreateFunctionStatement extends AlterSchemaStatement
         if (ifNotExists && orReplace)
             throw ire("Cannot use both 'OR REPLACE' and 'IF NOT EXISTS' directives");
 
-        UDFunction.assertUdfsEnabled(language);
+        boolean executingCommitted = LocalLog.isExecutingCommitted();
+        if (!executingCommitted)
+            UDFunction.assertUdfsEnabled(language);
 
         if (!FunctionName.isNameValid(functionName))
             throw ire("Function name '%s' is invalid", functionName);
@@ -124,16 +134,8 @@ public final class CreateFunctionStatement extends AlterSchemaStatement
                             .collect(toList());
         AbstractType<?> returnType = rawReturnType.prepare(keyspaceName, keyspace.types).getType().udfType();
 
-        UDFunction function =
-            UDFunction.create(new FunctionName(keyspaceName, functionName),
-                              argumentNames,
-                              argumentTypes,
-                              returnType,
-                              calledOnNullInput,
-                              language,
-                              body);
-
-        UserFunction existingFunction = keyspace.userFunctions.find(function.name(), argumentTypes).orElse(null);
+        FunctionName name = new FunctionName(keyspaceName, functionName);
+        UserFunction existingFunction = keyspace.userFunctions.find(name, argumentTypes).orElse(null);
         if (null != existingFunction)
         {
             if (existingFunction.isAggregate())
@@ -163,6 +165,11 @@ public final class CreateFunctionStatement extends AlterSchemaStatement
             // TODO: update dependent aggregates
         }
 
+        // keep following the metadata log if this node cannot compile a committed function
+        UDFunction function = executingCommitted
+                              ? UDFunction.tryCreate(name, argumentNames, argumentTypes, returnType, calledOnNullInput, language, body)
+                              : UDFunction.create(name, argumentNames, argumentTypes, returnType, calledOnNullInput, language, body);
+
         return schema.withAddedOrUpdated(keyspace.withSwapped(keyspace.userFunctions.withAddedOrUpdated(function)));
     }
 
@@ -179,6 +186,37 @@ public final class CreateFunctionStatement extends AlterSchemaStatement
                                 keyspaceName,
                                 functionName,
                                 rawArgumentTypes.stream().map(CQL3Type.Raw::toString).collect(toList()));
+    }
+
+    @Override
+    Set<String> clientWarnings(KeyspacesDiff diff)
+    {
+        Set<String> warnings = new HashSet<>();
+        for (KeyspaceDiff keyspaceDiff : diff.altered)
+        {
+            if (!keyspaceDiff.after.name.equals(keyspaceName))
+                continue;
+            FunctionsDiff<UDFunction> udfsDiff = keyspaceDiff.udfs;
+            for (UserFunction function : udfsDiff.created)
+                addSandboxWarning(function, warnings);
+            for (Diff.Altered<UDFunction> altered : udfsDiff.altered)
+                addSandboxWarning(altered.after, warnings);
+        }
+        return warnings;
+    }
+
+    private void addSandboxWarning(UserFunction function, Set<String> warnings)
+    {
+        if (!(function instanceof UDFunction) || !function.name().name.equals(functionName))
+            return;
+        UDFunction udf = (UDFunction) function;
+        Set<String> errors = udf.bytecodeSandboxErrors();
+        if (errors.isEmpty())
+            return;
+        String warning = String.format("Function %s would be rejected by the bytecode UDF sandbox used on Java 24 and later: %s",
+                                       udf.signature(), errors);
+        logger.warn(warning);
+        warnings.add(warning);
     }
 
     public void authorize(ClientState client)

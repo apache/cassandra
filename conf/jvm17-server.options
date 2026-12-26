@@ -125,4 +125,8 @@
 -Dio.netty.allocator.useCacheForAllThreads=true
 -Dio.netty.allocator.maxOrder=11
 
+# Java 18 to 20 use this file and need this to allow the security manager
+# Used by the securitymanager UDF sandbox. The launch scripts omit this option on Java 24 and later.
+-Djava.security.manager=allow
+
 # The newline in the end of file is intentional
