@@ -2023,7 +2023,8 @@ class ImportConversion(object):
         def convert_datetime(val, **_):
             try:
                 dtval = datetime.datetime.strptime(val, self.date_time_format)
-                return dtval.timestamp() * 1000
+                # integer arithmetic: float seconds * 1000 can land just off the millisecond and be truncated
+                return int(dtval.replace(microsecond=0).timestamp()) * 1000 + dtval.microsecond // 1000
             except ValueError:
                 pass  # if it's not in the default format we try CQL formats
 
@@ -2045,7 +2046,7 @@ class ImportConversion(object):
                                     0, 1, -1))  # day of week, day of year, dst-flag
 
             # convert sub-seconds (a number between 1 and 6 digits) to milliseconds
-            milliseconds = 0 if not m.group(7) else int(m.group(7)) * pow(10, 3 - len(m.group(7)))
+            milliseconds = 0 if not m.group(7) else int(m.group(7).ljust(3, '0')[:3])
 
             if m.group(8):
                 offset = (int(m.group(9)) * 3600 + int(m.group(10)) * 60) * int(m.group(8) + '1')
