@@ -99,11 +99,17 @@ public class SSLFactoryTest
     @Test
     public void getSslContext_JdkSsl() throws IOException
     {
-        EncryptionOptions options = addKeystoreOptions(encryptionOptions);
+        // The default cipher suite (TLS_RSA_WITH_AES_128_CBC_SHA, set in setup()) is a
+        // RSA key-exchange suite; JDKs with TLS_RSA_* in jdk.tls.disabledAlgorithms
+        // (e.g. Ubuntu's 8u492/11.0.31) do not offer it, so the JDK provider would
+        // filter it out and no cipher would be left.  Use a modern ECDHE suite
+        // (the same one getSslContext_ParamChanges uses) for the JDK-provider path.
+        EncryptionOptions options = addKeystoreOptions(encryptionOptions)
+                                    .withCipherSuites("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256");
         SslContext sslContext = SSLFactory.getOrCreateSslContext(options, true, SSLFactory.SocketType.CLIENT, false);
         Assert.assertNotNull(sslContext);
         Assert.assertTrue(sslContext instanceof JdkSslContext);
-        Assert.assertEquals(encryptionOptions.cipher_suites, sslContext.cipherSuites());
+        Assert.assertEquals(options.cipher_suites, sslContext.cipherSuites());
     }
 
     private ServerEncryptionOptions addKeystoreOptions(ServerEncryptionOptions options)
