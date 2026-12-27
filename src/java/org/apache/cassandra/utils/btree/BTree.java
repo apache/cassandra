@@ -3295,6 +3295,19 @@ public class BTree
             return this;
         }
 
+        @VisibleForTesting
+        public boolean validateEmpty()
+        {
+            LeafOrBranchBuilder cur = leaf();
+            boolean hasOnlyNulls = true;
+            while (hasOnlyNulls && cur != null)
+            {
+                hasOnlyNulls = hasOnlyNulls(cur.buffer) && hasOnlyNulls(cur.savedBuffer) && cur.savedNextKey == null;
+                cur = cur.parent;
+            }
+            return hasOnlyNulls;
+        }
+
         /**
          * Clear any references we might still retain, to avoid holding onto memory.
          */
@@ -3348,6 +3361,19 @@ public class BTree
             Arrays.fill(array, 0, i, null);
             Arrays.fill(array, MAX_KEYS, MAX_KEYS + i + 1, null);
         }
+
+        protected static boolean hasOnlyNulls(Object[] buffer)
+        {
+            if (buffer == null)
+                return true;
+
+            for (int i = 0 ; i < buffer.length ; ++i)
+            {
+                if (buffer[i] != null)
+                    return false;
+            }
+            return true;
+        }
     }
 
     /**
@@ -3398,31 +3424,6 @@ public class BTree
                 pool = null;
             }
         }
-
-        public boolean validateEmpty()
-        {
-            LeafOrBranchBuilder cur = leaf();
-            boolean hasOnlyNulls = true;
-            while (hasOnlyNulls && cur != null)
-            {
-                hasOnlyNulls = hasOnlyNulls(cur.buffer) && hasOnlyNulls(cur.savedBuffer) && cur.savedNextKey == null;
-                cur = cur.parent;
-            }
-            return hasOnlyNulls;
-        }
-
-        private static boolean hasOnlyNulls(Object[] buffer)
-        {
-            if (buffer == null)
-                return true;
-
-            for (int i = 0 ; i < buffer.length ; ++i)
-            {
-                if (buffer[i] != null)
-                    return false;
-            }
-            return true;
-        }
     }
 
     /**
@@ -3439,7 +3440,7 @@ public class BTree
      * Searches within both trees to accelerate the process of modification, instead of performing a simple
      * iteration over the new tree.
      */
-    private static class Updater<Compare, Existing extends Compare, Insert extends Compare> extends AbstractFastBuilder implements AutoCloseable
+    static class Updater<Compare, Existing extends Compare, Insert extends Compare> extends AbstractFastBuilder implements AutoCloseable
     {
         static final TinyThreadLocalPool<Updater> POOL = new TinyThreadLocalPool<>();
         TinyThreadLocalPool.TinyPool<Updater> pool;
@@ -3486,6 +3487,17 @@ public class BTree
                 updateF.onAllocatedOnHeap(allocated);
 
             return result;
+        }
+
+        @VisibleForTesting
+        @Override
+        public boolean validateEmpty()
+        {
+            return super.validateEmpty()
+                   && comparator == null
+                   && updateF == null
+                   && insert.leaf == null
+                   && hasOnlyNulls(insert.nodes);
         }
 
         /**

@@ -17,7 +17,6 @@
  */
 package org.apache.cassandra.utils.btree;
 
-import java.lang.ref.WeakReference;
 import java.util.*;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -25,6 +24,8 @@ import com.google.common.collect.Iterables;
 import org.junit.Test;
 
 import org.junit.Assert;
+
+import org.apache.cassandra.utils.BulkIterator;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.BTREE_BRANCH_SHIFT;
 import static org.junit.Assert.*;
@@ -78,35 +79,29 @@ public class BTreeTest
     private static final Comparator<Integer> CMP = Integer::compare;
 
     @Test
-    public void testUpdaterDoesNotRetainUpdateFunction()
+    public void testUpdaterResetClearsReferences()
     {
-        WeakReference<UpdateFunction<Integer, Integer>> ref = updateWithUnreferencedFunction();
-        for (int i = 0 ; i < 10 && ref.get() != null ; i++)
-            System.gc();
-        assertNull("pooled BTree.Updater still references the last UpdateFunction", ref.get());
-    }
-
-    // separate method so no local variable keeps the UpdateFunction reachable
-    private static WeakReference<UpdateFunction<Integer, Integer>> updateWithUnreferencedFunction()
-    {
+        // @formatter:off
         UpdateFunction<Integer, Integer> updateF = new UpdateFunction<Integer, Integer>()
         {
-            public Integer insert(Integer insert)
-            {
-                return insert;
-            }
-
-            public Integer merge(Integer replacing, Integer update)
-            {
-                return update;
-            }
-
-            public void onAllocatedOnHeap(long heapSize)
-            {
-            }
+            public Integer insert(Integer insert) { return insert; }
+            public Integer merge(Integer replacing, Integer update) { return update; }
+            public void onAllocatedOnHeap(long heapSize) { }
         };
-        BTree.update(BTree.build(seq(100)), BTree.build(seq(100, 2)), CMP, updateF);
-        return new WeakReference<>(updateF);
+        // @formatter:on
+
+        // neither tree is a leaf and the updateF is not a Simple function. This will be updated through
+        // the pooled Updater
+        BTree.update(BTree.build(BulkIterator.of(seq(100).iterator()), 100, UpdateFunction.noOp()),
+                     BTree.build(BulkIterator.of(seq(100, 2).iterator()), 50, UpdateFunction.noOp()),
+                     CMP, updateF);
+
+        try (BTree.Updater<Integer, Integer, Integer> updater = BTree.Updater.get())
+        {
+            assertNull("pooled Updater retained its UpdateFunction", updater.updateF);
+            assertNull("pooled Updater retained its comparator", updater.comparator);
+            assertTrue("pooled Updater retained references after reset", updater.validateEmpty());
+        }
     }
 
     @Test
