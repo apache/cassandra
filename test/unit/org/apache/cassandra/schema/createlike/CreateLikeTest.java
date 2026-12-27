@@ -55,6 +55,7 @@ import org.apache.cassandra.schema.Indexes;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableParams;
+import org.apache.cassandra.service.consensus.TransactionalMode;
 import org.apache.cassandra.service.reads.SpeculativeRetryPolicy;
 import org.apache.cassandra.service.reads.repair.ReadRepairStrategy;
 import org.apache.cassandra.utils.TimeUUID;
@@ -589,6 +590,37 @@ public class CreateLikeTest extends CQLTester
                                   "CREATE TABLE system.local_clone LIKE system.local ;");
         assertInvalidThrowMessage("System keyspace 'system_views' is not user-modifiable", InvalidRequestException.class,
                                   "CREATE TABLE system_views.newtb LIKE system_views.snapshots ;");
+    }
+
+    @Test
+    public void testAccordDisabled() throws Throwable
+    {
+        String sourceTb = createTable(sourceKs, "CREATE TABLE %s (a int PRIMARY KEY, b int) WITH transactional_mode = 'full'");
+        DatabaseDescriptor.setAccordTransactionsEnabled(false);
+        try
+        {
+            assertInvalidThrowMessage("Cannot create table " + targetKs + ".newtb with transactional mode full with accord.enabled set to false",
+                                      InvalidRequestException.class,
+                                      "CREATE TABLE " + targetKs + ".newtb LIKE " + sourceKs + '.' + sourceTb);
+            String targetTb = createTableLike("CREATE TABLE %s LIKE %s WITH transactional_mode = 'off'", sourceTb, sourceKs, targetKs);
+            assertEquals(TransactionalMode.off, getTableMetadata(targetKs, targetTb).params.transactionalMode);
+        }
+        finally
+        {
+            DatabaseDescriptor.setAccordTransactionsEnabled(true);
+        }
+    }
+
+    @Test
+    public void testCopyTableInTransactionalMigration() throws Throwable
+    {
+        String sourceTb = createTable(sourceKs, "CREATE TABLE %s (a int PRIMARY KEY, b int)");
+        alterTable("ALTER TABLE " + sourceKs + '.' + sourceTb + " WITH transactional_mode = 'full'");
+        assertInvalidThrowMessage("Cannot set transactional migration on new tables (" + targetKs + ".newtb), off",
+                                  InvalidRequestException.class,
+                                  "CREATE TABLE " + targetKs + ".newtb LIKE " + sourceKs + '.' + sourceTb);
+        String targetTb = createTableLike("CREATE TABLE %s LIKE %s WITH transactional_migration_from = 'none'", sourceTb, sourceKs, targetKs);
+        assertEquals(TransactionalMode.full, getTableMetadata(targetKs, targetTb).params.transactionalMode);
     }
 
     @Test
