@@ -423,8 +423,13 @@ public class DatabaseDescriptorTest
         int previousSize = DatabaseDescriptor.getRepairSessionSpaceInMiB();
         try
         {
-            Assert.assertEquals((Runtime.getRuntime().maxMemory() / (1024 * 1024) / 16),
-                                DatabaseDescriptor.getRepairSessionSpaceInMiB());
+            // The default is computed once, at daemonInitialization(), from the heap
+            // size then; maxMemory() is not stable across a run on some JDKs (on JDK 8
+            // it drifts by tens of MiB as the heap grows/shrinks), so the stored value
+            // can legitimately differ from a fresh computation.  Only check the stored
+            // value is within a small tolerance of it.
+            int expectedDefault = (int) (Runtime.getRuntime().maxMemory() / (1024 * 1024) / 16);
+            Assert.assertEquals(expectedDefault, DatabaseDescriptor.getRepairSessionSpaceInMiB(), 4);
 
             int targetSize = (int) (Runtime.getRuntime().maxMemory() / (1024 * 1024) / 4) + 1;
 
