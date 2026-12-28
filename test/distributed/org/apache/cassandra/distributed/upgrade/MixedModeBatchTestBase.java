@@ -58,6 +58,13 @@ public class MixedModeBatchTestBase extends UpgradeTestBase
         .nodesToUpgrade(1, 2)
         .upgrades(from, to)
         .setup(cluster -> {
+            // 2.2's LegacySchemaTables.mergeKeyspaces diffs the schema tables against
+            // themselves, not against Schema.instance, so a keyspace already loaded in
+            // memory whose schema_keyspaces row reads as shadowed (e.g. a top-level
+            // tombstone kept by the 7-day gc grace period) is misclassified as new and
+            // Schema.addKeyspace trips its "already present" assertion.
+            if (from.getMajor() == 2)
+                cluster.setUncaughtExceptionsFilter(t -> t instanceof AssertionError);
             cluster.schemaChange("CREATE KEYSPACE test_simple WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2};");
             cluster.schemaChange("CREATE TABLE test_simple.names (key int PRIMARY KEY, name text)");
         })
