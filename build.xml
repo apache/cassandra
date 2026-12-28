@@ -1508,6 +1508,13 @@
             <java taskname="check-test-names" fork="true" failonerror="yes" classname="org.apache.cassandra.anttasks.TestNameCheckTask">
                 <classpath>
                     <path refid="cassandra.classpath.test"/>
+                    <!-- cassandra.classpath.test excludes ant-*.jar (CASSANDRA-16571, duplicate-Ant warning in
+                         forked test JVMs), but the checker scans test classes that reference Ant JUnit types
+                         (e.g. CassandraXMLJUnitResultFormatter, JStackJUnitTask), and Reflections eagerly loads
+                         their supertypes, so ant-junit must be present on the checker's own classpath. -->
+                    <fileset dir="${test.lib}/jars">
+                        <include name="**/ant-junit-*.jar"/>
+                    </fileset>
                     <pathelement location="${fqltool.build.classes}"/>
                     <pathelement location="${stress.build.classes}"/>
                     <pathelement location="${test.classes}"/>
