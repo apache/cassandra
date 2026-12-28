@@ -436,6 +436,12 @@ See also: xref:cassandra:developing/cql/security.adoc#grant-permission[`GRANT PE
 xref:cassandra:developing/cql/security.adoc#grant-all[`GRANT ALL`] and
 xref:cassandra:developing/cql/security.adoc#revoke-permission[`REVOKE PERMISSION`].
 
+=== Proxy Execution
+
+Roles with the `PROXY` permission can execute requests as another role. See
+xref:cassandra:developing/cql/security.adoc#proxy-permission[`PROXY` Permission]
+for permission rules and the `proxy_superuser_enabled` guardrail.
+
 == Password generation and validation
 
 If you are interested into the application of a certain security policy for password strength for

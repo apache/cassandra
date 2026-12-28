@@ -2836,6 +2836,10 @@ max_security_label_length: 48
 # compressed by dictionary compressor and training_min_frequency is set to 0m (the default when unset).
 #unset_training_min_frequency_enabled: true
 
+# Whether granting PROXY permission on or proxying as a superuser role is allowed.
+# Disabled by default to prevent accidental privilege escalation.
+#proxy_superuser_enabled: false
+
 # Minimum client driver versions. Connections from drivers whose version is below
 # the configured minimum will be warned or rejected. Connections that do not report
 # a driver name or version are considered valid unless 'unset' config entry is specified.

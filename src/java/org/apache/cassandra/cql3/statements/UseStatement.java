@@ -33,6 +33,7 @@ import org.apache.cassandra.service.QueryState;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.transport.messages.ResultMessage;
 
+import static org.apache.cassandra.cql3.statements.RequestValidations.checkFalse;
 import static org.apache.cassandra.cql3.statements.RequestValidations.checkTrue;
 
 public class UseStatement extends CQLStatement.Raw implements CQLStatement
@@ -58,6 +59,7 @@ public class UseStatement extends CQLStatement.Raw implements CQLStatement
     public void validate(ClientState state) throws InvalidRequestException
     {
         checkTrue(DatabaseDescriptor.getUseStatementsEnabled(), "USE statements prohibited. (see use_statements_enabled in cassandra.yaml)");
+        checkFalse(state.isProxied(), "USE is not supported with proxy execution, use fully qualified names instead!");
     }
 
     @Override

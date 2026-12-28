@@ -865,6 +865,16 @@ public interface GuardrailsMBean
     boolean getVectorTypeEnabled();
 
     /**
+     * @param enabled {@code true} if proxying as a superuser role is enabled.
+     */
+    void setProxySuperuserEnabled(boolean enabled);
+
+    /**
+     * @return {@code true} if proxying as a superuser role is enabled.
+     */
+    boolean getProxySuperuserEnabled();
+
+    /**
      * @return The threshold to warn when local data disk usage percentage exceeds that threshold.
      * Allowed values are in the range {@code [1, 100]}, and -1 means disabled.
      */

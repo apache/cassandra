@@ -18,9 +18,14 @@
 
 package org.apache.cassandra.audit;
 
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
 
 import com.google.common.collect.ImmutableMap;
+import com.google.common.net.InetAddresses;
 
 import org.junit.Before;
 import org.junit.BeforeClass;
@@ -28,6 +33,7 @@ import org.junit.Test;
 
 import org.apache.cassandra.auth.AuthenticatedUser;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.diag.DiagnosticEventService;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.QueryState;
 
@@ -89,5 +95,91 @@ public class AuditLogEntryTest
                                                          "source=/127.0.0.1 port=9999 timestamp=\\d+ " +
                                                          "type=LOGIN_SUCCESS category=AUTH " +
                                                          "operation=LOGIN SUCCESSFUL identity=cassandra_user_identity");
+    }
+
+    @Test
+    public void testProxiedEntryRecordsAuthenticatedUserAndTarget()
+    {
+        AuthenticatedUser proxy = mock(AuthenticatedUser.class);
+        when(proxy.getName()).thenReturn("proxy_svc");
+        when(proxy.getMetadata()).thenReturn(ImmutableMap.of(METADATA_IDENTITY_KEY, "proxy_identity"));
+        AuthenticatedUser target = mock(AuthenticatedUser.class);
+        when(target.getName()).thenReturn("alice");
+
+        ClientState clientState = mock(ClientState.class);
+        when(clientState.isProxied()).thenReturn(true);
+        when(clientState.getProxiedBy()).thenReturn(proxy);
+        when(clientState.getUser()).thenReturn(target);
+        when(clientState.getProxiedRemoteAddress()).thenReturn(new InetSocketAddress(InetAddresses.forString("10.20.30.5"), 0));
+        QueryState queryState = mock(QueryState.class);
+        when(queryState.getClientState()).thenReturn(clientState);
+
+        AuditLogEntry proxied = new AuditLogEntry.Builder(queryState).setType(AuditLogEntryType.SELECT).build();
+
+        assertThat(proxied.getUser()).isEqualTo("proxy_svc");
+        assertThat(proxied.getExecutedAs()).isEqualTo("alice");
+        assertThat(proxied.getExecutedAsSource()).isEqualTo(InetAddresses.forString("10.20.30.5"));
+        assertThat(proxied.getLogString()).startsWith("user:proxy_svc|executed_as:alice|host:");
+        assertThat(proxied.getLogString()).contains("|executed_as_source:10.20.30.5|");
+        assertThat(proxied.getLogString()).contains(METADATA_IDENTITY_KEY + ":proxy_identity");
+        AuditLogEntry copied = new AuditLogEntry.Builder(proxied).build();
+        assertThat(copied.getExecutedAs()).isEqualTo("alice");
+        assertThat(copied.getExecutedAsSource()).isEqualTo(InetAddresses.forString("10.20.30.5"));
+    }
+
+    @Test
+    public void testNonProxiedEntryHasNoExecutedAs()
+    {
+        assertThat(entry.getExecutedAs()).isNull();
+        assertThat(entry.getExecutedAsSource()).isNull();
+        assertThat(entry.getLogString()).doesNotContain("executed_as");
+    }
+
+    @Test
+    public void testAuditEventToMapIncludesExecutedAsOnlyWhenProxied()
+    {
+        boolean prev = DatabaseDescriptor.diagnosticEventsEnabled();
+        DatabaseDescriptor.setDiagnosticEventsEnabled(true);
+        List<AuditEvent> events = new ArrayList<>();
+        Consumer<AuditEvent> listener = events::add;
+        DiagnosticEventService.instance().subscribe(AuditEvent.class, listener);
+        try
+        {
+            InetAddress clientIp = InetAddresses.forString("10.20.30.5");
+            AuditEvent.create(new AuditLogEntry.Builder(AuditLogEntryType.SELECT)
+                              .setUser("proxy_svc")
+                              .setExecutedAs("alice")
+                              .setExecutedAsSource(clientIp)
+                              .build());
+            AuditEvent.create(new AuditLogEntry.Builder(AuditLogEntryType.SELECT)
+                              .setUser("alice")
+                              .build());
+
+            assertThat(events).hasSize(2);
+            assertThat(events.get(0).toMap()).containsEntry("user", "proxy_svc")
+                                             .containsEntry("executed_as", "alice")
+                                             .containsEntry("executed_as_source", "10.20.30.5");
+            assertThat(events.get(1).toMap()).containsEntry("user", "alice")
+                                             .doesNotContainKey("executed_as")
+                                             .doesNotContainKey("executed_as_source");
+        }
+        finally
+        {
+            DiagnosticEventService.instance().unsubscribe(AuditEvent.class, listener);
+            DatabaseDescriptor.setDiagnosticEventsEnabled(prev);
+        }
+    }
+
+    @Test
+    public void testGetLogStringEscapesSeparatorsAndControlChars()
+    {
+        AuditLogEntry forged = new AuditLogEntry.Builder(AuditLogEntryType.UNAUTHORIZED_ATTEMPT)
+                               .setUser("proxy_svc")
+                               .setExecutedAs("alice|type:LOGIN_SUCCESS\nuser:cassandra")
+                               .build();
+
+        String log = forged.getLogString();
+        assertThat(log).startsWith("user:proxy_svc|executed_as:alice\\|type\\:LOGIN_SUCCESS\\nuser\\:cassandra|host:");
+        assertThat(log).doesNotContain("\n");
     }
 }

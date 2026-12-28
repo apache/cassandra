@@ -60,11 +60,24 @@ public enum Permission
 
     UNMASK, // required to see masked data
 
-    SELECT_MASKED; // required for SELECT on a table with restictions on masked columns
+    SELECT_MASKED, // required for SELECT on a table with restictions on masked columns
 
-    public static final Set<Permission> ALL =
-            Sets.immutableEnumSet(EnumSet.range(Permission.CREATE, Permission.SELECT_MASKED));
+    PROXY; // required to execute requests on behalf of another role
+
+    public static final Set<Permission> ALL = Sets.immutableEnumSet(EnumSet.allOf(Permission.class));
     public static final Set<Permission> NONE = ImmutableSet.of();
+
+    /**
+     * Permissions that must be granted explicitly by name and are excluded from {@code GRANT ALL}
+     * and automatic creator grants (e.g. {@code CREATE ROLE}). They remain included in
+     * {@code LIST ALL} and {@code REVOKE ALL}.
+     */
+    public static final Set<Permission> EXPLICIT_GRANT_ONLY = Sets.immutableEnumSet(EnumSet.of(Permission.PROXY));
+
+    /**
+     * Permissions granted by {@code GRANT ALL} (further filtered by {@link IResource#applicablePermissions()}).
+     */
+    public static final Set<Permission> ALL_FOR_GRANT = Sets.immutableEnumSet(Sets.difference(ALL, EXPLICIT_GRANT_ONLY));
 
     /**
      * Set of Permissions which may never be granted on any system keyspace, or table in a system keyspace, to any role.
