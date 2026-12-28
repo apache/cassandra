@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -47,6 +48,7 @@ import com.google.common.collect.Sets;
 import com.google.common.net.InetAddresses;
 
 import org.junit.AfterClass;
+import org.junit.Assert;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -287,12 +289,20 @@ public class AuthorizationStatefulTest extends CQLTester
         return rs.nextBoolean() ? state.loginRolesGen.next(rs) : null;
     }
 
-    private static String delegatedLabel(@Nullable String caller, String cql)
+    private static String pickProxyTarget(RandomSource rs, State state, @Nullable String caller)
     {
-        return caller == null ? cql : String.format("Delegated (%s): %s", caller, cql);
+        return caller != null && rs.nextBoolean() ? state.rolesGen.next(rs) : null;
     }
 
-    private void runAs(@Nullable String caller, Runnable action)
+    private static String delegatedLabel(@Nullable String caller, @Nullable String proxyTarget, String cql)
+    {
+        if (caller == null)
+            return cql;
+        String who = proxyTarget == null ? caller : caller + " -> " + proxyTarget;
+        return String.format("Delegated (%s): %s", who, cql);
+    }
+
+    private void runAs(AuthModel model, @Nullable String caller, @Nullable String proxyTarget, String cql, Consumer<String> action)
     {
         try
         {
@@ -300,7 +310,18 @@ public class AuthorizationStatefulTest extends CQLTester
                 useUser(caller, PASSWORD);
             else
                 useSuperUser();
-            action.run();
+
+            if (proxyTarget != null)
+            {
+                Assert.assertNotNull(caller);
+                if (!model.canProxy(caller, proxyTarget))
+                {
+                    assertProxyRefused(model, caller, proxyTarget, new SimpleStatement(cql), model.isBlockedBySuperuserGuardrail(caller, proxyTarget));
+                    return;
+                }
+            }
+            String effectiveUser = proxyTarget != null ? proxyTarget : caller;
+            action.accept(effectiveUser);
         }
         finally
         {
@@ -323,22 +344,24 @@ public class AuthorizationStatefulTest extends CQLTester
         String role = state.rolesGen.next(rs);
         String grantee = state.rolesGen.next(rs);
         String caller = pickCaller(rs, state);
+        String proxyTarget = pickProxyTarget(rs, state, caller);
         RoleMembership stmt = grant ? RoleMembership.grant(role, grantee)
                                     : RoleMembership.revoke(role, grantee);
 
-        return new Property.SimpleCommand<>(delegatedLabel(caller, stmt.toCQL()), s -> {
-            boolean authorized = caller == null || s.model.hasPermission(caller, Permission.AUTHORIZE, RoleResource.role(role));
-            boolean legal = grant ? s.model.roles.isLegalGrant(grantee, role)
-                                  : s.model.roles.isLegalRevoke(grantee, role);
+        return new Property.SimpleCommand<>(delegatedLabel(caller, proxyTarget, stmt.toCQL()), s -> {
+            runAs(s.model, caller, proxyTarget, stmt.toCQL(), effectiveUser -> {
+                boolean authorized = effectiveUser == null
+                                     || s.model.hasPermission(effectiveUser, Permission.AUTHORIZE, RoleResource.role(role));
+                boolean legal = grant ? s.model.roles.isLegalGrant(grantee, role)
+                                      : s.model.roles.isLegalRevoke(grantee, role);
 
-            runAs(caller, () -> {
                 if (!authorized)
-                    assertUnauthorized(stmt.toCQL());
+                    assertUnauthorized(stmt.toCQL(), proxyTarget);
                 else if (!legal)
-                    assertRejected(stmt);
+                    assertRejected(stmt, proxyTarget);
                 else
                 {
-                    executeNet(stmt);
+                    executeQuery(stmt, proxyTarget);
                     if (grant)
                         s.model.roles.applyGrant(grantee, role);
                     else
@@ -348,10 +371,10 @@ public class AuthorizationStatefulTest extends CQLTester
         });
     }
 
-    private void executeAndValidateGrant(State s, Statement stmt, String grantee, Permission perm, IResource resource)
+    private void executeAndValidateGrant(State s, Statement stmt, @Nullable String proxyTarget, String grantee, Permission perm, IResource resource)
     {
         boolean alreadyHad = s.model.permissions.get(grantee).hasDirectGrant(perm, resource);
-        ResultSet res = executeNet(stmt);
+        ResultSet res = executeQuery(stmt, proxyTarget);
         if (alreadyHad)
             assertWarningsEquals(res, String.format("Role '%s' was already granted %s on %s", grantee, perm.name(), resource));
         else
@@ -359,10 +382,10 @@ public class AuthorizationStatefulTest extends CQLTester
                        res.getExecutionInfo().getWarnings().isEmpty());
     }
 
-    private void executeAndValidateRevoke(State s, Statement stmt, String grantee, Permission perm, IResource resource)
+    private void executeAndValidateRevoke(State s, Statement stmt, @Nullable String proxyTarget, String grantee, Permission perm, IResource resource)
     {
         boolean had = s.model.permissions.get(grantee).hasDirectGrant(perm, resource);
-        ResultSet res = executeNet(stmt);
+        ResultSet res = executeQuery(stmt, proxyTarget);
         if (!had)
             assertWarningsEquals(res, String.format("Role '%s' was not granted %s on %s", grantee, perm.name(), resource));
         else
@@ -387,26 +410,27 @@ public class AuthorizationStatefulTest extends CQLTester
         IResource resource = resourcesGen.next(rs);
         String grantee = state.rolesGen.next(rs);
         String caller = pickCaller(rs, state);
+        String proxyTarget = pickProxyTarget(rs, state, caller);
         PermissionManagement stmt = PermissionManagement.grant(perm, resource, grantee);
 
-        return new Property.SimpleCommand<>(delegatedLabel(caller, stmt.toCQL()), s -> {
-            boolean authorized = caller == null
-                                 || (s.model.hasPermission(caller, Permission.AUTHORIZE, resource)
-                                     && s.model.hasPermission(caller, perm, resource));
-            boolean blockedByGuardrail = perm == Permission.PROXY
-                                         && resource instanceof RoleResource
-                                         && resource.hasParent()
-                                         && s.model.isEffectiveSuperuser(((RoleResource) resource).getRoleName())
-                                         && !s.model.proxySuperuserEnabled;
+        return new Property.SimpleCommand<>(delegatedLabel(caller, proxyTarget, stmt.toCQL()), s -> {
+            runAs(s.model, caller, proxyTarget, stmt.toCQL(), effectiveUser -> {
+                boolean authorized = effectiveUser == null
+                                     || (s.model.hasPermission(effectiveUser, Permission.AUTHORIZE, resource)
+                                         && s.model.hasPermission(effectiveUser, perm, resource));
+                boolean blockedByGuardrail = perm == Permission.PROXY
+                                             && resource instanceof RoleResource
+                                             && resource.hasParent()
+                                             && s.model.isEffectiveSuperuser(((RoleResource) resource).getRoleName())
+                                             && !s.model.proxySuperuserEnabled;
 
-            runAs(caller, () -> {
                 if (!authorized)
-                    assertUnauthorized(stmt.toCQL());
+                    assertUnauthorized(stmt.toCQL(), proxyTarget);
                 else if (blockedByGuardrail)
-                    assertRejected(stmt);
+                    assertRejected(stmt, proxyTarget);
                 else
                 {
-                    executeAndValidateGrant(s, stmt, grantee, perm, resource);
+                    executeAndValidateGrant(s, stmt, proxyTarget, grantee, perm, resource);
                     s.model.permissions.get(grantee).grant(perm, resource);
                 }
             });
@@ -430,19 +454,20 @@ public class AuthorizationStatefulTest extends CQLTester
         IResource resource = resourcesGen.next(rs);
         String grantee = state.rolesGen.next(rs);
         String caller = pickCaller(rs, state);
+        String proxyTarget = pickProxyTarget(rs, state, caller);
         PermissionManagement stmt = PermissionManagement.revoke(perm, resource, grantee);
 
-        return new Property.SimpleCommand<>(delegatedLabel(caller, stmt.toCQL()), s -> {
-            boolean authorized = caller == null
-                                 || (s.model.hasPermission(caller, Permission.AUTHORIZE, resource)
-                                     && s.model.hasPermission(caller, perm, resource));
+        return new Property.SimpleCommand<>(delegatedLabel(caller, proxyTarget, stmt.toCQL()), s -> {
+            runAs(s.model, caller, proxyTarget, stmt.toCQL(), effectiveUser -> {
+                boolean authorized = effectiveUser == null
+                                     || (s.model.hasPermission(effectiveUser, Permission.AUTHORIZE, resource)
+                                         && s.model.hasPermission(effectiveUser, perm, resource));
 
-            runAs(caller, () -> {
                 if (!authorized)
-                    assertUnauthorized(stmt.toCQL());
+                    assertUnauthorized(stmt.toCQL(), proxyTarget);
                 else
                 {
-                    executeAndValidateRevoke(s, stmt, grantee, perm, resource);
+                    executeAndValidateRevoke(s, stmt, proxyTarget, grantee, perm, resource);
                     s.model.permissions.get(grantee).revoke(perm, resource);
                 }
             });
@@ -464,22 +489,23 @@ public class AuthorizationStatefulTest extends CQLTester
         IResource resource = rs.nextBoolean() ? state.dataResourcesGen.next(rs) : state.roleResourcesGen.next(rs);
         String grantee = state.rolesGen.next(rs);
         String caller = pickCaller(rs, state);
+        String proxyTarget = pickProxyTarget(rs, state, caller);
         PermissionManagement stmt = grant ? PermissionManagement.grantAll(resource, grantee)
                                           : PermissionManagement.revokeAll(resource, grantee);
         Set<Permission> required = grant ? Sets.difference(resource.applicablePermissions(), Permission.EXPLICIT_GRANT_ONLY)
                                          : resource.applicablePermissions();
 
-        return new Property.SimpleCommand<>(delegatedLabel(caller, stmt.toCQL()), s -> {
-            boolean authorized = caller == null
-                                 || (s.model.hasPermission(caller, Permission.AUTHORIZE, resource)
-                                     && required.stream().allMatch(p -> s.model.hasPermission(caller, p, resource)));
+        return new Property.SimpleCommand<>(delegatedLabel(caller, proxyTarget, stmt.toCQL()), s -> {
+            runAs(s.model, caller, proxyTarget, stmt.toCQL(), effectiveUser -> {
+                boolean authorized = effectiveUser == null
+                                     || (s.model.hasPermission(effectiveUser, Permission.AUTHORIZE, resource)
+                                         && required.stream().allMatch(p -> s.model.hasPermission(effectiveUser, p, resource)));
 
-            runAs(caller, () -> {
                 if (!authorized)
-                    assertUnauthorized(stmt.toCQL());
+                    assertUnauthorized(stmt.toCQL(), proxyTarget);
                 else
                 {
-                    ResultSet res = executeNet(stmt);
+                    ResultSet res = executeQuery(stmt, proxyTarget);
                     assertTrue("Expected no client warnings for ALL but got: " + res.getExecutionInfo().getWarnings(),
                                res.getExecutionInfo().getWarnings().isEmpty());
                     if (grant)
@@ -549,28 +575,33 @@ public class AuthorizationStatefulTest extends CQLTester
     {
         String roleName = state.rolesGen.next(rs);
         String caller = pickCaller(rs, state);
+        String proxyTarget = pickProxyTarget(rs, state, caller);
         IResource resource = rs.nextBoolean() ? null : state.allResourcesGen.next(rs);
         boolean recursive = rs.nextBoolean();
         ListPermissions labelStmt = listPermissionsStmt(null, resource, roleName, recursive);
-        return new Property.SimpleCommand<>(delegatedLabel(caller, labelStmt.toCQL()),
-                                            s -> assertListPermissions(s.model, caller, roleName, resource, recursive));
+        return new Property.SimpleCommand<>(delegatedLabel(caller, proxyTarget, labelStmt.toCQL()),
+                                            s -> assertListPermissions(s.model, caller, proxyTarget, roleName, resource, recursive));
     }
 
     private Property.Command<State, Void, ?> verifyListSuperUsers(RandomSource rs, State state)
     {
         String caller = pickCaller(rs, state);
+        String proxyTarget = pickProxyTarget(rs, state, caller);
 
-        return new Property.SimpleCommand<>(delegatedLabel(caller, "LIST SUPERUSERS"), s -> assertListSuperUsers(s.model, caller));
+        return new Property.SimpleCommand<>(delegatedLabel(caller, proxyTarget, "LIST SUPERUSERS"),
+                                            s -> assertListSuperUsers(s.model, caller, proxyTarget));
     }
 
     private Property.Command<State, Void, ?> verifyListRoles(RandomSource rs, State state)
     {
         String caller = pickCaller(rs, state);
+        String proxyTarget = pickProxyTarget(rs, state, caller);
         String target = rs.nextBoolean() ? null : state.rolesGen.next(rs);
         boolean recursive = rs.nextBoolean();
         String cql = "LIST ROLES" + (target == null ? "" : " OF " + target) + (recursive ? "" : " NORECURSIVE");
 
-        return new Property.SimpleCommand<>(delegatedLabel(caller, cql), s -> assertListRoles(s.model, caller, target, recursive, cql));
+        return new Property.SimpleCommand<>(delegatedLabel(caller, proxyTarget, cql),
+                                            s -> assertListRoles(s.model, caller, proxyTarget, target, recursive, cql));
     }
 
     private Property.Command<State, Void, ?> verifyRoleInheritance(RandomSource rs, State state)
@@ -626,19 +657,19 @@ public class AuthorizationStatefulTest extends CQLTester
                 assertPermissions(String.format("Permission mismatch for %s on %s!", roleName, res), model, auth, res);
 
             for (String caller : LOGIN_ROLES)
-                assertListPermissions(model, caller, roleName, null, true);
+                assertListPermissions(model, caller, null, roleName, null, true);
         }
         DataResource tbl = DataResource.table(KS, TBL);
         assertMaskingBehavior(model, USER, null, tbl, false);
         assertMaskingBehavior(model, USER, null, tbl, true);
         for (String caller : LOGIN_ROLES)
         {
-            assertListSuperUsers(model, caller);
-            assertListRoles(model, caller, null, true, "LIST ROLES");
+            assertListSuperUsers(model, caller, null);
+            assertListRoles(model, caller, null, null, true, "LIST ROLES");
             for (String target : ALL_ROLES)
             {
-                assertListRoles(model, caller, target, true, "LIST ROLES OF " + target);
-                assertListRoles(model, caller, target, false, "LIST ROLES OF " + target + " NORECURSIVE");
+                assertListRoles(model, caller, null, target, true, "LIST ROLES OF " + target);
+                assertListRoles(model, caller, null, target, false, "LIST ROLES OF " + target + " NORECURSIVE");
                 assertProxyExecution(model, caller, target, tbl, false);
                 assertProxyExecution(model, caller, target, tbl, true);
             }
@@ -650,37 +681,37 @@ public class AuthorizationStatefulTest extends CQLTester
         assertEquals(message, model.expectedPermissions(user.getName(), res), getEffectivePermissions(user, res));
     }
 
-    private void assertListPermissions(AuthModel model, @Nullable String caller, String roleName, @Nullable IResource resource, boolean recursive)
+    private void assertListPermissions(AuthModel model, @Nullable String caller, @Nullable String proxyTarget,
+                                       String roleName, @Nullable IResource resource, boolean recursive)
     {
-        boolean authorized = caller == null
-                             || model.roles.expectedInheritedRoles(caller).contains(RoleResource.role(roleName))
-                             || model.hasPermission(caller, Permission.DESCRIBE, RoleResource.role(roleName));
-        runAs(caller, () -> {
-            ListPermissions allStmt = listPermissionsStmt(null, resource, roleName, recursive);
+        ListPermissions allStmt = listPermissionsStmt(null, resource, roleName, recursive);
+        runAs(model, caller, proxyTarget, allStmt.toCQL(), effectiveUser -> {
+            boolean authorized = effectiveUser == null
+                                 || model.roles.expectedInheritedRoles(effectiveUser).contains(RoleResource.role(roleName))
+                                 || model.hasPermission(effectiveUser, Permission.DESCRIBE, RoleResource.role(roleName));
             if (!authorized)
             {
-                assertUnauthorized(allStmt.toCQL());
+                assertUnauthorized(allStmt.toCQL(), proxyTarget);
                 for (Permission p : Permission.values())
-                    assertUnauthorized(listPermissionsStmt(p, resource, roleName, recursive).toCQL());
+                    assertUnauthorized(listPermissionsStmt(p, resource, roleName, recursive).toCQL(), proxyTarget);
             }
             else
             {
-                assertListedRows(allStmt, model.expectedListed(roleName, Permission.ALL, resource, recursive));
+                assertListedRows(allStmt, proxyTarget, model.expectedListed(roleName, Permission.ALL, resource, recursive));
                 for (Permission p : Permission.values())
-                    assertListedRows(listPermissionsStmt(p, resource, roleName, recursive),
+                    assertListedRows(listPermissionsStmt(p, resource, roleName, recursive), proxyTarget,
                                      model.expectedListed(roleName, EnumSet.of(p), resource, recursive));
             }
         });
     }
 
-    private void assertListSuperUsers(AuthModel model, @Nullable String caller)
+    private void assertListSuperUsers(AuthModel model, @Nullable String caller, @Nullable String proxyTarget)
     {
-        boolean authorized = caller == null || model.hasPermission(caller, Permission.DESCRIBE, RoleResource.root());
-
-        runAs(caller, () -> {
+        runAs(model, caller, proxyTarget, "LIST SUPERUSERS", effectiveUser -> {
+            boolean authorized = effectiveUser == null || model.hasPermission(effectiveUser, Permission.DESCRIBE, RoleResource.root());
             if (!authorized)
             {
-                assertUnauthorized("LIST SUPERUSERS");
+                assertUnauthorized("LIST SUPERUSERS", proxyTarget);
                 return;
             }
             Set<String> expected = new HashSet<>();
@@ -690,21 +721,21 @@ public class AuthorizationStatefulTest extends CQLTester
                     expected.add(role);
 
             Set<String> actual = new HashSet<>();
-            for (Row r : executeNet("LIST SUPERUSERS"))
+            for (Row r : executeAudited(new SimpleStatement("LIST SUPERUSERS"), proxyTarget))
                 actual.add(r.getString("role"));
             assertEquals("Mismatch for LIST SUPERUSERS", expected, actual);
         });
     }
 
-    private void assertListRoles(AuthModel model, @Nullable String caller, @Nullable String target, boolean recursive, String cql)
+    private void assertListRoles(AuthModel model, @Nullable String caller, @Nullable String proxyTarget,
+                                 @Nullable String target, boolean recursive, String cql)
     {
-        boolean hasRootDescribe = caller == null || model.hasPermission(caller, Permission.DESCRIBE, RoleResource.root());
-        boolean authorized = target == null || hasRootDescribe || model.roles.expectedInheritedRoles(caller).contains(RoleResource.role(target));
-
-        runAs(caller, () -> {
+        runAs(model, caller, proxyTarget, cql, effectiveUser -> {
+            boolean hasRootDescribe = effectiveUser == null || model.hasPermission(effectiveUser, Permission.DESCRIBE, RoleResource.root());
+            boolean authorized = target == null || hasRootDescribe || model.roles.expectedInheritedRoles(effectiveUser).contains(RoleResource.role(target));
             if (!authorized)
             {
-                assertUnauthorized(cql);
+                assertUnauthorized(cql, proxyTarget);
                 return;
             }
             Set<String> expected = new HashSet<>();
@@ -715,13 +746,13 @@ public class AuthorizationStatefulTest extends CQLTester
             }
             else
             {
-                String of = target != null ? target : caller;
+                String of = target != null ? target : effectiveUser;
                 Set<RoleResource> roles = recursive ? model.roles.expectedInheritedRoles(of) : model.roles.expectedDirectRoles(of);
                 for (RoleResource role : roles)
                     expected.add(role.getRoleName());
             }
             Set<String> actual = new HashSet<>();
-            for (Row r : executeNet(cql))
+            for (Row r : executeAudited(new SimpleStatement(cql), proxyTarget))
             {
                 String name = r.getString("role");
                 actual.add(name);
@@ -732,10 +763,10 @@ public class AuthorizationStatefulTest extends CQLTester
         });
     }
 
-    private void assertListedRows(ListPermissions stmt, Set<List<String>> expected)
+    private void assertListedRows(ListPermissions stmt, @Nullable String proxyTarget, Set<List<String>> expected)
     {
         Set<List<String>> actual = new HashSet<>();
-        for (Row r : executeNet(stmt))
+        for (Row r : executeQuery(stmt, proxyTarget))
             actual.add(List.of(r.getString("role"), r.getString("resource"), r.getString("permission")));
         assertEquals("Mismatch for " + stmt.toCQL(), expected, actual);
     }
@@ -1151,11 +1182,11 @@ public class AuthorizationStatefulTest extends CQLTester
                        .build();
     }
 
-    private void assertUnauthorized(String cql)
+    private void assertUnauthorized(String cql, @Nullable String proxyTarget)
     {
         try
         {
-            executeNet(cql);
+            executeAudited(new SimpleStatement(cql), proxyTarget);
             fail("Expected UnauthorizedException for: " + cql);
         }
         catch (UnauthorizedException expected)
@@ -1164,11 +1195,11 @@ public class AuthorizationStatefulTest extends CQLTester
         }
     }
 
-    private void assertRejected(Statement stmt)
+    private void assertRejected(Statement stmt, @Nullable String proxyTarget)
     {
         try
         {
-            executeNet(stmt);
+            executeQuery(stmt, proxyTarget);
             fail("Expected Cassandra to reject illegal operation: " + stmt.toCQL());
         }
         catch (InvalidQueryException expected)
