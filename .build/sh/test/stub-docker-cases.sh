@@ -256,6 +256,11 @@ cassandra_dtest_dir="${_dtest_stub_dir}" run_case "${cassandra_dir}/.build/docke
 [ "${LAST_RC}" -eq 0 ] && pass "docker/run-tests.sh runs dtest-upgrade on jdk 11" || fail "docker/run-tests.sh runs dtest-upgrade on jdk 11: got ${LAST_RC}"
 expect_invocation "docker/run-tests.sh sets 'all' java homes for dtest-upgrade" "_set_java.sh 11 all"
 expect_invocation "docker/run-tests.sh pre-fetches JDK 8 for dtest-upgrade" "_ensure_jdk8.sh"
+# the seeded ccm branches are refreshed (and rebuilt under the JDK ccm will run
+# them on) before ccm starts, so ccm's behind-check never runs its JDK-blind
+# `ant realclean`; the ambient JDK is passed so a JDK 11-built 4.0 checkout is
+# not handed to a JDK 8 cell (build.xml compiles with source/target ${ant.java.version})
+expect_invocation "docker/run-tests.sh refreshes the seeded ccm branches for dtest-upgrade" "_refresh_ccm_repositories.sh 11"
 
 cassandra_dtest_dir="${_dtest_stub_dir}" run_case "${cassandra_dir}/.build/docker/run-tests.sh" -a dtest-upgrade-novnode -c 1/128 -j 11
 [ "${LAST_RC}" -eq 0 ] && pass "docker/run-tests.sh runs dtest-upgrade-novnode on jdk 11" || fail "docker/run-tests.sh runs dtest-upgrade-novnode on jdk 11: got ${LAST_RC}"
@@ -268,6 +273,7 @@ cassandra_dtest_dir="${_dtest_stub_dir}" run_case "${cassandra_dir}/.build/docke
 expect_invocation "docker/run-tests.sh sets only the requested java for plain dtest" "_set_java.sh 11"
 expect_no_invocation "docker/run-tests.sh does not set 'all' java homes for plain dtest" "_set_java.sh 11 all"
 expect_no_invocation "docker/run-tests.sh does not pre-fetch JDK 8 for plain dtest" "_ensure_jdk8.sh"
+expect_no_invocation "docker/run-tests.sh does not refresh ccm branches for plain dtest" "_refresh_ccm_repositories.sh"
 
 # the sibling docker scripts take the java version positionally, so refuse that form here
 # rather than let the downstream script reject the token after the container is up

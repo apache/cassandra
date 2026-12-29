@@ -392,6 +392,13 @@ if [ -n "${DTEST_TMPDIR_LOCAL}" ] && [[ "${target}" =~ ^dtest-upgrade ]] ; then
     docker exec --user cassandra ${container_name} bash -c "\${CASSANDRA_DIR}/.build/docker/_ensure_jdk8.sh \${HOME}/.m2/repository/.ci-jdks >/dev/null" | tee -a ${logfile}
     # prepopulate a tmp ccm repository directory, if running dtest-upgrade tests
     docker exec --user cassandra ${container_name} bash -c "\${CASSANDRA_DIR}/.build/docker/_copy_ccm_repositories.sh" | tee -a ${logfile}
+    # bring seeded branches up to date, rebuilding the ones that moved, before
+    # ccm can see them: ccm's `ant realclean` for a behind branch runs under the
+    # ambient JDK 8 and fails on 5.0+/trunk build.xml.  the ambient JDK is passed
+    # so the rebuild uses the JDK ccm will run the branch on (build.xml compiles
+    # with source/target ${ant.java.version}, so a JDK 11-built 4.0 cannot be
+    # launched by this cell's JDK 8)
+    docker exec --user cassandra ${container_name} bash -c "\${CASSANDRA_DIR}/.build/docker/_refresh_ccm_repositories.sh ${java_version}" | tee -a ${logfile}
     trap 'nohup rm -rf "${DTEST_TMPDIR_LOCAL}/.ccm/repository" >/dev/null 2>&1 &' EXIT
 fi
 
