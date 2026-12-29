@@ -770,6 +770,22 @@ def cleanAgent(job_name, report = false) {
       fi
     """
   }
+  // A cell's `cleanWs()` (below) stages the workspace aside in a sibling
+  // `*_ws-cleanup_<timestamp>` dir and only deletes it at the end; an
+  // interrupted cleanup leaves one behind, and the root-owned files a
+  // container wrote into it (the bind-mounted build/tmp) then make the next
+  // build's `git clean -fdx` fail and abort the pipeline at checkout.
+  // Reap them here, as root through docker, before `cleanWs()` runs: the
+  // agent user cannot remove root-owned files.  Staging dirs are never
+  // live workspaces, so this is safe to run on every cell; a staging dir
+  // still being cleaned by a concurrent cell is removed whole, and that
+  // cell's cleanup simply finds nothing left.
+  script += """
+    for ws in /home/jenkins/jenkins-*/workspace; do
+      [ -d "\${ws}" ] || continue
+      docker run --rm --privileged -v "\${ws}:/ws" alpine:3.19.1 sh -c 'find /ws -type d -name "*_ws-cleanup_*" -print -exec rm -rf {} +' 2>/dev/null || true
+    done
+  """
   if (report) {
     script += logAgentInfoScript(agentScriptsUrl)
   }
