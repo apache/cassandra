@@ -79,21 +79,31 @@ repository="${CCM_CONFIG_DIR}/repository"
 # same way ccm does, so the fetch below sees the real upstream state.
 # Only do this when a seeded checkout actually points at it; the fetch is
 # against the cache's own origin (GitHub in CI, a local path in tests), the
-# same fetch ccm runs before looking at a checkout.
+# same fetch ccm runs before looking at a checkout.  Retried like ccm's own
+# fetch (5 attempts, backoff): a transient failure here that ccm's retried
+# fetch then survives would re-create the behind state this exists to remove,
+# and the checkout fetch below would report the stale cache as up to date.
 git_cache="${repository}/_git_cache_apache"
 if [ -d "${git_cache}" ]; then
     for dir in "${repository}"/githubCOLON*/; do
         [ -d "${dir}/.git" ] || continue
-        if [ "$(git -C "${dir}" config --get remote.origin.url 2>/dev/null)" = "${git_cache}" ]; then
-            cache_origin=$(git -C "${git_cache}" config --get remote.origin.url 2>/dev/null) || true
-            if [ -n "${cache_origin}" ]; then
-                echo "ccm refresh: fetching ${git_cache} from ${cache_origin}"
-                if ! git -C "${git_cache}" fetch -q -fup origin '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*' 2>/dev/null; then
-                    echo "ccm refresh: ${git_cache} fetch failed, leaving as-is for ccm"
-                fi
-            fi
-            break
+        origin=$(git -C "${dir}" config --get remote.origin.url 2>/dev/null) || true
+        case "${origin}" in
+            *"/_git_cache_"*) ;;
+            *) continue ;;
+        esac
+        cache_origin=$(git -C "${git_cache}" config --get remote.origin.url 2>/dev/null) || true
+        if [ -n "${cache_origin}" ]; then
+            echo "ccm refresh: fetching ${git_cache} from ${cache_origin}"
+            attempt=1
+            while ! git -C "${git_cache}" fetch -q -fup origin '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*' 2>/dev/null; do
+                [ "${attempt}" -lt 5 ] || break
+                attempt=$((attempt + 1))
+                echo "ccm refresh: ${git_cache} fetch failed, retry ${attempt} of 5"
+                sleep $((attempt - 1))
+            done
         fi
+        break
     done
 fi
 
@@ -159,8 +169,21 @@ for dir in "${repository}"/githubCOLON*/; do
     branch=$(git -C "${dir}" symbolic-ref --quiet --short HEAD 2>/dev/null) || continue
     [ -n "${branch}" ] || continue
 
-    if ! git -C "${dir}" fetch -q origin 2>/dev/null; then
-        echo "ccm refresh: ${name}: fetch failed, leaving as-is for ccm"
+    # Retried like ccm's own fetch: a transient failure here that ccm's retried
+    # fetch then survives would leave a behind checkout for its JDK-blind
+    # `ant realclean`.  If the state still cannot be verified, remove the
+    # checkout so ccm clones and compiles fresh instead.
+    fetched=0
+    for attempt in 1 2 3 4 5; do
+        if git -C "${dir}" fetch -q origin 2>/dev/null; then
+            fetched=1
+            break
+        fi
+        [ "${attempt}" -lt 5 ] && { echo "ccm refresh: ${name}: fetch failed, retry $((attempt + 1)) of 5"; sleep "${attempt}"; }
+    done
+    if [ "${fetched}" -eq 0 ]; then
+        echo "ccm refresh: ${name}: fetch failed, removing the checkout"
+        rm -rf "${dir}"
         continue
     fi
     case $(git -C "${dir}" status -sb 2>/dev/null) in
@@ -170,7 +193,10 @@ for dir in "${repository}"/githubCOLON*/; do
 
     echo "ccm refresh: ${name} is behind origin/${branch}, fast-forwarding and rebuilding"
     if ! git -C "${dir}" merge -q --ff-only "origin/${branch}" 2>/dev/null; then
-        echo "ccm refresh: ${name}: cannot fast-forward origin/${branch}, leaving as-is for ccm"
+        # ccm would pull here too, and run its JDK-blind `ant realclean` on
+        # the result; nothing can be salvaged, so clone fresh instead.
+        echo "ccm refresh: ${name}: cannot fast-forward origin/${branch}, removing the checkout"
+        rm -rf "${dir}"
         continue
     fi
 
