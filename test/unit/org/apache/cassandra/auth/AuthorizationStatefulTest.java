@@ -204,7 +204,9 @@ public class AuthorizationStatefulTest extends CQLTester
                          .add(this::revokeRolePermission)
                          .add(this::grantAllPermissions)
                          .add(this::revokeAllPermissions)
+                         .add(this::createRole)
                          .add(this::alterRole)
+                         .add(this::dropRole)
                          .add(this::toggleProxySuperuserGuardrail)
                          .add(this::updateAuditUserFilter)
                          .add(this::useKeyspace)
@@ -353,13 +355,14 @@ public class AuthorizationStatefulTest extends CQLTester
             runAs(s.model, caller, proxyTarget, stmt.toCQL(), effectiveUser -> {
                 boolean authorized = effectiveUser == null
                                      || s.model.hasPermission(effectiveUser, Permission.AUTHORIZE, RoleResource.role(role));
-                boolean legal = grant ? s.model.roles.isLegalGrant(grantee, role)
-                                      : s.model.roles.isLegalRevoke(grantee, role);
+                boolean legal = s.model.roleExists(role) && s.model.roleExists(grantee)
+                                && (grant ? s.model.roles.isLegalGrant(grantee, role)
+                                          : s.model.roles.isLegalRevoke(grantee, role));
 
                 if (!authorized)
                     assertUnauthorized(s.model, caller, proxyTarget, stmt.toCQL());
                 else if (!legal)
-                    assertRejected(s.model, caller, proxyTarget, stmt);
+                    assertRejected(s.model, caller, proxyTarget, stmt.toCQL());
                 else
                 {
                     executeQuery(stmt, proxyTarget);
@@ -428,8 +431,8 @@ public class AuthorizationStatefulTest extends CQLTester
 
                 if (!authorized)
                     assertUnauthorized(s.model, caller, proxyTarget, stmt.toCQL());
-                else if (blockedByGuardrail)
-                    assertRejected(s.model, caller, proxyTarget, stmt);
+                else if (!s.model.roleExists(grantee) || !s.model.resourceExists(resource) || blockedByGuardrail)
+                    assertRejected(s.model, caller, proxyTarget, stmt.toCQL());
                 else
                 {
                     executeAndValidateGrant(s, stmt, proxyTarget, grantee, perm, resource);
@@ -468,6 +471,8 @@ public class AuthorizationStatefulTest extends CQLTester
 
                 if (!authorized)
                     assertUnauthorized(s.model, caller, proxyTarget, stmt.toCQL());
+                else if (!s.model.roleExists(grantee) || !s.model.resourceExists(resource))
+                    assertRejected(s.model, caller, proxyTarget, stmt.toCQL());
                 else
                 {
                     executeAndValidateRevoke(s, stmt, proxyTarget, grantee, perm, resource);
@@ -507,6 +512,8 @@ public class AuthorizationStatefulTest extends CQLTester
 
                 if (!authorized)
                     assertUnauthorized(s.model, caller, proxyTarget, stmt.toCQL());
+                else if (!s.model.roleExists(grantee) || !s.model.resourceExists(resource))
+                    assertRejected(s.model, caller, proxyTarget, stmt.toCQL());
                 else
                 {
                     ResultSet res = executeQuery(stmt, proxyTarget);
@@ -519,6 +526,33 @@ public class AuthorizationStatefulTest extends CQLTester
                         s.model.permissions.get(grantee).revokeAll(resource);
                 }
             });
+        });
+    }
+
+    private Property.Command<State, Void, ?> createRole(RandomSource rs, State state)
+    {
+        boolean isSuper = rs.nextBoolean();
+        boolean canLogin = rs.nextBoolean();
+        String caller = pickCaller(rs, state);
+        String proxyTarget = pickProxyTarget(rs, state, caller);
+        CreateRole stmt = CreateRole.builder(ROLE_B).superuser(isSuper).login(canLogin).build();
+        String cql = stmt.toCQL();
+
+        return new Property.SimpleCommand<>(delegatedLabel(caller, proxyTarget, stmt.toCQL()), s -> {
+           runAs(s.model, caller, proxyTarget, stmt.toCQL(), effectiveUser -> {
+               boolean authorized = effectiveUser == null || (s.model.hasPermission(effectiveUser, Permission.CREATE, RoleResource.root()) && (!isSuper || s.model.isEffectiveSuperuser(effectiveUser)));
+
+               if (!authorized)
+                   assertUnauthorized(s.model, caller, proxyTarget, cql);
+               else if (s.model.roleExists(ROLE_B))
+                   assertRejected(s.model, caller, proxyTarget, cql);
+               else
+               {
+                   executeQuery(stmt, proxyTarget);
+                   assertSingleAuditEntry(s.model, caller, proxyTarget, AuditLogEntryType.CREATE_ROLE, true);
+                   s.model.applyCreateRole(ROLE_B, isSuper, canLogin, effectiveUser);
+               }
+           });
         });
     }
 
@@ -541,6 +575,8 @@ public class AuthorizationStatefulTest extends CQLTester
 
                 if (!authorized)
                     assertUnauthorized(s.model, caller, proxyTarget, cql);
+                else if (!s.model.roleExists(target))
+                    assertRejected(s.model, caller, proxyTarget, cql);
                 else
                 {
                     executeAudited(new SimpleStatement(cql), proxyTarget);
@@ -550,6 +586,30 @@ public class AuthorizationStatefulTest extends CQLTester
                         set.add(target);
                     else
                         set.remove(target);
+                }
+            });
+        });
+    }
+
+    private Property.Command<State, Void, ?> dropRole(RandomSource rs, State state)
+    {
+        String caller = pickCaller(rs, state);
+        String proxyTarget = pickProxyTarget(rs, state, caller);
+        String cql = "DROP ROLE " + ROLE_B;
+
+        return new Property.SimpleCommand<>(delegatedLabel(caller, proxyTarget, cql), s -> {
+            runAs(s.model, caller, proxyTarget, cql, effectiveUser -> {
+                boolean authorized = effectiveUser == null || (s.model.hasPermission(effectiveUser, Permission.DROP, RoleResource.role(ROLE_B)) && (!s.model.roleExists(ROLE_B) || !s.model.isEffectiveSuperuser(ROLE_B) || s.model.isEffectiveSuperuser(effectiveUser)));
+
+                if (!authorized)
+                    assertUnauthorized(s.model, caller, proxyTarget, cql);
+                else if (!s.model.roleExists(ROLE_B) || ROLE_B.equals(effectiveUser))
+                    assertRejected(s.model, caller, proxyTarget, cql);
+                else
+                {
+                    executeAudited(new SimpleStatement(cql), proxyTarget);
+                    assertSingleAuditEntry(s.model, caller, proxyTarget, AuditLogEntryType.DROP_ROLE, true);
+                    s.model.applyDropRole(ROLE_B);
                 }
             });
         });
@@ -646,7 +706,9 @@ public class AuthorizationStatefulTest extends CQLTester
     {
         String roleName  = state.rolesGen.next(rs);
         return new Property.SimpleCommand<>("Query inherited roles for " + roleName, s  -> {
-            Set<RoleResource> expected = s.model.roles.expectedInheritedRoles(roleName);
+            Set<RoleResource> expected = s.model.roleExists(roleName)
+                                         ? s.model.roles.expectedInheritedRoles(roleName)
+                                         : Collections.emptySet();
             Set<RoleResource> actual = DatabaseDescriptor.getRoleManager().getRoles(RoleResource.role(roleName), true);
             assertEquals("Role Mismatch for " + roleName, expected, actual);
         });
@@ -685,7 +747,9 @@ public class AuthorizationStatefulTest extends CQLTester
     {
         for (String roleName : ALL_ROLES)
         {
-            Set<RoleResource> expected = model.roles.expectedInheritedRoles(roleName);
+            Set<RoleResource> expected = model.roleExists(roleName)
+                                         ? model.roles.expectedInheritedRoles(roleName)
+                                         : Collections.emptySet();
             Set<RoleResource> actual = DatabaseDescriptor.getRoleManager()
                                                          .getRoles(RoleResource.role(roleName), true);
             assertEquals(String.format("Role mismatch for %s!", roleName), expected, actual);
@@ -733,6 +797,12 @@ public class AuthorizationStatefulTest extends CQLTester
                 for (Permission p : Permission.values())
                     assertUnauthorized(model, caller, proxyTarget, listPermissionsStmt(p, resource, roleName, recursive).toCQL());
             }
+            else if (!model.roleExists(roleName) || (resource != null && !model.resourceExists(resource)))
+            {
+                assertRejected(model, caller, proxyTarget, allStmt.toCQL());
+                for (Permission p : Permission.values())
+                    assertRejected(model, caller, proxyTarget, listPermissionsStmt(p, resource, roleName, recursive).toCQL());
+            }
             else
             {
                 assertListedRows(model, caller, proxyTarget, allStmt, model.expectedListed(roleName, Permission.ALL, resource, recursive));
@@ -777,11 +847,16 @@ public class AuthorizationStatefulTest extends CQLTester
                 assertUnauthorized(model, caller, proxyTarget, cql);
                 return;
             }
+            if (target != null && !model.roleExists(target))
+            {
+                assertRejected(model, caller, proxyTarget, cql);
+                return;
+            }
             Set<String> expected = new HashSet<>();
             if (target == null && hasRootDescribe)
             {
                 expected.add("cassandra");
-                expected.addAll(ALL_ROLES);
+                expected.addAll(model.existingRoles);
             }
             else
             {
@@ -1252,12 +1327,12 @@ public class AuthorizationStatefulTest extends CQLTester
         }
     }
 
-    private void assertRejected(AuthModel model, @Nullable String caller, @Nullable String proxyTarget, Statement stmt)
+    private void assertRejected(AuthModel model, @Nullable String caller, @Nullable String proxyTarget, String cql)
     {
         try
         {
-            executeQuery(stmt, proxyTarget);
-            fail("Expected Cassandra to reject illegal operation: " + stmt.toCQL());
+            executeAudited(new SimpleStatement(cql), proxyTarget);
+            fail("Expected Cassandra to reject illegal operation: " + cql);
         }
         catch (InvalidQueryException expected)
         {
@@ -1268,6 +1343,7 @@ public class AuthorizationStatefulTest extends CQLTester
     private void resetGrants()
     {
         useSuperUser();
+        executeNet(CreateRole.builder(ROLE_B).ifNotExists().login(false).build());
         for (String role : ALL_ROLES)
             for (IResource target : ALL_RESOURCES)
                 executeIgnoringInvalid(PermissionManagement.revokeAll(target, role));
@@ -1312,6 +1388,17 @@ public class AuthorizationStatefulTest extends CQLTester
         Set<String> excludedUsers = Collections.emptySet();
         final Set<String> superusers = new HashSet<>(Set.of(SU));
         final Set<String> loginRoles = new HashSet<>(LOGIN_ROLES);
+        final Set<String> existingRoles = new HashSet<>(ALL_ROLES);
+
+        boolean roleExists(String role)
+        {
+            return existingRoles.contains(role);
+        }
+
+        boolean resourceExists(IResource res)
+        {
+            return !(res instanceof RoleResource) || !res.hasParent() || roleExists(((RoleResource) res).getRoleName());
+        }
 
         boolean isEffectiveSuperuser(String user)
         {
@@ -1390,6 +1477,29 @@ public class AuthorizationStatefulTest extends CQLTester
             return rows;
         }
 
+        void applyCreateRole(String role, boolean isSuper, boolean canLogin, @Nullable String creator)
+        {
+            existingRoles.add(role);
+            if (isSuper)
+                superusers.add(role);
+            if (canLogin)
+                loginRoles.add(role);
+            if (creator != null && permissions.containsKey(creator))
+                permissions.get(creator).grantAll(RoleResource.role(role));
+        }
+
+        void applyDropRole(String role)
+        {
+            existingRoles.remove(role);
+            superusers.remove(role);
+            loginRoles.remove(role);
+            roles.removeRole(role);
+            permissions.get(role).clear();
+            RoleResource res = RoleResource.role(role);
+            for (PermissionsModel pm : permissions.values())
+                pm.removeResource(res);
+        }
+
         boolean shouldAudit(String caller, @Nullable String executedAs)
         {
             if (excludedUsers.contains(caller) || (executedAs != null && excludedUsers.contains(executedAs)))
@@ -1433,6 +1543,13 @@ public class AuthorizationStatefulTest extends CQLTester
             graph.computeIfAbsent(grantee, k -> new HashSet<>()).remove(role);
         }
 
+        void removeRole(String role)
+        {
+            graph.remove(role);
+            for (Set<String> parents : graph.values())
+                parents.remove(role);
+        }
+
         private boolean doesNotInherit(String role, String other)
         {
             return !expectedInheritedRoles(role).contains(RoleResource.role(other));
@@ -1471,6 +1588,10 @@ public class AuthorizationStatefulTest extends CQLTester
     private static class PermissionsModel
     {
         private final Map<IResource, Set<Permission>> directGrants = new HashMap<>();
+        // TODO: CassandraAuthorizer.revoke unconditionally removes the (resource, role) entry from
+        // resource_role_permissons_index even on partial revoke, so DROP ROLE's revokeAllOn skips
+        // any role whose reverse-index entry was removed by an earlier partial revoke.
+        private final Set<IResource> indexedResources = new HashSet<>();
 
         boolean hasDirectGrant(Permission perm, IResource res)
         {
@@ -1479,26 +1600,40 @@ public class AuthorizationStatefulTest extends CQLTester
 
         void grant(Permission perm, IResource res)
         {
-            directGrants.computeIfAbsent(res, k -> new HashSet<>()).add(perm);
+            if (directGrants.computeIfAbsent(res, k -> new HashSet<>()).add(perm))
+                indexedResources.add(res);
         }
 
         void revoke(Permission perm, IResource res)
         {
             Set<Permission> perms = directGrants.get(res);
-            if (perms != null)
-                perms.remove(perm);
+            if (perms != null && perms.remove(perm))
+                indexedResources.remove(res);
         }
 
         void grantAll(IResource res)
         {
-            directGrants.computeIfAbsent(res, k -> new HashSet<>()).addAll(Sets.difference(res.applicablePermissions(), Permission.EXPLICIT_GRANT_ONLY));
+            if (directGrants.computeIfAbsent(res, k -> new HashSet<>()).addAll(Sets.difference(res.applicablePermissions(), Permission.EXPLICIT_GRANT_ONLY)))
+                indexedResources.add(res);
         }
 
         void revokeAll(IResource res)
         {
             Set<Permission> perms = directGrants.get(res);
-            if (perms != null)
-                perms.removeAll(res.applicablePermissions());
+            if (perms != null && perms.removeAll(res.applicablePermissions()))
+                indexedResources.remove(res);
+        }
+
+        void clear()
+        {
+            directGrants.clear();
+            indexedResources.clear();
+        }
+
+        void removeResource(IResource res)
+        {
+            if (indexedResources.remove(res))
+                directGrants.remove(res);
         }
 
         Set<Permission> expectedPermissions(IResource res)
