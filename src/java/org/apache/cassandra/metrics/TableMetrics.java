@@ -257,9 +257,9 @@ public class TableMetrics
 
     public final SnapshottingTimer coordinatorReadLatency;
     /**
-     * Per read, the time until the slowest replica response the read waited for, without the time spent waiting
-     * before speculating. Used only for the speculative retry threshold, see CASSANDRA-20743.
-     * TODO: consider exposing it via JMX and virtual tables so operators can see what the threshold is based on.
+     * Per single-partition read, the response time of the slowest replica the read waited for, each timed from when
+     * its own request was sent, so the time spent waiting before speculating is not counted. Percentile speculative
+     * retry policies compute the threshold from it, see CASSANDRA-20743.
      */
     public final SnapshottingTimer replicaReadLatencyForSpeculation;
     public final Timer coordinatorScanLatency;
@@ -878,7 +878,7 @@ public class TableMetrics
         rowsMutatedPerWriteHistogram = createTableHistogram("RowsMutatedPerWriteHistogram", cfs.keyspace.metric.rowsMutatedPerWriteHistogram, false);
         colUpdateTimeDeltaHistogram = createTableHistogram("ColUpdateTimeDeltaHistogram", cfs.keyspace.metric.colUpdateTimeDeltaHistogram, false);
         coordinatorReadLatency = createTableTimer("CoordinatorReadLatency");
-        replicaReadLatencyForSpeculation = new SnapshottingTimer(CassandraMetricsRegistry.createReservoir(CassandraMetricsRegistry.DEFAULT_TIMER_UNIT));
+        replicaReadLatencyForSpeculation = createTableTimer("ReplicaReadLatencyForSpeculation");
         coordinatorScanLatency = createTableTimer("CoordinatorScanLatency");
         coordinatorWriteLatency = createTableTimer("CoordinatorWriteLatency");
 
