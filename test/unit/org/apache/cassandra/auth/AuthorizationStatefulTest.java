@@ -431,7 +431,7 @@ public class AuthorizationStatefulTest extends CQLTester
 
                 if (!authorized)
                     assertUnauthorized(s.model, caller, proxyTarget, stmt.toCQL());
-                else if (!s.model.roleExists(grantee) || !s.model.resourceExists(resource) || blockedByGuardrail)
+                else if (!s.model.roleExists(grantee) || s.model.resourceDoesNotExist(resource) || blockedByGuardrail)
                     assertRejected(s.model, caller, proxyTarget, stmt.toCQL());
                 else
                 {
@@ -471,7 +471,7 @@ public class AuthorizationStatefulTest extends CQLTester
 
                 if (!authorized)
                     assertUnauthorized(s.model, caller, proxyTarget, stmt.toCQL());
-                else if (!s.model.roleExists(grantee) || !s.model.resourceExists(resource))
+                else if (!s.model.roleExists(grantee) || s.model.resourceDoesNotExist(resource))
                     assertRejected(s.model, caller, proxyTarget, stmt.toCQL());
                 else
                 {
@@ -512,7 +512,7 @@ public class AuthorizationStatefulTest extends CQLTester
 
                 if (!authorized)
                     assertUnauthorized(s.model, caller, proxyTarget, stmt.toCQL());
-                else if (!s.model.roleExists(grantee) || !s.model.resourceExists(resource))
+                else if (!s.model.roleExists(grantee) || s.model.resourceDoesNotExist(resource))
                     assertRejected(s.model, caller, proxyTarget, stmt.toCQL());
                 else
                 {
@@ -797,7 +797,7 @@ public class AuthorizationStatefulTest extends CQLTester
                 for (Permission p : Permission.values())
                     assertUnauthorized(model, caller, proxyTarget, listPermissionsStmt(p, resource, roleName, recursive).toCQL());
             }
-            else if (!model.roleExists(roleName) || (resource != null && !model.resourceExists(resource)))
+            else if (!model.roleExists(roleName) || (resource != null && model.resourceDoesNotExist(resource)))
             {
                 assertRejected(model, caller, proxyTarget, allStmt.toCQL());
                 for (Permission p : Permission.values())
@@ -977,7 +977,7 @@ public class AuthorizationStatefulTest extends CQLTester
         List<AuditLogEntry> entries = auditLog().stream()
                                                 .filter(e -> e.getType() != AuditLogEntryType.LOGIN_SUCCESS)
                                                 .collect(Collectors.toList());
-        if (filteredByKeyspace || !model.shouldAudit(caller, expectedExecutedAs))
+        if (filteredByKeyspace || model.shouldNotAudit(caller, expectedExecutedAs))
         {
             assertTrue("Expected audit entry to be filtered out, got: " + formatEntries(entries), entries.isEmpty());
             return;
@@ -1153,7 +1153,7 @@ public class AuthorizationStatefulTest extends CQLTester
             List<AuditLogEntry> batchEntries = auditLog().stream()
                                                          .filter(e -> e.getBatch() != null)
                                                          .collect(Collectors.toList());
-            if (!model.shouldAudit(caller, expectedExecutedAs))
+            if (model.shouldNotAudit(caller, expectedExecutedAs))
             {
                 assertTrue("Expected batch audit entries to be filtered out, got: " + formatEntries(batchEntries), batchEntries.isEmpty());
             }
@@ -1395,9 +1395,9 @@ public class AuthorizationStatefulTest extends CQLTester
             return existingRoles.contains(role);
         }
 
-        boolean resourceExists(IResource res)
+        boolean resourceDoesNotExist(IResource res)
         {
-            return !(res instanceof RoleResource) || !res.hasParent() || roleExists(((RoleResource) res).getRoleName());
+            return res instanceof RoleResource && res.hasParent() && !roleExists(((RoleResource) res).getRoleName());
         }
 
         boolean isEffectiveSuperuser(String user)
@@ -1500,13 +1500,13 @@ public class AuthorizationStatefulTest extends CQLTester
                 pm.removeResource(res);
         }
 
-        boolean shouldAudit(String caller, @Nullable String executedAs)
+        boolean shouldNotAudit(String caller, @Nullable String executedAs)
         {
             if (excludedUsers.contains(caller) || (executedAs != null && excludedUsers.contains(executedAs)))
-                return false;
-            if (includedUsers.isEmpty() || includedUsers.contains(caller))
                 return true;
-            return executedAs != null && includedUsers.contains(executedAs);
+            if (includedUsers.isEmpty() || includedUsers.contains(caller))
+                return false;
+            return executedAs == null || !includedUsers.contains(executedAs);
         }
 
         @Override
