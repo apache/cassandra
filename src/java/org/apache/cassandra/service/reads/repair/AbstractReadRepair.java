@@ -148,10 +148,18 @@ public abstract class AbstractReadRepair<E extends Endpoints<E>, P extends Repli
         digestRepair = new DigestRepair<>(resolver, readCallback, resultConsumer);
 
         // if enabled, request additional info about repaired data from any full replicas
+        Replica self = null;
         for (Replica replica : replicaPlan().contacts())
         {
-            sendReadCommand(replica, readCallback, false, trackRepairedStatus);
+            if (replica.isSelf())
+                self = replica;
+            else
+                sendReadCommand(replica, readCallback, false, trackRepairedStatus);
         }
+
+        // The local read can run on this thread and block on disk, so it must follow every remote request
+        if (self != null)
+            sendReadCommand(self, readCallback, false, trackRepairedStatus);
 
         ReadRepairDiagnostics.startRepair(this, replicaPlan(), digestResolver);
     }
