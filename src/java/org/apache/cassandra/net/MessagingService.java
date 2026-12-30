@@ -739,7 +739,14 @@ public class MessagingService extends MessagingServiceMBeanImpl implements Messa
     {
         OutboundConnections connections = channelManagers.get(to);
         if (connections == null && tryRegister)
-            connections = OutboundConnections.tryRegister(channelManagers, to, new OutboundConnectionSettings(to).withDefaults(ConnectionCategory.MESSAGING));
+        {
+            // leave the remaining defaults to OutboundConnection: some depend on the peer's datacenter, which may not be known yet
+            OutboundConnectionSettings settings = new OutboundConnectionSettings(to);
+            settings = settings.withConnectTo(settings.connectTo())
+                               .withApplicationReserveSendQueueCapacityInBytes(settings.applicationSendQueueReserveEndpointCapacityInBytes(),
+                                                                               settings.applicationSendQueueReserveGlobalCapacityInBytes());
+            connections = OutboundConnections.tryRegister(channelManagers, to, settings);
+        }
         return connections;
     }
 

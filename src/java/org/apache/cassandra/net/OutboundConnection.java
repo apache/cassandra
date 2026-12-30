@@ -188,6 +188,8 @@ public class OutboundConnection
      *
      */
     private OutboundConnectionSettings template;
+    /** The settings {@link #template} was built from, without defaults; only updated on the eventLoop */
+    private OutboundConnectionSettings requested;
 
     private static class State
     {
@@ -316,6 +318,7 @@ public class OutboundConnection
 
     OutboundConnection(ConnectionType type, OutboundConnectionSettings settings, EndpointAndGlobal reserveCapacityInBytes)
     {
+        this.requested = settings;
         this.template = settings.withDefaults(ConnectionCategory.MESSAGING);
         this.type = type;
         this.eventLoop = template.socketFactory.defaultGroup().next();
@@ -1230,7 +1233,10 @@ public class OutboundConnection
                     messagingVersion = knownMessagingVersion;
                 }
 
-                settings = template;
+                // the peer's datacenter may have been unknown when the template was created, so decide
+                // the settings that depend on it again for each connection attempt
+                settings = template.withTcpNoDelay(requested.tcpNoDelay())
+                                   .withFraming(requested.framing(ConnectionCategory.MESSAGING));
                 if (messagingVersion > settings.acceptVersions.max)
                     messagingVersion = settings.acceptVersions.max;
 
@@ -1338,6 +1344,7 @@ public class OutboundConnection
 
         Promise<Void> done = AsyncPromise.uncancellable(eventLoop);
         delivery.stopAndRunOnEventLoop(() -> {
+            requested = reconnectWith;
             template = newTemplate;
             // delivery will immediately continue after this, triggering a reconnect if necessary;
             // this might mean a slight delay for large message delivery, as the connect will be scheduled
