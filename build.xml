@@ -79,6 +79,7 @@
     <property name="test.methods" value=""/>
     <property name="test.anttasks.src" value="${test.dir}/anttasks"/>
     <property name="test.unit.src" value="${test.dir}/unit"/>
+    <property name="test.udf.sandbox.surface.src" value="${test.dir}/udf-sandbox-surface"/>
     <property name="test.long.src" value="${test.dir}/long"/>
     <property name="test.burn.src" value="${test.dir}/burn"/>
     <property name="test.memory.src" value="${test.dir}/memory"/>
@@ -275,6 +276,7 @@
         <string>--add-exports java.base/jdk.internal.ref=ALL-UNNAMED</string>
         <string>--add-exports java.base/sun.nio.ch=ALL-UNNAMED</string>
         <string>--add-exports java.management.rmi/com.sun.jmx.remote.internal.rmi=ALL-UNNAMED</string>
+        <string>--add-exports java.management/com.sun.jmx.remote.security=ALL-UNNAMED</string>
         <string>--add-exports java.rmi/sun.rmi.registry=ALL-UNNAMED</string>
         <string>--add-exports java.rmi/sun.rmi.server=ALL-UNNAMED</string>
         <string>--add-exports java.rmi/sun.rmi.transport.tcp=ALL-UNNAMED</string>
@@ -304,6 +306,7 @@
 
         <string>--add-exports java.base/jdk.internal.misc=ALL-UNNAMED</string>
         <string>--add-exports java.management.rmi/com.sun.jmx.remote.internal.rmi=ALL-UNNAMED</string>
+        <string>--add-exports java.management/com.sun.jmx.remote.security=ALL-UNNAMED</string>
         <string>--add-exports java.rmi/sun.rmi.registry=ALL-UNNAMED</string>
         <string>--add-exports java.rmi/sun.rmi.server=ALL-UNNAMED</string>
         <string>--add-exports java.rmi/sun.rmi.transport.tcp=ALL-UNNAMED</string>
@@ -372,6 +375,7 @@
         <string>--add-exports java.base/jdk.internal.ref=ALL-UNNAMED</string>
         <string>--add-exports java.base/sun.nio.ch=ALL-UNNAMED</string>
         <string>--add-exports java.management.rmi/com.sun.jmx.remote.internal.rmi=ALL-UNNAMED</string>
+        <string>--add-exports java.management/com.sun.jmx.remote.security=ALL-UNNAMED</string>
         <string>--add-exports java.rmi/sun.rmi.registry=ALL-UNNAMED</string>
         <string>--add-exports java.rmi/sun.rmi.server=ALL-UNNAMED</string>
         <string>--add-exports java.rmi/sun.rmi.transport.tcp=ALL-UNNAMED</string>
@@ -1326,6 +1330,7 @@
      <compilerarg line="${jdk11plus-javac-exports}"/>
      <src path="${test.anttasks.src}"/>
      <src path="${test.unit.src}"/>
+     <src path="${test.udf.sandbox.surface.src}"/>
      <src path="${test.long.src}"/>
      <src path="${test.burn.src}"/>
      <src path="${test.memory.src}"/>
@@ -1428,7 +1433,7 @@
         <condition><not><equals arg1="${build.test.dir}" arg2="${basedir}/build/test"/></not></condition>
       </fail>
       <condition property="additionalagent"
-                 value="-javaagent:${build.dir.lib}/jars/jacocoagent.jar=destfile=${jacoco.partialexecfile}"
+                 value="-javaagent:${build.dir.lib}/jars/jacocoagent.jar=destfile=${jacoco.partialexecfile},excludes=org.apache.cassandra.cql3.udf.gen.*"
                  else="">
         <istrue value="${usejacoco}"/>
       </condition>
@@ -1755,6 +1760,19 @@
     </path>
     <property name="all-test-classes" refid="all-test-classes-path"/>
     <testhelper testdelegate="testlist-system-keyspace-directory" />
+  </target>
+
+  <target name="test-udf-sandbox-surface" depends="maybe-build-test"
+          description="Compare UDF members on the selected JVM with the recorded surface">
+    <property name="udf.sandbox.surface.java" location="${java.home}/bin/java"/>
+    <java classname="org.junit.runner.JUnitCore" fork="true" failonerror="true"
+          jvm="${udf.sandbox.surface.java}">
+      <classpath>
+        <pathelement location="${test.classes}"/>
+        <path refid="cassandra.classpath.test"/>
+      </classpath>
+      <arg value="org.apache.cassandra.cql3.functions.UDFSandboxSurfaceTest"/>
+    </java>
   </target>
 
   <target name="msg-ser-gen-test" depends="maybe-build-test" description="Generates message serializations">
