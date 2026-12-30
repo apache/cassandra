@@ -107,7 +107,8 @@ Upgrading
       stops the threshold from growing toward a slow replica's latency. Expect lower thresholds and more speculative
       retries than before when a replica is occasionally slow. The SpeculativeSampleLatencyNanos gauge will show lower
       values after upgrade. Paxos v2 and Accord reads, which do not use this speculation path, no longer affect the
-      threshold. CoordinatorReadLatency itself is unchanged. (CASSANDRA-20743)
+      threshold. CoordinatorReadLatency itself is unchanged. The new table metric ReplicaReadLatencyForSpeculation
+      shows the latencies the threshold is now computed from. (CASSANDRA-20743)
     - Before moving nodes to Java 24 or later, rewrite or drop the Java UDFs that the bytecode sandbox rejects. Nodes
       using the Security Manager sandbox, the default up to Java 23, list them in the log at startup, and CREATE
       FUNCTION warns about them. A function that a node's sandbox rejects stays in the schema but cannot be used on

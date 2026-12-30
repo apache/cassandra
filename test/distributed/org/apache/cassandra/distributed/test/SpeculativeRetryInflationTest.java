@@ -20,9 +20,12 @@ package org.apache.cassandra.distributed.test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+
+import com.codahale.metrics.Timer;
 
 import net.bytebuddy.ByteBuddy;
 import net.bytebuddy.dynamic.loading.ClassLoadingStrategy;
@@ -40,6 +43,7 @@ import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.ReadCommandVerbHandler;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
+import org.apache.cassandra.metrics.CassandraMetricsRegistry;
 import org.apache.cassandra.service.CassandraDaemon;
 
 import static net.bytebuddy.matcher.ElementMatchers.named;
@@ -107,6 +111,14 @@ public class SpeculativeRetryInflationTest extends TestBaseImpl
             // to ~17-20ms over 20 rounds. With the fix it stays at a few ms at most, depending on in-JVM noise.
             long last = thresholds.get(thresholds.size() - 1);
             assertThat(last).as("threshold history: %s", thresholds).isLessThan(TimeUnit.MILLISECONDS.toMicros(SLOW_MS / 10));
+
+            // The samples the threshold is computed from are exposed as a table metric
+            boolean metricRecorded = cluster.get(1).callOnInstance(() -> {
+                Map<String, Timer> timers = CassandraMetricsRegistry.Metrics.getTimers((name, metric) -> name.contains("ReplicaReadLatencyForSpeculation")
+                                                                                                         && name.endsWith(KEYSPACE + ".kv"));
+                return !timers.isEmpty() && timers.values().stream().allMatch(t -> t.getCount() > 0);
+            });
+            assertThat(metricRecorded).as("ReplicaReadLatencyForSpeculation is registered and has samples").isTrue();
         }
     }
 
