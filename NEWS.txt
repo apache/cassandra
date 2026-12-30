@@ -62,7 +62,8 @@ Upgrading
       stops the threshold from growing toward a slow replica's latency. Expect lower thresholds and more speculative
       retries than before when a replica is occasionally slow. The SpeculativeSampleLatencyNanos gauge will show lower
       values after upgrade. Paxos v2 reads, which do not use this speculation path, no longer affect the
-      threshold. CoordinatorReadLatency itself is unchanged. (CASSANDRA-20743)
+      threshold. CoordinatorReadLatency itself is unchanged. The new table metric ReplicaReadLatencyForSpeculation
+      shows the latencies the threshold is now computed from. (CASSANDRA-20743)
     - native_transport_max_message_size_in_bytes, the 4.0 name of native_transport_max_message_size, is accepted as a
       deprecated name and read in bytes. 4.0 does not accept native_transport_max_message_size, so keep the old name
       while a rollback to 4.0 is possible. (CASSANDRA-21956)
