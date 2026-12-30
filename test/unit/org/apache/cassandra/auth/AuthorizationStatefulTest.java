@@ -204,6 +204,7 @@ public class AuthorizationStatefulTest extends CQLTester
                          .add(this::revokeRolePermission)
                          .add(this::grantAllPermissions)
                          .add(this::revokeAllPermissions)
+                         .add(this::alterRole)
                          .add(this::toggleProxySuperuserGuardrail)
                          .add(this::updateAuditUserFilter)
                          .add(this::useKeyspace)
@@ -356,12 +357,13 @@ public class AuthorizationStatefulTest extends CQLTester
                                       : s.model.roles.isLegalRevoke(grantee, role);
 
                 if (!authorized)
-                    assertUnauthorized(stmt.toCQL(), proxyTarget);
+                    assertUnauthorized(s.model, caller, proxyTarget, stmt.toCQL());
                 else if (!legal)
-                    assertRejected(stmt, proxyTarget);
+                    assertRejected(s.model, caller, proxyTarget, stmt);
                 else
                 {
                     executeQuery(stmt, proxyTarget);
+                    assertSingleAuditEntry(s.model, caller, proxyTarget, grant ? AuditLogEntryType.GRANT : AuditLogEntryType.REVOKE, true);
                     if (grant)
                         s.model.roles.applyGrant(grantee, role);
                     else
@@ -425,12 +427,13 @@ public class AuthorizationStatefulTest extends CQLTester
                                              && !s.model.proxySuperuserEnabled;
 
                 if (!authorized)
-                    assertUnauthorized(stmt.toCQL(), proxyTarget);
+                    assertUnauthorized(s.model, caller, proxyTarget, stmt.toCQL());
                 else if (blockedByGuardrail)
-                    assertRejected(stmt, proxyTarget);
+                    assertRejected(s.model, caller, proxyTarget, stmt);
                 else
                 {
                     executeAndValidateGrant(s, stmt, proxyTarget, grantee, perm, resource);
+                    assertSingleAuditEntry(s.model, caller, proxyTarget, AuditLogEntryType.GRANT);
                     s.model.permissions.get(grantee).grant(perm, resource);
                 }
             });
@@ -464,10 +467,11 @@ public class AuthorizationStatefulTest extends CQLTester
                                          && s.model.hasPermission(effectiveUser, perm, resource));
 
                 if (!authorized)
-                    assertUnauthorized(stmt.toCQL(), proxyTarget);
+                    assertUnauthorized(s.model, caller, proxyTarget, stmt.toCQL());
                 else
                 {
                     executeAndValidateRevoke(s, stmt, proxyTarget, grantee, perm, resource);
+                    assertSingleAuditEntry(s.model, caller, proxyTarget, AuditLogEntryType.REVOKE);
                     s.model.permissions.get(grantee).revoke(perm, resource);
                 }
             });
@@ -502,16 +506,50 @@ public class AuthorizationStatefulTest extends CQLTester
                                          && required.stream().allMatch(p -> s.model.hasPermission(effectiveUser, p, resource)));
 
                 if (!authorized)
-                    assertUnauthorized(stmt.toCQL(), proxyTarget);
+                    assertUnauthorized(s.model, caller, proxyTarget, stmt.toCQL());
                 else
                 {
                     ResultSet res = executeQuery(stmt, proxyTarget);
+                    assertSingleAuditEntry(s.model, caller, proxyTarget, grant ? AuditLogEntryType.GRANT : AuditLogEntryType.REVOKE);
                     assertTrue("Expected no client warnings for ALL but got: " + res.getExecutionInfo().getWarnings(),
                                res.getExecutionInfo().getWarnings().isEmpty());
                     if (grant)
                         s.model.permissions.get(grantee).grantAll(resource);
                     else
                         s.model.permissions.get(grantee).revokeAll(resource);
+                }
+            });
+        });
+    }
+
+    private Property.Command<State, Void, ?> alterRole(RandomSource rs, State state)
+    {
+        boolean alterSuper = rs.nextBoolean();
+        String target = alterSuper ? state.rolesGen.next(rs) : ROLE_B;
+        boolean value = rs.nextBoolean();
+        String caller = pickCaller(rs, state);
+        String proxyTarget = pickProxyTarget(rs, state, caller);
+        String cql = "ALTER ROLE " + target + " WITH " + (alterSuper ? "SUPERUSER = " : "LOGIN = ") + value;
+
+        return new Property.SimpleCommand<>(delegatedLabel(caller, proxyTarget, cql), s -> {
+            runAs(s.model, caller, proxyTarget, cql, effectiveUser -> {
+                boolean authorized;
+                if (alterSuper)
+                    authorized = effectiveUser == null || (s.model.isEffectiveSuperuser(effectiveUser) && !s.model.roles.expectedInheritedRoles(effectiveUser).contains(RoleResource.role(target)));
+                else
+                    authorized = effectiveUser == null || s.model.isEffectiveSuperuser(effectiveUser) || (!effectiveUser.equals(target) && s.model.hasPermission(effectiveUser, Permission.ALTER, RoleResource.role(target)));
+
+                if (!authorized)
+                    assertUnauthorized(s.model, caller, proxyTarget, cql);
+                else
+                {
+                    executeAudited(new SimpleStatement(cql), proxyTarget);
+                    assertSingleAuditEntry(s.model, caller, proxyTarget, AuditLogEntryType.ALTER_ROLE, true);
+                    Set<String> set = alterSuper ? s.model.superusers : s.model.loginRoles;
+                    if (value)
+                        set.add(target);
+                    else
+                        set.remove(target);
                 }
             });
         });
@@ -691,15 +729,15 @@ public class AuthorizationStatefulTest extends CQLTester
                                  || model.hasPermission(effectiveUser, Permission.DESCRIBE, RoleResource.role(roleName));
             if (!authorized)
             {
-                assertUnauthorized(allStmt.toCQL(), proxyTarget);
+                assertUnauthorized(model, caller, proxyTarget, allStmt.toCQL());
                 for (Permission p : Permission.values())
-                    assertUnauthorized(listPermissionsStmt(p, resource, roleName, recursive).toCQL(), proxyTarget);
+                    assertUnauthorized(model, caller, proxyTarget, listPermissionsStmt(p, resource, roleName, recursive).toCQL());
             }
             else
             {
-                assertListedRows(allStmt, proxyTarget, model.expectedListed(roleName, Permission.ALL, resource, recursive));
+                assertListedRows(model, caller, proxyTarget, allStmt, model.expectedListed(roleName, Permission.ALL, resource, recursive));
                 for (Permission p : Permission.values())
-                    assertListedRows(listPermissionsStmt(p, resource, roleName, recursive), proxyTarget,
+                    assertListedRows(model, caller, proxyTarget, listPermissionsStmt(p, resource, roleName, recursive),
                                      model.expectedListed(roleName, EnumSet.of(p), resource, recursive));
             }
         });
@@ -711,7 +749,7 @@ public class AuthorizationStatefulTest extends CQLTester
             boolean authorized = effectiveUser == null || model.hasPermission(effectiveUser, Permission.DESCRIBE, RoleResource.root());
             if (!authorized)
             {
-                assertUnauthorized("LIST SUPERUSERS", proxyTarget);
+                assertUnauthorized(model, caller, proxyTarget, "LIST SUPERUSERS");
                 return;
             }
             Set<String> expected = new HashSet<>();
@@ -723,6 +761,7 @@ public class AuthorizationStatefulTest extends CQLTester
             Set<String> actual = new HashSet<>();
             for (Row r : executeAudited(new SimpleStatement("LIST SUPERUSERS"), proxyTarget))
                 actual.add(r.getString("role"));
+            assertSingleAuditEntry(model, caller, proxyTarget, AuditLogEntryType.LIST_SUPERUSERS, true);
             assertEquals("Mismatch for LIST SUPERUSERS", expected, actual);
         });
     }
@@ -735,7 +774,7 @@ public class AuthorizationStatefulTest extends CQLTester
             boolean authorized = target == null || hasRootDescribe || model.roles.expectedInheritedRoles(effectiveUser).contains(RoleResource.role(target));
             if (!authorized)
             {
-                assertUnauthorized(cql, proxyTarget);
+                assertUnauthorized(model, caller, proxyTarget, cql);
                 return;
             }
             Set<String> expected = new HashSet<>();
@@ -756,18 +795,21 @@ public class AuthorizationStatefulTest extends CQLTester
             {
                 String name = r.getString("role");
                 actual.add(name);
-                assertEquals("super mismatch for " + name, "cassandra".equals(name) || SU.equals(name), r.getBool("super"));
-                assertEquals("login mismatch for " + name, "cassandra".equals(name) || LOGIN_ROLES.contains(name), r.getBool("login"));
+                assertEquals("super mismatch for " + name, "cassandra".equals(name) || model.superusers.contains(name), r.getBool("super"));
+                assertEquals("login mismatch for " + name, "cassandra".equals(name) || model.loginRoles.contains(name), r.getBool("login"));
             }
+            assertSingleAuditEntry(model, caller, proxyTarget, AuditLogEntryType.LIST_ROLES, true);
             assertEquals("Mismatch for " + cql, expected, actual);
         });
     }
 
-    private void assertListedRows(ListPermissions stmt, @Nullable String proxyTarget, Set<List<String>> expected)
+    private void assertListedRows(AuthModel model, @Nullable String caller, @Nullable String proxyTarget,
+                                  ListPermissions stmt, Set<List<String>> expected)
     {
         Set<List<String>> actual = new HashSet<>();
         for (Row r : executeQuery(stmt, proxyTarget))
             actual.add(List.of(r.getString("role"), r.getString("resource"), r.getString("permission")));
+        assertSingleAuditEntry(model, caller, proxyTarget, AuditLogEntryType.LIST_PERMISSIONS, true);
         assertEquals("Mismatch for " + stmt.toCQL(), expected, actual);
     }
 
@@ -835,9 +877,24 @@ public class AuthorizationStatefulTest extends CQLTester
         return !isProxied && isExcludedKeyspace(sessionKeyspace.get(caller));
     }
 
-    private void assertSingleAuditEntry(AuthModel model, String caller, @Nullable String expectedExecutedAs, @Nullable InetAddress expectedSource, AuditLogEntryType expectedType)
+    private void assertSingleAuditEntry(AuthModel model, @Nullable String caller, @Nullable String proxyTarget, AuditLogEntryType expectedType)
     {
-        assertSingleAuditEntry(model, caller, expectedExecutedAs, expectedSource, expectedType, false);
+        boolean failure = expectedType == AuditLogEntryType.UNAUTHORIZED_ATTEMPT || expectedType == AuditLogEntryType.REQUEST_FAILURE;
+        assertSingleAuditEntry(model, caller, proxyTarget, expectedType, failure);
+    }
+
+    // TODO: DCL statements with AuditLogContext.keyspace == null (GRANT/REVOKE role, ALTER ROLE, LIST *)
+    //  currently inherit the keyspace "ClientState.getRawKeyspace()" in AuditLogEntry.Builder.setKeyspace()
+    //  and get dropped when the session keyspace is an excluded keyspace
+    private void assertSingleAuditEntry(AuthModel model, @Nullable String caller, @Nullable String proxyTarget, AuditLogEntryType expectedType, boolean inheritsSessionKeyspace)
+    {
+        String auditCaller = caller != null ? caller : "cassandra";
+        boolean isProxied = proxyTarget != null && !auditCaller.equals(proxyTarget);
+        assertSingleAuditEntry(model, auditCaller,
+                               isProxied ? proxyTarget : null,
+                               isProxied ? PROXY_CLIENT_ADDR : null,
+                               expectedType,
+                               inheritsSessionKeyspace && isFailureFilteredByKeyspace(auditCaller, isProxied));
     }
 
     private void assertSingleAuditEntry(AuthModel model, String caller, @Nullable String expectedExecutedAs, @Nullable InetAddress expectedSource, AuditLogEntryType expectedType, boolean filteredByKeyspace)
@@ -889,7 +946,7 @@ public class AuthorizationStatefulTest extends CQLTester
                 }
                 catch (InvalidQueryException e)
                 {
-                    assertSingleAuditEntry(model, caller, proxyTarget, PROXY_CLIENT_ADDR, AuditLogEntryType.REQUEST_FAILURE);
+                    assertSingleAuditEntry(model, caller, proxyTarget, AuditLogEntryType.REQUEST_FAILURE);
                 }
             }
             assertEquals("Proxied USE must not change session keyspace", prevKs, sessionNet().getLoggedKeyspace());
@@ -911,13 +968,13 @@ public class AuthorizationStatefulTest extends CQLTester
         {
             if (!guardrailBlocked)
                 fail(String.format("Expected UnauthorizedException (not InvalidQueryException) for %s -> %s: %s", caller, target, e.getMessage()));
-            assertSingleAuditEntry(model, caller, target, PROXY_CLIENT_ADDR, AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
+            assertSingleAuditEntry(model, caller, target, AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
         }
         catch (UnauthorizedException e)
         {
             if(guardrailBlocked)
                 fail(String.format("Expected InvalidQueryException (guardrail) for %s -> %s: %s", caller, target, e.getMessage()));
-            assertSingleAuditEntry(model, caller, target, PROXY_CLIENT_ADDR, AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
+            assertSingleAuditEntry(model, caller, target, AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
         }
     }
 
@@ -972,7 +1029,7 @@ public class AuthorizationStatefulTest extends CQLTester
                 fail(String.format("Expected InvalidQueryException for relative write as %s -> %s (sessionKs=%s)", caller, proxyTarget, sessionKeyspace.get(caller)));
             if (!canModify)
                 fail(String.format("Expected UnauthorizedException because user %s lacks MODIFY on %s", effectiveUser, targetTbl));
-            assertSingleAuditEntry(model, caller, expectedExecutedAs, expectedSource, AuditLogEntryType.UPDATE);
+            assertSingleAuditEntry(model, caller, proxyTarget, AuditLogEntryType.UPDATE);
         }
         catch (InvalidQueryException e)
         {
@@ -1083,7 +1140,7 @@ public class AuthorizationStatefulTest extends CQLTester
                 fail(String.format("Expected InvalidQueryException for relative SELECT as %s -> %s (sessionKs=%s)", caller, proxyTarget, sessionKeyspace.get(caller)));
             if (!perms.contains(Permission.SELECT))
                 fail(String.format("Expected UnauthorizedException because user %s lacks SELECT on %s", effectiveUser, targetTbl));
-            assertSingleAuditEntry(model, caller, expectedExecutedAs, expectedSource, AuditLogEntryType.SELECT);
+            assertSingleAuditEntry(model, caller, proxyTarget, AuditLogEntryType.SELECT);
 
             String actualVal = rs.one().getString("val");
             String expectedVal = perms.contains(Permission.UNMASK) ? CLEAR_VAL : MASKED_VAL;
@@ -1182,7 +1239,7 @@ public class AuthorizationStatefulTest extends CQLTester
                        .build();
     }
 
-    private void assertUnauthorized(String cql, @Nullable String proxyTarget)
+    private void assertUnauthorized(AuthModel model, @Nullable String caller, @Nullable String proxyTarget, String cql)
     {
         try
         {
@@ -1191,11 +1248,11 @@ public class AuthorizationStatefulTest extends CQLTester
         }
         catch (UnauthorizedException expected)
         {
-            // Expected authorization failure
+            assertSingleAuditEntry(model, caller, proxyTarget, AuditLogEntryType.UNAUTHORIZED_ATTEMPT);
         }
     }
 
-    private void assertRejected(Statement stmt, @Nullable String proxyTarget)
+    private void assertRejected(AuthModel model, @Nullable String caller, @Nullable String proxyTarget, Statement stmt)
     {
         try
         {
@@ -1204,7 +1261,7 @@ public class AuthorizationStatefulTest extends CQLTester
         }
         catch (InvalidQueryException expected)
         {
-            // Expected rejection from Cassandra query engine
+            assertSingleAuditEntry(model, caller, proxyTarget, AuditLogEntryType.REQUEST_FAILURE);
         }
     }
 
@@ -1219,6 +1276,9 @@ public class AuthorizationStatefulTest extends CQLTester
             for (String r2 : ALL_ROLES)
                 if (!r1.equals(r2))
                     executeIgnoringInvalid(RoleMembership.revoke(r1, r2));
+
+        for (String role : ALL_ROLES)
+            executeNet("ALTER ROLE IF EXISTS " + role + " WITH SUPERUSER = " + SU.equals(role) + " AND LOGIN = " + LOGIN_ROLES.contains(role));
 
         auditLog().clear();
     }
@@ -1250,10 +1310,12 @@ public class AuthorizationStatefulTest extends CQLTester
         boolean proxySuperuserEnabled = false;
         Set<String> includedUsers = Collections.emptySet();
         Set<String> excludedUsers = Collections.emptySet();
+        final Set<String> superusers = new HashSet<>(Set.of(SU));
+        final Set<String> loginRoles = new HashSet<>(LOGIN_ROLES);
 
         boolean isEffectiveSuperuser(String user)
         {
-            return roles.expectedInheritedRoles(user).contains(RoleResource.role(SU));
+            return roles.expectedInheritedRoles(user).stream().anyMatch(r -> superusers.contains(r.getRoleName()));
         }
 
         Set<Permission> expectedPermissions(String user, IResource res)
@@ -1296,7 +1358,7 @@ public class AuthorizationStatefulTest extends CQLTester
         {
             if (caller.equals(target))
                 return true;
-            if (!LOGIN_ROLES.contains(target))
+            if (!loginRoles.contains(target))
                 return false;
             if (isEffectiveSuperuser(caller))
                 return true;
