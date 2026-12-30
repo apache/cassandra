@@ -41,6 +41,12 @@ Incremental backups are not enabled by default and must be enabled explicitly in
 Once enabled, Cassandra creates a hard link to each SSTable flushed or streamed
 locally in a `backups/` subdirectory of the keyspace data.
 Incremental backups of system tables are also created.
+If creating incremental backup hard links fails for an SSTable, Cassandra logs the error,
+removes any partial links created by that attempt on a best-effort basis, and increments the
+`org.apache.cassandra.metrics:type=Storage,name=IncrementalBackupFailures` counter without
+failing the flush, stream, or import. Failed backup links are not retried automatically;
+operators relying on incremental backups should monitor `IncrementalBackupFailures` and take a
+fresh snapshot after resolving the cause.
 
 == Data Directory Structure
 
