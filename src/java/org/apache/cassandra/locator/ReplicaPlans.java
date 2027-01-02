@@ -73,7 +73,6 @@ import org.apache.cassandra.tcm.membership.Directory;
 import org.apache.cassandra.tcm.membership.Location;
 import org.apache.cassandra.tcm.membership.NodeState;
 import org.apache.cassandra.utils.FBUtilities;
-import org.apache.cassandra.utils.Pair;
 
 import static com.google.common.collect.Iterables.any;
 import static com.google.common.collect.Iterables.filter;
@@ -208,14 +207,13 @@ public class ReplicaPlans
     /**
      * Construct a ReplicaPlan for writing to exactly one node, with CL.ONE. This node is *assumed* to be alive.
      */
-    public static ReplicaPlan.ForWrite forSingleReplicaWrite(ClusterMetadata metadata, Keyspace keyspace, Token token, Function<ClusterMetadata, Pair<Replica, EndpointsForToken>> replicasSupplier)
+    public static ReplicaPlan.ForWrite forSingleReplicaWrite(ClusterMetadata metadata, Keyspace keyspace, Token token, Function<ClusterMetadata, Replica> replicaSupplier)
     {
-        Pair<Replica, EndpointsForToken> replicas = replicasSupplier.apply(metadata);
-        EndpointsForToken one = EndpointsForToken.of(token, replicas.left);
+        EndpointsForToken one = EndpointsForToken.of(token, replicaSupplier.apply(metadata));
         EndpointsForToken empty = EndpointsForToken.empty(token);
 
-        return new ReplicaPlan.ForWrite(keyspace, keyspace.getReplicationStrategy(), ConsistencyLevel.ONE, empty, replicas.right, one, one,
-                                        (newClusterMetadata) -> forSingleReplicaWrite(newClusterMetadata, keyspace, token, replicasSupplier),
+        return new ReplicaPlan.ForWrite(keyspace, keyspace.getReplicationStrategy(), ConsistencyLevel.ONE, empty, one, one, one,
+                                        (newClusterMetadata) -> forSingleReplicaWrite(newClusterMetadata, keyspace, token, replicaSupplier),
                                         metadata.epoch);
     }
 
@@ -230,16 +228,16 @@ public class ReplicaPlans
      * is unclear we want to mix those latencies with read latencies, so this
      * may be a bit involved.
      */
-    public static Pair<Replica, EndpointsForToken> findCounterLeaderReplica(ClusterMetadata metadata, String keyspaceName, DecoratedKey key, String localDataCenter, ConsistencyLevel cl) throws UnavailableException
+    public static Replica findCounterLeaderReplica(ClusterMetadata metadata, String keyspaceName, DecoratedKey key, String localDataCenter, ConsistencyLevel cl) throws UnavailableException
     {
         Keyspace keyspace = Keyspace.open(keyspaceName);
         NodeProximity proximity = DatabaseDescriptor.getNodeProximity();
         AbstractReplicationStrategy replicationStrategy = keyspace.getReplicationStrategy();
 
-        EndpointsForToken allReplicas = metadata.placement(keyspace.getMetadata().params.replication).reads.forToken(key.getToken()).get();
+        EndpointsForToken replicas = metadata.placement(keyspace.getMetadata().params.replication).reads.forToken(key.getToken()).get();
 
         // CASSANDRA-13043: filter out those endpoints not accepting clients yet, maybe because still bootstrapping
-        EndpointsForToken replicas = allReplicas.filter(replica -> StorageService.instance.isRpcReady(replica.endpoint()));
+        replicas = replicas.filter(replica -> StorageService.instance.isRpcReady(replica.endpoint()));
 
         // CASSANDRA-17411: filter out endpoints that are not alive
         replicas = replicas.filter(replica -> FailureDetector.instance.isAlive(replica.endpoint()));
@@ -262,19 +260,28 @@ public class ReplicaPlans
 
             // No endpoint in local DC, pick the closest endpoint according to the configured proximity measures
             replicas = proximity.sortedByProximity(FBUtilities.getBroadcastAddressAndPort(), replicas);
-            return Pair.create(replicas.get(0), allReplicas);
+            return replicas.get(0);
         }
 
-        return Pair.create(localReplicas.get(ThreadLocalRandom.current().nextInt(localReplicas.size())), allReplicas);
+        return localReplicas.get(ThreadLocalRandom.current().nextInt(localReplicas.size()));
     }
 
     /**
      * A forwarding counter write is always sent to a single owning coordinator for the range, by the original coordinator
      * (if it is not itself an owner)
      */
-    public static ReplicaPlan.ForWrite forForwardingCounterWrite(ClusterMetadata metadata, Keyspace keyspace, Token token, Function<ClusterMetadata, Pair<Replica, EndpointsForToken>> replicas)
+    public static ReplicaPlan.ForWrite forForwardingCounterWrite(ClusterMetadata metadata, Keyspace keyspace, Token token, Replica leader, Function<ClusterMetadata, Replica> leaderSupplier)
     {
-        return forSingleReplicaWrite(metadata, keyspace, token, replicas);
+        Function<ClusterMetadata, Replica> maybePickNewLeader = _metadata -> {
+            // using read placements since thats what we check in findCounterLeaderReplica
+            EndpointsForToken current = _metadata.placement(keyspace.getMetadata().params.replication).reads.forToken(token).get();
+            // only pick a new leader if the old one is not still a replica
+            Replica oldLeader = current.byEndpoint().get(leader.endpoint());
+            if (oldLeader != null)
+                return oldLeader;
+            return leaderSupplier.apply(_metadata);
+        };
+        return forSingleReplicaWrite(metadata, keyspace, token, maybePickNewLeader);
     }
 
     public static ReplicaPlan.ForWrite forLocalBatchlogWrite()
