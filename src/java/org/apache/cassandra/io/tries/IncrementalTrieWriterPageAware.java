@@ -77,6 +77,9 @@ import org.apache.cassandra.io.util.DataOutputPlus;
  * page size, and we can continue the process.
  * <p>
  * Since this was the root of the trie, the current page is padded and the remaining nodes 0, 5 are written.
+ * <p>
+ * WARNING: Do not keep references to the keys given to {@code add}. Callers reuse the bytes behind a key after the next
+ * {@code add} (see {@link IncrementalTrieWriter#add}). Keep only the bytes copied into nodes.
  */
 @NotThreadSafe
 public class IncrementalTrieWriterPageAware<VALUE>

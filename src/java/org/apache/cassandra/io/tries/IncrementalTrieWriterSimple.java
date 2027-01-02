@@ -36,6 +36,9 @@ import org.apache.cassandra.io.util.DataOutputPlus;
  * <p>
  * Note: This class is currently unused (but tested) and stands only as form of documentation for
  * {@link IncrementalTrieWriterPageAware}.
+ * <p>
+ * WARNING: Do not keep references to the keys given to {@code add}. Callers reuse the bytes behind a key after the next
+ * {@code add} (see {@link IncrementalTrieWriter#add}). Keep only the bytes copied into nodes.
  */
 @NotThreadSafe
 public class IncrementalTrieWriterSimple<VALUE>

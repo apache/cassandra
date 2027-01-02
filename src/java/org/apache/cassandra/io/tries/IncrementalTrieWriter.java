@@ -35,6 +35,12 @@ public interface IncrementalTrieWriter<VALUE> extends AutoCloseable
 {
     /**
      * Add an entry to the trie with the associated value.
+     * <p>
+     * WARNING: Callers can reuse the bytes behind a key after this call (see {@code PartitionIndexBuilder}). The
+     * writer may keep a reference to {@code next} only until the following call to {@code add}, {@code reset} or
+     * {@code close}, and it may read the key again only during that following call. An implementation must not
+     * keep any key, or any view of its bytes, longer than that. If a writer needs a key for longer, it must make
+     * its own copy of the bytes.
      */
     void add(ByteComparable next, VALUE value) throws IOException;
 

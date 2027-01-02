@@ -36,6 +36,9 @@ import org.apache.cassandra.io.util.DataOutputPlus;
  * This class intentionally repeats code present in the parent class, both in the in-stack and on-heap versions
  * of each of the three implemented recursive operations. Removing this repetition can cause higher stack usage
  * and thus stack overflow failures.
+ * <p>
+ * WARNING: Do not keep references to the keys given to {@code add}. Callers reuse the bytes behind a key after the next
+ * {@code add} (see {@link IncrementalTrieWriter#add}). Keep only the bytes copied into nodes.
  */
 @NotThreadSafe
 public class IncrementalDeepTrieWriterPageAware<VALUE> extends IncrementalTrieWriterPageAware<VALUE>
