@@ -153,13 +153,13 @@ public interface Compressor
 
         private static final int INTEGER_BYTES = 4;
         private final net.jpountz.lz4.LZ4Compressor compressor;
-        private final net.jpountz.lz4.LZ4Decompressor decompressor;
+        private final net.jpountz.lz4.LZ4SafeDecompressor decompressor;
 
         private LZ4Compressor()
         {
             final LZ4Factory lz4Factory = LZ4Factory.fastestInstance();
             compressor = lz4Factory.fastCompressor();
-            decompressor = lz4Factory.decompressor();
+            decompressor = lz4Factory.safeDecompressor();
         }
 
         public Envelope compress(Envelope uncompressed)
@@ -214,9 +214,11 @@ public interface Compressor
 
                 try
                 {
-                    int read = decompressor.decompress(input, INTEGER_BYTES, output.array(), output.arrayOffset(), uncompressedLength);
-                    if (read != input.length - INTEGER_BYTES)
-                        throw new IOException("Compressed lengths mismatch");
+                    int compressedLength = input.length - INTEGER_BYTES;
+                    int written = decompressor.decompress(input, INTEGER_BYTES, compressedLength,
+                                                          output.array(), output.arrayOffset(), uncompressedLength);
+                    if (written != uncompressedLength)
+                        throw new IOException("Uncompressed lengths mismatch");
 
                     output.writerIndex(uncompressedLength);
 
