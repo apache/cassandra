@@ -113,6 +113,12 @@ public abstract class ForwardingSSTableReader extends SSTableReader
     }
 
     @Override
+    public boolean checkBloomFilterOrNotifySkipped(DecoratedKey key, SSTableReadsListener listener)
+    {
+        return delegate.checkBloomFilterOrNotifySkipped(key, listener);
+    }
+
+    @Override
     public void setupOnline()
     {
         delegate.setupOnline();
@@ -230,6 +236,12 @@ public abstract class ForwardingSSTableReader extends SSTableReader
     public UnfilteredRowIterator rowIterator(DecoratedKey key, Slices slices, ColumnFilter selectedColumns, boolean reversed, SSTableReadsListener listener)
     {
         return delegate.rowIterator(key, slices, selectedColumns, reversed, listener);
+    }
+
+    @Override
+    public UnfilteredRowIterator rowIterator(DecoratedKey key, Slices slices, ColumnFilter selectedColumns, boolean reversed, SSTableReadsListener listener, boolean skipBloomFilterCheck)
+    {
+        return delegate.rowIterator(key, slices, selectedColumns, reversed, listener, skipBloomFilterCheck);
     }
 
     @Override
