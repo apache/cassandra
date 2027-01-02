@@ -142,6 +142,52 @@ public abstract class TrieMemtableFlushSetTestBase extends CQLTester
 
     }
 
+    @Test
+    public void checkFlushSetIsEmpty()
+    {
+        String keyspace = createKeyspace("CREATE KEYSPACE %s with replication = { 'class' : 'SimpleStrategy', 'replication_factor' : 1 } and durable_writes = false");
+        String trieTable = createTable(keyspace, "CREATE TABLE %s ( userid bigint, picid bigint, commentid bigint, PRIMARY KEY(userid, picid))" +
+                                                 " WITH memtable = 'trie_" + shardsCount + "'");
+        String skipListTable = createTable(keyspace, "CREATE TABLE %s ( userid bigint, picid bigint, commentid bigint, PRIMARY KEY(userid, picid))" +
+                                                     " WITH memtable = 'skiplist'");
+        execute("use " + keyspace + ';');
+
+        ColumnFamilyStore trieCfs = Keyspace.open(keyspace).getColumnFamilyStore(trieTable);
+        ColumnFamilyStore skipListCfs = Keyspace.open(keyspace).getColumnFamilyStore(skipListTable);
+
+        for (ColumnFamilyStore cfs : ImmutableList.of(trieCfs, skipListCfs))
+        {
+            Memtable memtable = cfs.getCurrentMemtable();
+            assertFlushSetEmpty(memtable.getFlushSet(null, null), true);
+            assertFlushSetEmpty(memtable.getFlushSet(getMinPosition(cfs), getMaxPosition(cfs)), true);
+        }
+
+        long writtenKeyId = 1L;
+        execute("INSERT INTO " + trieTable + "(userid, picid, commentid) VALUES (?, ?, ?)", writtenKeyId, 1L, 2L);
+        execute("INSERT INTO " + skipListTable + "(userid, picid, commentid) VALUES (?, ?, ?)", writtenKeyId, 1L, 2L);
+
+        DecoratedKey writtenKey = trieCfs.getPartitioner().decorateKey(LongType.instance.decompose(writtenKeyId));
+
+        for (ColumnFamilyStore cfs : ImmutableList.of(trieCfs, skipListCfs))
+        {
+            Memtable memtable = cfs.getCurrentMemtable();
+            assertFlushSetEmpty(memtable.getFlushSet(null, null), false);
+            assertFlushSetEmpty(memtable.getFlushSet(getMinPosition(cfs), getMaxPosition(cfs)), false);
+            assertFlushSetEmpty(memtable.getFlushSet(writtenKey, getMaxPosition(cfs)), false);
+
+            // Empty slices of a non-empty memtable
+            assertFlushSetEmpty(memtable.getFlushSet(getMinPosition(cfs), writtenKey), true);
+            assertFlushSetEmpty(memtable.getFlushSet(writtenKey.getToken().maxKeyBound(), getMaxPosition(cfs)), true);
+            assertFlushSetEmpty(memtable.getFlushSet(writtenKey, writtenKey), true);
+        }
+    }
+
+    private static void assertFlushSetEmpty(Memtable.FlushablePartitionSet<?> flushSet, boolean expectedEmpty)
+    {
+        Assert.assertEquals(expectedEmpty, flushSet.partitionCount() == 0);
+        Assert.assertEquals(expectedEmpty, flushSet.isEmpty());
+    }
+
     private static void testShardRanges(ShardBoundaries shardBoundaries, ColumnFamilyStore cfs, Memtable memtable, Memtable memtableToCompare)
     {
         for (int fromShardIndex = 0; fromShardIndex < shardBoundaries.shardCount(); fromShardIndex++)
