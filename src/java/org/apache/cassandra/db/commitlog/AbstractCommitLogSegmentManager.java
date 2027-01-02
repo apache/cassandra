@@ -174,7 +174,7 @@ public abstract class AbstractCommitLogSegmentManager
                     case SHUTTING_DOWN:
                         // If shutdown() started and finished during segment creation, we are now left with a
                         // segment that no one will consume. Discard it.
-                        discardAvailableSegment();
+                        discardAvailableSegmentUninterruptibly();
                         return;
 
                     case NORMAL:
@@ -205,7 +205,7 @@ public abstract class AbstractCommitLogSegmentManager
             {
                 if (!CommitLog.handleCommitError("Failed managing commit log segments", t))
                 {
-                    discardAvailableSegment();
+                    discardAvailableSegmentUninterruptibly();
                     throw new TerminateException();
                 }
 
@@ -232,9 +232,20 @@ public abstract class AbstractCommitLogSegmentManager
 
             if (interrupted)
             {
-                discardAvailableSegment();
+                discardAvailableSegmentUninterruptibly();
                 throw new InterruptedException();
             }
+        }
+
+        /**
+         * Discards the prepared segment with the interrupt status cleared, holding this monitor, which the executor
+         * takes to deliver an interrupt, as an interrupt can fail the segment's IO with ClosedByInterruptException.
+         * The interrupt status is not restored, as all callers leave run() straight after.
+         */
+        private synchronized void discardAvailableSegmentUninterruptibly()
+        {
+            Thread.interrupted();
+            discardAvailableSegment();
         }
     }
 
