@@ -2676,9 +2676,16 @@ public class StorageProxy implements StorageProxyMBean
 
         // sends a data request to the closest replica, and a digest request to the others. If we have a speculating
         // read executor, we'll only send read requests to enough replicas to satisfy the consistency level
+        LocalReadRunnable[] localReads = new LocalReadRunnable[cmdCount];
         for (int i=0; i<cmdCount; i++)
         {
-            reads[i].executeAsync();
+            localReads[i] = reads[i].sendRemoteRequests();
+        }
+
+        // A local read can run on this thread and block on disk, so it must follow every partition's remote requests
+        for (int i=0; i<cmdCount; i++)
+        {
+            AbstractReadExecutor.executeLocalRead(localReads[i]);
         }
 
         // if we have a speculating read executor and it looks like we may not receive a response from the initial

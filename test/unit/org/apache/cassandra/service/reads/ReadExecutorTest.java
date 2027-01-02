@@ -18,7 +18,10 @@
 
 package org.apache.cassandra.service.reads;
 
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.junit.Before;
@@ -30,8 +33,12 @@ import org.apache.cassandra.ServerTestUtils;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.ConsistencyLevel;
+import org.apache.cassandra.db.EmptyIterators;
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.ReadCommand;
+import org.apache.cassandra.db.ReadExecutionController;
 import org.apache.cassandra.db.SinglePartitionReadCommand;
+import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.distributed.test.log.ClusterMetadataTestHelper;
@@ -43,14 +50,18 @@ import org.apache.cassandra.locator.EndpointsForToken;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.ReplicaPlan;
 import org.apache.cassandra.net.Message;
+import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.NoPayload;
 import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.schema.KeyspaceParams;
+import org.apache.cassandra.service.reads.repair.ReadRepair;
 import org.apache.cassandra.tcm.Epoch;
 import org.apache.cassandra.transport.Dispatcher;
+import org.apache.cassandra.utils.FBUtilities;
 
 import static java.util.concurrent.TimeUnit.DAYS;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static org.apache.cassandra.Util.spinAssertEquals;
 import static org.apache.cassandra.db.ConsistencyLevel.LOCAL_QUORUM;
 import static org.apache.cassandra.locator.ReplicaUtils.full;
 import static org.junit.Assert.assertEquals;
@@ -240,6 +251,51 @@ public class ReadExecutorTest
         {
             assertSame(ExceptionUtils.getStackTrace(t), ReadFailureException.class, t.getClass());
             assertTrue(t.getMessage().contains(RequestFailureReason.READ_TOO_MANY_TOMBSTONES.name()));
+        }
+    }
+
+    @Test
+    public void testRemoteRequestsSentBeforeLocalRead()
+    {
+        assertRemoteRequestSentBeforeLocalRead((command, replicaPlan) ->
+            new AbstractReadExecutor.NeverSpeculatingReadExecutor(ReadCoordinator.DEFAULT, cfs, command, replicaPlan, Dispatcher.RequestTime.forImmediateExecution(), false)
+                .executeAsync());
+    }
+
+    @Test
+    public void testRemoteRepairReadsSentBeforeLocalRead()
+    {
+        assertRemoteRequestSentBeforeLocalRead((command, replicaPlan) ->
+            ReadRepair.create(ReadCoordinator.DEFAULT, command, ReplicaPlan.shared(replicaPlan), Dispatcher.RequestTime.forImmediateExecution())
+                      .startRepair(null, result -> {}));
+    }
+
+    private void assertRemoteRequestSentBeforeLocalRead(BiConsumer<ReadCommand, ReplicaPlan.ForTokenRead> read)
+    {
+        List<String> events = new CopyOnWriteArrayList<>();
+        MockSinglePartitionReadCommand command = new MockSinglePartitionReadCommand(DAYS.toMillis(365))
+        {
+            @Override
+            public UnfilteredPartitionIterator executeLocally(ReadExecutionController controller)
+            {
+                events.add("local read");
+                return EmptyIterators.unfilteredPartition(metadata());
+            }
+        };
+        EndpointsForToken replicas = EndpointsForToken.of(dummy, full(FBUtilities.getBroadcastAddressAndPort()), targets.get(0));
+
+        MessagingService.instance().outboundSink.add((message, to, type) -> {
+            events.add("remote request");
+            return false;
+        });
+        try
+        {
+            read.accept(command, plan(LOCAL_QUORUM, replicas, replicas));
+            spinAssertEquals(List.of("remote request", "local read"), () -> List.copyOf(events));
+        }
+        finally
+        {
+            MessagingService.instance().outboundSink.clear();
         }
     }
 

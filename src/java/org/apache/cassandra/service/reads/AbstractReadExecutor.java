@@ -17,6 +17,8 @@
  */
 package org.apache.cassandra.service.reads;
 
+import javax.annotation.Nullable;
+
 import com.google.common.base.Preconditions;
 
 import org.slf4j.Logger;
@@ -117,25 +119,29 @@ public abstract class AbstractReadExecutor
         return readRepair;
     }
 
-    protected void makeFullDataRequests(ReplicaCollection<?> replicas)
+    @Nullable
+    protected LocalReadRunnable makeFullDataRequests(ReplicaCollection<?> replicas)
     {
         assert all(replicas, Replica::isFull);
-        makeRequests(command, replicas);
+        return makeRequests(command, replicas);
     }
 
-    protected void makeTransientDataRequests(Iterable<Replica> replicas)
+    @Nullable
+    protected LocalReadRunnable makeTransientDataRequests(Iterable<Replica> replicas)
     {
-        makeRequests(command.copyAsTransientQuery(replicas), replicas);
+        return makeRequests(command.copyAsTransientQuery(replicas), replicas);
     }
 
-    protected void makeDigestRequests(Iterable<Replica> replicas)
+    @Nullable
+    protected LocalReadRunnable makeDigestRequests(Iterable<Replica> replicas)
     {
         assert all(replicas, Replica::isFull);
         // only send digest requests to full replicas, send data requests instead to the transient replicas
-        makeRequests(command.copyAsDigestQuery(replicas), replicas);
+        return makeRequests(command.copyAsDigestQuery(replicas), replicas);
     }
 
-    private void makeRequests(ReadCommand readCommand, Iterable<Replica> replicas)
+    @Nullable
+    private LocalReadRunnable makeRequests(ReadCommand readCommand, Iterable<Replica> replicas)
     {
         boolean hasLocalEndpoint = false;
         Message<ReadCommand> message = null;
@@ -161,12 +167,11 @@ public abstract class AbstractReadExecutor
             coordinator.sendReadCommand(message, endpoint, handler);
         }
 
-        // We delay the local (potentially blocking) read till the end to avoid stalling remote requests.
-        if (hasLocalEndpoint)
-        {
-            logger.trace("reading {} locally", readCommand.isDigestQuery() ? "digest" : "data");
-            Stage.READ.maybeExecuteImmediately(new LocalReadRunnable(readCommand, handler, requestTime));
-        }
+        if (!hasLocalEndpoint)
+            return null;
+
+        logger.trace("reading {} locally", readCommand.isDigestQuery() ? "digest" : "data");
+        return new LocalReadRunnable(readCommand, handler, requestTime);
     }
 
     /**
@@ -180,14 +185,33 @@ public abstract class AbstractReadExecutor
      */
     public void executeAsync()
     {
+        executeLocalRead(sendRemoteRequests());
+    }
+
+    /**
+     * @return the local read, for the caller to run once every remote request of the query is sent; null if this node
+     * is not a replica
+     */
+    @Nullable
+    public LocalReadRunnable sendRemoteRequests()
+    {
         EndpointsForToken selected = replicaPlan().contacts();
         EndpointsForToken fullDataRequests = selected.filter(Replica::isFull, initialDataRequestCount);
-        makeFullDataRequests(fullDataRequests);
+        LocalReadRunnable localDataRead = makeFullDataRequests(fullDataRequests);
         EndpointsForToken transientRequests = selected.filter(Replica::isTransient);
-        makeTransientDataRequests(transientRequests);
+        LocalReadRunnable localTransientRead = makeTransientDataRequests(transientRequests);
         EndpointsForToken digestRequests = selected.filter(r -> r.isFull() && !fullDataRequests.contains(r));
-        makeDigestRequests(digestRequests);
+        LocalReadRunnable localDigestRead = makeDigestRequests(digestRequests);
         coordinator.notifyOfInitialContacts(fullDataRequests, transientRequests, digestRequests);
+
+        // The groups are disjoint, so this node is in at most one of them
+        return localDataRead != null ? localDataRead : localTransientRead != null ? localTransientRead : localDigestRead;
+    }
+
+    public static void executeLocalRead(@Nullable LocalReadRunnable localRead)
+    {
+        if (localRead != null)
+            Stage.READ.maybeExecuteImmediately(localRead);
     }
 
     /**
@@ -394,10 +418,11 @@ public abstract class AbstractReadExecutor
         }
 
         @Override
-        public void executeAsync()
+        public LocalReadRunnable sendRemoteRequests()
         {
-            super.executeAsync();
+            LocalReadRunnable localRead = super.sendRemoteRequests();
             cfs.metric.speculativeRetries.inc();
+            return localRead;
         }
 
         @Override
