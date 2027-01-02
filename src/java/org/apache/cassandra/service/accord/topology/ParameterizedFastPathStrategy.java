@@ -320,7 +320,7 @@ public class ParameterizedFastPathStrategy implements FastPathStrategy
         StringBuilder sb = new StringBuilder("{");
         sb.append('\'').append(SIZE).append("':").append(size);
         if (!dcs.isEmpty())
-            sb.append(", ").append(DCS).append(':').append('\'').append(DC_JOINER.join(dcStrings())).append('\'');
+            sb.append(", '").append(DCS).append("':'").append(DC_JOINER.join(dcStrings())).append('\'');
 
         return sb.append('}').toString();
     }

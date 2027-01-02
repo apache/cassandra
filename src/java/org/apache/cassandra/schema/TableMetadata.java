@@ -1417,7 +1417,8 @@ public class TableMetadata implements SchemaElement
 
         public Builder recordColumnDrop(ColumnMetadata column, long timeMicros)
         {
-            droppedColumns.put(column.name.bytes, new DroppedColumn(column.withNewType(column.type.expandUserTypes()), timeMicros));
+            // without the mask, as its function can be dropped too
+            droppedColumns.put(column.name.bytes, new DroppedColumn(column.withNewType(column.type.expandUserTypes()).withNewMask(null), timeMicros));
             return this;
         }
 
@@ -2142,7 +2143,7 @@ public class TableMetadata implements SchemaElement
                 Epoch.serializer.serialize(t.epoch, out, version);
 
             t.id.serialize(out);
-            out.writeUTF(t.partitioner.getClass().getCanonicalName());
+            out.writeUTF(t.partitioner.getClass().getName());
             out.writeUTF(t.kind.name());
             TableParams.serializer.serialize(t.params, out, version);
 
@@ -2204,7 +2205,7 @@ public class TableMetadata implements SchemaElement
             long size = sizeof(t.keyspace) +
                         sizeof(t.name) +
                         t.id.serializedSize() +
-                        sizeof(t.partitioner.getClass().getCanonicalName()) +
+                        sizeof(t.partitioner.getClass().getName()) +
                         sizeof(t.kind.name()) +
                         TableParams.serializer.serializedSize(t.params, version);
 

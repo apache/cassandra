@@ -20,6 +20,7 @@ package org.apache.cassandra.cql3.constraints;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 
@@ -62,6 +63,9 @@ public class ScalarColumnConstraint extends AbstractFunctionConstraint<ScalarCol
     List.of(ByteType.instance, CounterColumnType.instance, DecimalType.instance, DoubleType.instance,
             FloatType.instance, Int32Type.instance, IntegerType.instance, LongType.instance,
             ShortType.instance, TimeType.instance, SimpleDateType.instance, TimestampType.instance);
+
+    private static final long MIN_DATE_MILLIS = Instant.parse("0001-01-01T00:00:00Z").toEpochMilli();
+    private static final long MAX_DATE_MILLIS = Instant.parse("9999-12-31T23:59:59.999Z").toEpochMilli();
 
     @VisibleForTesting
     public static final List<Operator> SUPPORTED_OPERATORS = List.of(EQ, NEQ, GTE, GT, LTE, LT);
@@ -148,6 +152,16 @@ public class ScalarColumnConstraint extends AbstractFunctionConstraint<ScalarCol
     {
         validateTypes(columnMetadata);
         prepare(columnMetadata.type);
+        // 'now' and dates without a time zone are another value when they are parsed again
+        if (columnMetadata.type.unwrap() instanceof TimestampType)
+            term = '\'' + timestampText(TimestampType.instance.toTimeInMillis(value)) + '\'';
+    }
+
+    private static String timestampText(long millis)
+    {
+        // years that don't have four digits can't be read from a date
+        return millis >= MIN_DATE_MILLIS && millis <= MAX_DATE_MILLIS ? TimestampType.instance.getString(TimestampType.instance.fromTimeInMillis(millis))
+                                                                      : Long.toString(millis);
     }
 
     @Override

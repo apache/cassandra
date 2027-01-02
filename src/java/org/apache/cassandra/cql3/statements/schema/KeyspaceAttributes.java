@@ -114,7 +114,7 @@ public final class KeyspaceAttributes extends PropertyDefinitions
                                       ? previous.replication
                                       : ReplicationParams.fromMapWithDefaults(getAllReplicationOptions(), previousOptions);
         FastPathStrategy fastPath = getFastPathStrategy();
-        return new KeyspaceParams(durableWrites, replication, fastPath != null ? fastPath : previous.fastPath);
+        return new KeyspaceParams(durableWrites, replication, fastPath != null ? fastPath : previous.fastPath, previous.comment, previous.securityLabel);
     }
 
     public boolean hasOption(Option option)
