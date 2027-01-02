@@ -1147,6 +1147,19 @@ native_transport_allow_older_protocols: true
 # native_transport_rate_limiting_enabled: false
 # native_transport_max_requests_per_second: 1000000
 
+# When enabled, nodes will signal connected clients before shutting down,
+# allowing in-flight requests to complete without client-visible timeouts during maintenance.
+#
+# Requires driver support for the GRACEFUL_DISCONNECT event type.
+# See: https://cassandra.apache.org/doc/latest/cassandra/managing/operating/graceful_disconnect.html
+# graceful_disconnect_enabled: false
+
+# Time given to subscribed clients, after the GRACEFUL_DISCONNECT event is sent, to receive the
+# responses to the requests they have sent and close their connections. Connections still open
+# when it expires are force-closed. A duration longer than native_transport_timeout is recommended.
+# Must be positive. To skip the wait, disable graceful_disconnect_enabled.
+# graceful_disconnect_grace_period: 15s
+
 # The address or interface to bind the native transport server to.
 #
 # Set rpc_address OR rpc_interface, not both.

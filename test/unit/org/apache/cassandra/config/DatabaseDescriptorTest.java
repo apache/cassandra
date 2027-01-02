@@ -883,6 +883,50 @@ public class DatabaseDescriptorTest
     }
 
     @Test
+    public void testGracefulDisconnectDefaults()
+    {
+        Config config = new Config();
+        Assertions.assertThat(config.graceful_disconnect_enabled).as("Graceful disconnect should be disabled by default").isFalse();
+        Assertions.assertThat(config.graceful_disconnect_grace_period.toMilliseconds())
+                  .as("Default graceful_disconnect_grace_period should be longer than the default native_transport_timeout")
+                  .isEqualTo(15000)
+                  .isGreaterThan(config.native_transport_timeout.toMilliseconds());
+    }
+
+    @Test
+    public void testGracefulDisconnectGracePeriodValidatedFromYaml()
+    {
+        Config config = new Config();
+        config.graceful_disconnect_enabled = true;
+
+        config.graceful_disconnect_grace_period = new DurationSpec.LongMillisecondsBound("0ms");
+        assertThatThrownBy(() -> DatabaseDescriptor.validateGracefulDisconnectConfig(config))
+        .isInstanceOf(ConfigurationException.class)
+        .hasMessageContaining("graceful_disconnect_grace_period must be positive");
+
+        // Shorter than native_transport_timeout is allowed, only warned about.
+        config.graceful_disconnect_grace_period = new DurationSpec.LongMillisecondsBound("5s");
+        DatabaseDescriptor.validateGracefulDisconnectConfig(config);
+    }
+
+    @Test
+    public void testGracefulDisconnectGracePeriod()
+    {
+        long originalValue = DatabaseDescriptor.getGracefulDisconnectGracePeriod();
+        try
+        {
+            DatabaseDescriptor.setGracefulDisconnectGracePeriod(3000);
+            Assertions.assertThat(DatabaseDescriptor.getGracefulDisconnectGracePeriod()).as("graceful_disconnect_grace_period should be updated to 3000").isEqualTo(3000);
+            Assertions.assertThatThrownBy(() -> DatabaseDescriptor.setGracefulDisconnectGracePeriod(0)).isInstanceOf(IllegalArgumentException.class);
+            Assertions.assertThatThrownBy(() -> DatabaseDescriptor.setGracefulDisconnectGracePeriod(-10)).isInstanceOf(IllegalArgumentException.class);
+        }
+        finally
+        {
+            DatabaseDescriptor.setGracefulDisconnectGracePeriod(originalValue);
+        }
+    }
+
+    @Test
     public void testRowIndexSizeAbortEnabledWarnDisabled()
     {
         Config conf = new Config();

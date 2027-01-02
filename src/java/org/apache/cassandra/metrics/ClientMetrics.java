@@ -98,6 +98,12 @@ public final class ClientMetrics
     private Meter unknownException;
     private Timer queueTime;
 
+    private AtomicInteger connectionsDraining;
+
+    @SuppressWarnings({ "unused", "FieldCanBeLocal" })
+    private Gauge<Integer> connectionsDrainingGauge;
+    private Meter forcedDisconnects;
+
     private static final String AUTH_SUCCESS = "AuthSuccess";
 
     private static final String AUTH_FAILURE = "AuthFailure";
@@ -188,6 +194,33 @@ public final class ClientMetrics
         protocolException.mark();
     }
 
+    public void startDraining(int connections)
+    {
+        connectionsDraining.addAndGet(connections);
+    }
+
+    public void decrementConnectionsDraining()
+    {
+        connectionsDraining.decrementAndGet();
+    }
+
+    @VisibleForTesting
+    public int getConnectionsDraining()
+    {
+        return connectionsDraining.get();
+    }
+
+    public void markForcedDisconnect(int forceDisconnectedClients)
+    {
+        forcedDisconnects.mark(forceDisconnectedClients);
+    }
+
+    @VisibleForTesting
+    public long getForcedDisconnectsCount()
+    {
+        return forcedDisconnects.getCount();
+    }
+
     public void markSSLHandshakeException()
     {
         sslHandshakeException.mark();
@@ -252,6 +285,10 @@ public final class ClientMetrics
         connectionPaused = registerMeter("ConnectionPaused");
         requestDiscarded = registerMeter("RequestDiscarded");
         requestDispatched = registerMeter("RequestDispatched");
+
+        connectionsDraining = new AtomicInteger();
+        connectionsDrainingGauge = registerGauge("ConnectionsDraining", connectionsDraining::get);
+        forcedDisconnects = registerMeter("ForcedDisconnects");
 
         timedOutBeforeProcessing = registerMeter("TimedOutBeforeProcessing");
         protocolException = registerMeter("ProtocolException");

@@ -1,0 +1,233 @@
+= Graceful Disconnect
+
+Without graceful disconnect, when a node is taken offline for maintenance,
+its clients can get timeout errors. With graceful disconnect enabled, the
+node first sends a `GRACEFUL_DISCONNECT` event on every connection that
+subscribed to it, so that drivers which support the event can send their subsequent
+requests elsewhere before the connection is closed, and the clients
+typically see no errors. Connections that did not subscribe are disconnected as they are
+without the feature.
+
+Graceful disconnect is not a crash-safety mechanism. If a node is killed
+with `SIGKILL`, runs out of memory or loses power, no event is sent.
+
+== Requirements
+
+Graceful disconnect requires:
+
+* native protocol v4 or later,
+* `graceful_disconnect_enabled: true` on the node, and
+* a client driver that supports the `GRACEFUL_DISCONNECT` event.
+
+[cols="1,1",options="header"]
+|===
+|Driver |Status
+|Java |https://issues.apache.org/jira/browse/CASSJAVA-124[In progress]
+|Python |https://issues.apache.org/jira/browse/CASSPYTHON-16[In progress]
+|Node.js |https://issues.apache.org/jira/browse/CASSNODEJS-5[Not started]
+|Go |https://issues.apache.org/jira/browse/CASSGO-117[Not started]
+|C++ |https://issues.apache.org/jira/browse/CASSCPP-7[Not started]
+|===
+
+The feature is specified in
+https://cwiki.apache.org/confluence/pages/viewpage.action?pageId=406619103[CEP-59],
+and the protocol details are in the
+xref:cassandra:reference/native-protocol.adoc[native protocol
+specification].
+
+== Configuration
+
+Graceful disconnect is controlled by two configs in `cassandra.yaml`. To
+enable it:
+
+[source,yaml]
+----
+graceful_disconnect_enabled: true
+graceful_disconnect_grace_period: 15s
+----
+
+[cols="1,1,1,4,3",options="header"]
+|===
+|Setting |Type |Default |Description |Change at runtime
+|`graceful_disconnect_enabled` |boolean |`false` |Sends
+`GRACEFUL_DISCONNECT` to subscribed connections before the native transport
+stops. |No. Changing it requires a restart.
+|`graceful_disconnect_grace_period` |duration |`15s` |How long the node
+waits for subscribed connections to be closed by their clients before it
+closes them itself. Must be positive. A value longer than
+`native_transport_timeout` is recommended. |Yes, through the
+`GracefulDisconnectGracePeriod` attribute (in milliseconds) of the
+`org.apache.cassandra.db:type=StorageService` MBean. The new value applies
+to new and existing connections from the next shutdown.
+|===
+
+== Behavior
+
+=== Which operations disconnect gracefully
+
+[cols="3,1",options="header"]
+|===
+|Way to disconnect |Graceful disconnect?
+|`nodetool disablebinary` |Yes
+|`nodetool disablebinary -f` |No
+|`nodetool drain` |Yes
+|`nodetool stopdaemon` |Yes
+|`nodetool decommission` |Yes
+|`nodetool decommission -f` |Yes
+|JVM shutdown hook: `SIGTERM`, `systemctl stop` |Yes
+|`ccm node1 stop` (`SIGTERM`) |Yes
+|`SIGKILL`, out-of-memory kill, power loss |No
+|===
+
+Graceful disconnect is part of stopping the native transport, which is what
+`nodetool disablebinary` does. Every operation marked Yes above stops the native
+transport as part of its work, so it disconnects gracefully.
+
+`nodetool disablebinary -f` is intended to interrupt requests the node is
+already working on, so it closes all connections immediately without
+sending the event.
+
+A decommissioning node stops its native transport only after it has left the
+ring. During the grace period its clients are therefore connected to a node
+that is no longer a replica. The requests it coordinates are sent to the
+remaining replicas. Running `nodetool disablebinary` before
+`nodetool decommission` is recommended, so that clients drain while the node
+is still a full replica.
+
+=== Connection startup
+
+For every connection it opens to a node, control and query connections
+alike, a driver that supports the event goes through these steps:
+
+[cols="1,1",options="header"]
+|===
+|Driver behavior |Server behavior
+|Send `OPTIONS`. |Reply with `SUPPORTED`. If the feature is enabled, the
+reply includes `"GRACEFUL_DISCONNECT": ["true"]`.
+|Send `STARTUP` as normal, and authenticate if the node requires it. |Reply
+with `READY`, or start authentication.
+|If the node advertised the event, send `REGISTER` including the event type
+`GRACEFUL_DISCONNECT`. |Reply with `READY` and mark the connection as
+subscribed. If the feature is disabled, the `REGISTER` is accepted but
+ignored.
+|===
+
+Unlike other events, `GRACEFUL_DISCONNECT` concerns only the connection it
+arrives on, so the driver registers for it on every connection, not only on
+its control connection.
+
+=== Disconnecting a subscribed connection
+
+When graceful disconnect is enabled and the native transport is being
+stopped, a connection that subscribed to `GRACEFUL_DISCONNECT` goes through
+these steps:
+
+[cols="1,1",options="header"]
+|===
+|Driver behavior |Server behavior
+| |Stop accepting new connections.
+| |Send `GRACEFUL_DISCONNECT` on the connection. No gossip or coordination
+with other nodes is involved.
+|Stop sending requests on that connection, and send new requests through
+other connections or to other nodes instead. |Keep executing and answering
+every request that reaches the node on the connection, including requests
+the driver sent before it received the event.
+|Wait until it has received the responses to all the requests it has sent on
+the connection. |Send the responses to those requests.
+|Close the connection. |Wait until every subscribed connection has been
+closed by its client, or until `graceful_disconnect_grace_period` expires,
+whichever comes first. Then close any subscribed connection that is still
+open, and count it in the `ForcedDisconnects` metric. The driver gets an
+error for any request it is still waiting for on a connection the node
+closed.
+|Try to reconnect with exponential backoff, until the node is available
+again or a `REMOVED_NODE` event says it has left the cluster. |Refuse new
+connections until the native transport is started again.
+|===
+
+=== Backward compatibility and mixed fleet
+
+Graceful disconnect is backward compatible and needs no coordination during
+a rolling upgrade, neither on the driver side nor on the server side. A node
+with the feature enabled can serve subscribed and non-subscribed connections
+at the same time, and a client can be connected
+to nodes with and without the feature at the same time.
+
+A non-subscribed connection is handled as it is without the feature. From
+the moment the shutdown begins, every request that reaches the node on a
+non-subscribed connection is rejected with an `OverloadedException`
+("Server is shutting down"). Requests that reached the node before the
+shutdown began are still executed and answered.
+
+The node closes the non-subscribed connections once both of the following
+are true:
+
+* Every subscribed connection has been closed by its client, or
+`graceful_disconnect_grace_period` has expired, whichever comes first. If
+it expired, the subscribed connections still open are closed at that moment.
+* The node has answered every request it accepted, on any connection, or
+`native_transport_timeout` has expired, whichever comes first.
+
+Both periods start when the shutdown begins. The driver gets no response to
+the requests the node had not answered when it closed the connection.
+
+The following example assumes that `native_transport_timeout` is `12s`,
+`graceful_disconnect_grace_period` is `15s`, an operator runs
+`nodetool disablebinary` at t0, and the last subscribed connection is
+closed by its client at t0+14s, after `native_transport_timeout`:
+
+[cols="1,3,3",options="header"]
+|===
+|Time |Subscribed connections |Non-subscribed connections
+|t0 |The node stops accepting new connections and sends
+`GRACEFUL_DISCONNECT`. Every request that reaches the node is executed and
+answered. The connections are counted in `ConnectionsDraining`. |The node
+does not send the event. Every request that reaches the node is rejected
+with `OverloadedException`. Requests that reached the node before t0 are
+still executed and answered.
+|t0 to t0+14s |Drivers stop sending requests on these connections, receive
+the responses to the requests they had sent, and close the connections.
+|As at t0.
+|t0+12s |Still served. |`native_transport_timeout` has passed, but the
+connections stay open, because some subscribed connections are still open.
+Requests that reach the node are still rejected, and requests that reached
+it before t0 are still answered.
+|t0+14s |The last one is closed by its client, and the grace period ends
+early. |The node closes them right away. Their drivers get no response to
+the requests the node had not answered yet. The shutdown of the native
+transport ends.
+|===
+
+Had the last subscribed connection closed before t0+12s, the node would
+have closed the non-subscribed connections as soon as it had answered every
+request it received, and at t0+12s at the latest. Had some subscribed
+connections still been open at t0+15s, the node would have closed them
+then, counting each in `ForcedDisconnects`, and closed the non-subscribed
+connections right after.
+
+In all cases, stopping the native transport takes at most about the longer
+of `graceful_disconnect_grace_period` and `native_transport_timeout`, not
+their sum.
+
+== Monitoring
+
+Two client metrics are relevant. They are reported as
+`org.apache.cassandra.metrics.Client.<MetricName>` and exposed through JMX
+as `org.apache.cassandra.metrics:type=Client name=<MetricName>`. See
+xref:cassandra:managing/operating/metrics.adoc#_client_metrics[Client
+Metrics] for the other metrics in this group.
+
+[cols="1,1,3",options="header"]
+|===
+|Name |Type |Description
+|`ConnectionsDraining` |Gauge<Integer> |Number of connections that were sent
+`GRACEFUL_DISCONNECT` during a native transport shutdown and have not yet
+closed.
+|`ForcedDisconnects` |Meter |Rate of connections that were sent
+`GRACEFUL_DISCONNECT` and closed by the node because their client did not
+close them before `graceful_disconnect_grace_period` expired.
+|===
+
+A `ForcedDisconnects` count that keeps rising across shutdowns suggests that
+the grace period is too short, or that a client driver is
+not handling the event correctly.

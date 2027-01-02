@@ -837,7 +837,6 @@ public class CassandraDaemon
     @VisibleForTesting
     public void destroyClientTransports()
     {
-        stopNativeTransport();
         if (nativeTransportService != null)
             nativeTransportService.destroy();
     }
