@@ -386,7 +386,7 @@ public interface Memtable extends Comparable<Memtable>, UnfilteredSource, CellSo
 
         default boolean isEmpty()
         {
-            return partitionCount() > 0;
+            return partitionCount() == 0;
         }
     }
 
