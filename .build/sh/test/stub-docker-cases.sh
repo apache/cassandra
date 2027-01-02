@@ -41,6 +41,9 @@ mkdir -p "${STUB_DIR}/bin" "${build_dir}"
 # shellcheck source=.build/sh/test/_test-harness.sh
 . "$(dirname -- "$0")/_test-harness.sh"
 
+# a developer's own token would change the calls
+unset CASSANDRA_GITHUB_READONLY_TOKEN
+
 # the m2 repository is only mounted, so keep it out of the developer's home
 export m2_dir="${STUB_DIR}/m2"
 
@@ -201,6 +204,29 @@ reset_stub
 run_case "${cassandra_dir}/.build/docker/run-tests.sh" -a test -t StorageServiceServerTest -b cassandra-11
 expect_rc "docker/run-tests.sh keeps an argument that merely contains a java version" 0
 expect_invocation "docker/run-tests.sh passes that argument downstream" "\-b cassandra-11"
+
+################################
+#
+# Cases: the optional GitHub token
+#
+################################
+
+# its value must reach no command line, as those end up in logs
+for _script in "_docker_run.sh debian-build.docker build-jars.sh" "run-tests.sh -a test" ; do
+  reset_stub
+  run_case "${cassandra_dir}/.build/docker/"${_script}
+  expect_rc "docker/${_script%% *} runs without a GitHub token" 0
+  expect_no_invocation "docker/${_script%% *} passes no GitHub token when there is none" "GITHUB_READONLY_TOKEN"
+
+  reset_stub
+  run_case env CASSANDRA_GITHUB_READONLY_TOKEN=stub-token DEBUG=1 "${cassandra_dir}/.build/docker/"${_script}
+  expect_rc "docker/${_script%% *} runs with a GitHub token" 0
+  expect_invocation "docker/${_script%% *} passes the GitHub token by name to _create_user.sh" \
+      "docker exec \-\-env CASSANDRA_GITHUB_READONLY_TOKEN \-\-user root .*_create_user.sh"
+  expect_no_invocation "docker/${_script%% *} gives no GitHub token to docker run" "docker run .*GITHUB_READONLY_TOKEN"
+  expect_no_invocation "docker/${_script%% *} keeps the GitHub token off the command line" "stub-token"
+  expect_no_out "docker/${_script%% *} does not print the GitHub token" "stub-token"
+done
 
 ################################
 #

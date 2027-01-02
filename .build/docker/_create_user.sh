@@ -74,3 +74,11 @@ chmod 600 ${BUILD_HOME}/.ssh/config
 
 # disable git directory ownership checks
 su ${username} -c "git config --global safe.directory '*'"
+
+# optional: authenticate the clones and fetches that github.com refuses anonymously
+# the token goes in a file, as ant writes its environment into the test reports
+if [ -n "${CASSANDRA_GITHUB_READONLY_TOKEN}" ] ; then
+  ( umask 077 ; echo "https://x-access-token:${CASSANDRA_GITHUB_READONLY_TOKEN}@github.com" > ${BUILD_HOME}/.git-credentials )
+  chown ${username}:${username} ${BUILD_HOME}/.git-credentials
+  su ${username} -c "git config --global credential.https://github.com.helper store"
+fi
