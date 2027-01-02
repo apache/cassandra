@@ -858,6 +858,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         RegistrationStatus.instance.onRegistration();
         Startup.maybeExecuteStartupTransformation(self);
 
+        IndexStatusManager.instance.start();
+
         if (CassandraRelevantProperties.SYNC_SYSTEM_PEERS_TABLES_AT_STARTUP.getBoolean())
             SystemPeersValidator.validateAndRepair(ClusterMetadata.current());
 

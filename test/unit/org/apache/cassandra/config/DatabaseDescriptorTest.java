@@ -1342,4 +1342,21 @@ public class DatabaseDescriptorTest
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("cms_reconfiguration_wait_timeout must be positive");
     }
+
+    @Test
+    public void testIndexStatusPollIntervalRejectsZeroAtStartup()
+    {
+        Config config = DatabaseDescriptor.loadConfig();
+        config.index_status_poll_interval = new DurationSpec.LongSecondsBound("0s");
+        try
+        {
+            assertThatThrownBy(() -> DatabaseDescriptor.unsafeDaemonInitialization(() -> config))
+                .isInstanceOf(ConfigurationException.class)
+                .hasMessageContaining("index_status_poll_interval must be positive");
+        }
+        finally
+        {
+            DatabaseDescriptor.unsafeDaemonInitialization(DatabaseDescriptor::loadConfig);
+        }
+    }
 }
