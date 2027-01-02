@@ -20,8 +20,10 @@ package org.apache.cassandra.distributed.upgrade;
 
 import org.junit.Test;
 
+import org.apache.cassandra.distributed.UpgradeableCluster;
 import org.apache.cassandra.distributed.api.Feature;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
+import org.apache.cassandra.distributed.shared.ClusterUtils;
 import org.apache.cassandra.distributed.shared.Versions;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.utils.CassandraVersion;
@@ -32,6 +34,12 @@ import static org.apache.cassandra.distributed.test.ReadDigestConsistencyTest.te
 
 public class MixedModeReadTest extends UpgradeTestBase
 {
+    private static void awaitClusterReady(UpgradeableCluster cluster)
+    {
+        for (int nodeId = 1; nodeId <= cluster.size(); nodeId++)
+            ClusterUtils.awaitRingHealthy(cluster.get(nodeId));
+    }
+
     @Test
     public void mixedModeReadColumnSubsetDigestCheck() throws Throwable
     {
@@ -59,6 +67,8 @@ public class MixedModeReadTest extends UpgradeTestBase
                     throw new RuntimeException("Gossiper.instance.haveMajorVersion3Nodes() continually returns false despite expecting to be true");
                 Thread.sleep(1000);
             }
+
+            awaitClusterReady(cluster);
 
             // should not cause a disgest mismatch in mixed mode
             testDigestConsistency(cluster.coordinator(1));

@@ -50,6 +50,7 @@ import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.service.CacheService;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.Throwables;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -96,7 +97,14 @@ public class ActiveCompactionsTest extends CQLTester
                 CompactionManager.instance.active.getCompactionsForSSTable(null, null);
             });
             trigger.countDown();
-            FBUtilities.waitOnFutures(Arrays.asList(f1, f2));
+            try
+            {
+                FBUtilities.waitOnFutures(Arrays.asList(f1, f2));
+            }
+            finally
+            {
+                closeIndexBuilder(builder);
+            }
         }
         es.shutdown();
         es.awaitTermination(1, TimeUnit.MINUTES);
@@ -119,11 +127,18 @@ public class ActiveCompactionsTest extends CQLTester
         SecondaryIndexBuilder builder = idx.getBuildTaskSupport().getIndexBuildTask(getCurrentColumnFamilyStore(), Collections.singleton(idx), sstables);
 
         MockActiveCompactions mockActiveCompactions = new MockActiveCompactions();
-        CompactionManager.instance.submitIndexBuild(builder, mockActiveCompactions).get();
+        try
+        {
+            CompactionManager.instance.submitIndexBuild(builder, mockActiveCompactions).get();
 
-        assertTrue(mockActiveCompactions.finished);
-        assertNotNull(mockActiveCompactions.holder);
-        assertEquals(sstables, mockActiveCompactions.holder.getCompactionInfo().getSSTables());
+            assertTrue(mockActiveCompactions.finished);
+            assertNotNull(mockActiveCompactions.holder);
+            assertEquals(sstables, mockActiveCompactions.holder.getCompactionInfo().getSSTables());
+        }
+        finally
+        {
+            closeIndexBuilder(builder);
+        }
     }
 
     @Test
@@ -228,6 +243,22 @@ public class ActiveCompactionsTest extends CQLTester
         CompactionManager.instance.submitCacheWrite(writer, mockActiveCompactions).get();
         assertTrue(mockActiveCompactions.finished);
         assertTrue(mockActiveCompactions.holder.getCompactionInfo().getSSTables().isEmpty());
+    }
+
+    /**
+     * {@link CompactionManager#submitIndexBuild} does not close the builder; production callers
+     * ({@code SecondaryIndexManager}, {@code CassandraIndex}) close it in a future callback, so tests
+     * calling {@code submitIndexBuild} directly must do the same. {@code CollatedViewIndexBuilder}
+     * holds a {@code ReducingKeyIterator} (primary-index file handles) until closed.
+     */
+    private static void closeIndexBuilder(SecondaryIndexBuilder builder)
+    {
+        if (builder instanceof AutoCloseable)
+        {
+            Throwable t = Throwables.close(null, Arrays.asList((AutoCloseable) builder));
+            if (t != null)
+                throw new RuntimeException(t);
+        }
     }
 
     private static class MockActiveCompactions implements ActiveCompactionsTracker
