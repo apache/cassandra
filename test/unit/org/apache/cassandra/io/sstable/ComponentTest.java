@@ -28,6 +28,9 @@ import org.mockito.Mockito;
 
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.index.sai.disk.format.IndexComponent;
+import org.apache.cassandra.index.sai.disk.format.Version;
+import org.apache.cassandra.index.sai.utils.IndexIdentifier;
 import org.apache.cassandra.io.sstable.Component.Type;
 import org.apache.cassandra.io.sstable.SSTableFormatTest.Format1;
 import org.apache.cassandra.io.sstable.SSTableFormatTest.Format2;
@@ -127,5 +130,18 @@ public class ComponentTest
 
         assertThat(Sets.newHashSet(Component.getSingletonsFor(DatabaseDescriptor.getSSTableFormats().get(FIRST)))).isEqualTo(s1);
         assertThat(Sets.newHashSet(Component.getSingletonsFor(DatabaseDescriptor.getSSTableFormats().get("second")))).isEqualTo(s2);
+    }
+
+    @Test
+    public void testIndexComponentsParsedBeforeIndexIsLoaded()
+    {
+        // parse before anything references the index classes, as the startup sstable discovery does
+        Component perSSTable = Component.parse("SAI+aa+GroupMeta.db", BigFormat.getInstance());
+        Component perIndex = Component.parse("SAI+aa+idx+Meta.db", BigFormat.getInstance());
+
+        assertThat(perSSTable.type).isSameAs(IndexComponent.GROUP_META.type);
+        assertThat(perSSTable).isEqualTo(Version.AA.makePerSSTableComponent(IndexComponent.GROUP_META));
+        assertThat(perIndex.type).isSameAs(IndexComponent.META.type);
+        assertThat(perIndex).isEqualTo(Version.AA.makePerIndexComponent(IndexComponent.META, new IndexIdentifier("ks", "t", "idx")));
     }
 }
