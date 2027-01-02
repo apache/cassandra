@@ -369,4 +369,22 @@ public class CompositeTypeTest
                       .isEqualTo(size);
         });
     }
+
+    @Test
+    public void testCanBuild()
+    {
+        int max = FBUtilities.MAX_UNSIGNED_SHORT;
+        ValueAccessor<ByteBuffer> accessor = ByteBufferAccessor.instance;
+
+        Assertions.assertThat(CompositeType.canBuild(accessor, ByteBuffer.allocate(0), ByteBuffer.allocate(0))).isTrue();
+        Assertions.assertThat(CompositeType.canBuild(accessor, ByteBuffer.allocate(max - 1), ByteBuffer.allocate(max))).isTrue();
+
+        // a first component of length 0xFFFF would be read back as the static marker
+        Assertions.assertThat(CompositeType.canBuild(accessor, ByteBuffer.allocate(max), ByteBuffer.allocate(1))).isFalse();
+        Assertions.assertThat(CompositeType.canBuild(accessor, ByteBuffer.allocate(1), ByteBuffer.allocate(max + 1))).isFalse();
+
+        ByteBuffer built = CompositeType.build(accessor, ByteBuffer.allocate(max - 1), ByteBuffer.allocate(max));
+        Assertions.assertThat(CompositeType.isStaticName(built, accessor)).isFalse();
+        Assertions.assertThat(CompositeType.splitName(built, accessor)).hasSize(2);
+    }
 }

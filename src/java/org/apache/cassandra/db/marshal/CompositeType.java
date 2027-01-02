@@ -35,6 +35,7 @@ import org.apache.cassandra.serializers.BytesSerializer;
 import org.apache.cassandra.serializers.MarshalException;
 import org.apache.cassandra.serializers.TypeSerializer;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable.Version;
 import org.apache.cassandra.utils.bytecomparable.ByteSource;
 import org.apache.cassandra.utils.bytecomparable.ByteSourceInverse;
@@ -503,6 +504,19 @@ public class CompositeType extends AbstractCompositeType
     public String toString()
     {
         return getClass().getName() + TypeParser.stringifyTypeParameters(types);
+    }
+
+    @SafeVarargs
+    public static <V> boolean canBuild(ValueAccessor<V> accessor, V... values)
+    {
+        for (int i = 0; i < values.length; i++)
+        {
+            // a first component of length 0xFFFF would be read back as the static marker
+            int maxLength = i == 0 ? FBUtilities.MAX_UNSIGNED_SHORT - 1 : FBUtilities.MAX_UNSIGNED_SHORT;
+            if (accessor.size(values[i]) > maxLength)
+                return false;
+        }
+        return true;
     }
 
     @SafeVarargs

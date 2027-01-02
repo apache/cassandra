@@ -68,9 +68,13 @@ import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.db.guardrails.MaxThreshold;
 import org.apache.cassandra.db.lifecycle.LifecycleNewTracker;
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.ByteBufferAccessor;
+import org.apache.cassandra.db.marshal.CompositeType;
 import org.apache.cassandra.db.marshal.FloatType;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.db.rows.Cell;
+import org.apache.cassandra.db.rows.ComplexColumnData;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.dht.ByteOrderedPartitioner;
 import org.apache.cassandra.dht.IPartitioner;
@@ -145,6 +149,8 @@ public class StorageAttachedIndex implements Index
     private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
 
     public static final String TERM_OVERSIZE_MESSAGE = "Term in column '%s' for key '%s' is too large and cannot be indexed. (term size: %s)";
+    public static final String MAP_ENTRY_UNENCODABLE_MESSAGE = "Map entry in column '%s' cannot be indexed (key size: %d, value size: %d); " +
+                                                               "map keys may not exceed %d bytes and map values may not exceed %d bytes";
 
     // Used to build indexes on newly added SSTables:
     private static final StorageAttachedIndexBuildingSupport INDEX_BUILDER_SUPPORT = new StorageAttachedIndexBuildingSupport();
@@ -206,8 +212,8 @@ public class StorageAttachedIndex implements Index
         indexMetrics = new IndexMetrics(this, memtableIndexManager);
         maxTermSizeGuardrail = indexTermType.isVector()
                                ? Guardrails.saiVectorTermSize
-                               : (indexTermType.isFrozen() ? Guardrails.saiFrozenTermSize
-                                                           : Guardrails.saiStringTermSize);
+                               : (indexTermType.isFrozen() || indexTermType.isComposite() ? Guardrails.saiFrozenTermSize
+                                                                                         : Guardrails.saiStringTermSize);
     }
 
     /**
@@ -773,7 +779,12 @@ public class StorageAttachedIndex implements Index
     public void validateTermSizeForRow(DecoratedKey key, Row row, boolean isClientMutation, ClientState state)
     {
         AbstractAnalyzer analyzer = hasAnalyzer() ? analyzer() : null;
-        if (indexTermType.isNonFrozenCollection())
+        if (indexTermType.isNonFrozenCollection() && indexTermType.isComposite())
+        {
+            if (isClientMutation)
+                validateMapEntrySizes(row, state);
+        }
+        else if (indexTermType.isNonFrozenCollection())
         {
             Iterator<ByteBuffer> bufferIterator = indexTermType.valuesOf(row, FBUtilities.nowInSeconds());
             while (bufferIterator != null && bufferIterator.hasNext())
@@ -783,6 +794,33 @@ public class StorageAttachedIndex implements Index
         {
             ByteBuffer value = indexTermType.valueOf(key, row, FBUtilities.nowInSeconds());
             validateTermSizeForCell(analyzer, key, value, isClientMutation, state);
+        }
+    }
+
+    private void validateMapEntrySizes(Row row, ClientState state)
+    {
+        ComplexColumnData data = row == null ? null : row.getComplexColumnData(indexTermType.columnMetadata());
+        if (data == null)
+            return;
+
+        long nowInSecs = FBUtilities.nowInSeconds();
+        for (Cell<?> cell : data)
+        {
+            if (!cell.isLive(nowInSecs))
+                continue;
+
+            ByteBuffer mapKey = cell.path().get(0);
+            ByteBuffer mapValue = cell.buffer();
+            long entrySize = (long) mapKey.remaining() + mapValue.remaining() + 6;
+            maxTermSizeGuardrail.guard(entrySize, indexTermType.columnName(), false, state);
+
+            if (!CompositeType.canBuild(ByteBufferAccessor.instance, mapKey, mapValue))
+                throw new InvalidRequestException(String.format(MAP_ENTRY_UNENCODABLE_MESSAGE,
+                                                                indexTermType.columnName(),
+                                                                mapKey.remaining(),
+                                                                mapValue.remaining(),
+                                                                FBUtilities.MAX_UNSIGNED_SHORT - 1,
+                                                                FBUtilities.MAX_UNSIGNED_SHORT));
         }
     }
 

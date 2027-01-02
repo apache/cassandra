@@ -24,10 +24,14 @@ import java.util.Arrays;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DataStorageSpec;
+import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.transport.messages.ResultMessage;
+import org.apache.cassandra.utils.FBUtilities;
 
 import static java.lang.String.format;
+import static java.nio.ByteBuffer.allocate;
 import static org.apache.cassandra.config.DataStorageSpec.DataStorageUnit.BYTES;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertEquals;
 
 /**
@@ -103,6 +107,50 @@ public class GuardrailSaiFrozenTermSizeTest extends ValueThresholdTester
         {
             testFrozenCollection("fl", query, this::list);
         }
+    }
+
+    @Test
+    public void testMapEntries() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, m map<text, text>)");
+        createIndex("CREATE INDEX ON %s (ENTRIES(m)) USING 'sai'");
+
+        // a map entry term frames each of its two components with a 2-byte length and a 1-byte end-of-component marker
+        int framing = 6;
+
+        for (String query : Arrays.asList("INSERT INTO %s (k, m) VALUES (0, ?)",
+                                          "UPDATE %s SET m = m + ? WHERE k = 0"))
+        {
+            assertValid(query, this::map, allocate(1), allocate(1));
+            assertValid(query, this::map, allocate(1), allocate(warnThreshold() - framing - 1));
+            assertValid(query, this::map, allocate(warnThreshold() - framing - 1), allocate(1));
+
+            assertWarns("m", query, this::map, allocate(1), allocate(warnThreshold() - framing));
+            assertWarns("m", query, this::map, allocate(warnThreshold() - framing), allocate(1));
+
+            assertFails("m", query, this::map, allocate(1), allocate(failThreshold() - framing));
+            assertFails("m", query, this::map, allocate(failThreshold() - framing), allocate(1));
+        }
+    }
+
+    @Test
+    public void testUnencodableMapEntryWithoutThreshold() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, m map<text, text>)");
+        createIndex("CREATE INDEX ON %s (ENTRIES(m)) USING 'sai'");
+        guardrails().setSaiFrozenTermSizeThreshold(null, null);
+
+        String query = "INSERT INTO %s (k, m) VALUES (0, ?)";
+        int maxLength = FBUtilities.MAX_UNSIGNED_SHORT;
+
+        execute(query, map(allocate(maxLength - 1), allocate(maxLength)));
+
+        assertThatThrownBy(() -> execute(query, map(allocate(maxLength), allocate(1))))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("Map entry in column 'm' cannot be indexed");
+        assertThatThrownBy(() -> execute(query, map(allocate(1), allocate(maxLength + 1))))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("Map entry in column 'm' cannot be indexed");
     }
 
     @Test

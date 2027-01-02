@@ -119,6 +119,17 @@ public class StorageAttachedIndexQueryPlan implements Index.QueryPlan
     }
 
     @Override
+    public void validate(ReadCommand command) throws InvalidRequestException
+    {
+        Index.QueryPlan.super.validate(command);
+
+        // building the index value for a map entry restriction rejects keys and values too large to encode
+        for (RowFilter.Expression expression : indexFilter.getExpressions())
+            if (expression.isMapElementExpression())
+                expression.getIndexValue();
+    }
+
+    @Override
     public long getEstimatedResultRows()
     {
         return DatabaseDescriptor.getPrioritizeSAIOverLegacyIndex() ? Long.MIN_VALUE : Long.MAX_VALUE;
