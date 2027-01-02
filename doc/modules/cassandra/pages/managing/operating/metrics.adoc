@@ -121,6 +121,12 @@ table.
 |CoordinatorScanLatency |Timer |Coordinator range scan latency for this
 table.
 
+|ReplicaReadLatencyForSpeculation |Timer |Per single-partition read, the
+response time of the slowest replica the read waited for, each timed from
+when its own request was sent. Time spent waiting before speculating is not
+counted. Percentile speculative retry policies (e.g. `99p`) compute
+`SpeculativeSampleLatencyNanos` from it.
+
 |PendingFlushes |Counter |Estimated number of flush tasks pending for
 this table.
 
@@ -239,7 +245,7 @@ that couldn't be attempted due to lack of replicas
 
 |SpeculativeSampleLatencyNanos |Gauge<Long> |Number of nanoseconds to
 wait before speculation is attempted. Value may be statically configured
-or updated periodically based on coordinator latency.
+or updated periodically based on `ReplicaReadLatencyForSpeculation`.
 
 |AnticompactionTime |Timer |Time spent anticompacting before a
 consistent repair.

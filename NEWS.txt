@@ -171,6 +171,14 @@ New features
       later. See "UDF sandbox" in the functions documentation. (CASSANDRA-21670)
 Upgrading
 ---------
+    - The percentile-based speculative retry threshold (e.g. the default '99p') is now computed from replica response
+      times instead of CoordinatorReadLatency. Each read records the slowest replica response it waited for, timed from
+      when that replica's request was sent, so the time spent waiting before speculating is no longer counted. This
+      stops the threshold from growing toward a slow replica's latency. Expect lower thresholds and more speculative
+      retries than before when a replica is occasionally slow. The SpeculativeSampleLatencyNanos gauge will show lower
+      values after upgrade. Paxos v2 and Accord reads, which do not use this speculation path, no longer affect the
+      threshold. CoordinatorReadLatency itself is unchanged. The new table metric ReplicaReadLatencyForSpeculation
+      shows the latencies the threshold is now computed from. (CASSANDRA-20743)
     - Before moving nodes to Java 24 or later, rewrite or drop the Java UDFs that the bytecode sandbox rejects. Nodes
       using the Security Manager sandbox, the default up to Java 23, list them in the log at startup, and CREATE
       FUNCTION warns about them. A function that a node's sandbox rejects stays in the schema but cannot be used on
