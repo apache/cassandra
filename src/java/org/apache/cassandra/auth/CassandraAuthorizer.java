@@ -116,15 +116,18 @@ public class CassandraAuthorizer implements IAuthorizer
     {
         String roleName = escape(revokee.getRoleName());
         String resourceName = escape(resource.getName());
-        Set<Permission> existingPermissions = getExistingPermissions(roleName, resourceName, permissions);
+        Set<Permission> heldPermissions = getExistingPermissions(roleName, resourceName, EnumSet.allOf(Permission.class));
+        Set<Permission> revokedPermissions = Sets.intersection(heldPermissions, permissions).immutableCopy();
 
-        if (!existingPermissions.isEmpty())
+        if (!revokedPermissions.isEmpty())
         {
-            modifyRolePermissions(existingPermissions, resource, revokee, "-");
-            removeLookupEntry(resource, revokee);
+            modifyRolePermissions(revokedPermissions, resource, revokee, "-");
+            // revokeAllOn finds grantees through this index, so we keep the entry while any permission remains
+            if (revokedPermissions.size() == heldPermissions.size())
+                removeLookupEntry(resource, revokee);
         }
 
-        return existingPermissions;
+        return revokedPermissions;
     }
 
     // Called when deleting a role with DROP ROLE query.

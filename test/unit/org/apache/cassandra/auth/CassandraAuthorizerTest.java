@@ -32,7 +32,9 @@ public class CassandraAuthorizerTest extends CQLTester
     private static final String PARENT = "parent";
     private static final String CHILD = "child";
     private static final String OTHER = "other";
+    private static final String GRANTEE = "grantee";
     private static final String PASSWORD = "secret";
+    private static final String PARTIAL_REVOKE_TABLE = KEYSPACE + ".partial_revoke_table";
 
     @BeforeClass
     public static void setupClass()
@@ -51,6 +53,29 @@ public class CassandraAuthorizerTest extends CQLTester
         executeNet(format("DROP ROLE IF EXISTS %s", PARENT));
         executeNet(format("DROP ROLE IF EXISTS %s", CHILD));
         executeNet(format("DROP ROLE IF EXISTS %s", OTHER));
+        executeNet(format("DROP ROLE IF EXISTS %s", GRANTEE));
+        executeNet(format("DROP TABLE IF EXISTS %s", PARTIAL_REVOKE_TABLE));
+    }
+
+    @Test
+    public void testPartialRevokeDoesNotOrphanRemainingPermissionsOnDropTable()
+    {
+        String createTable = format("CREATE TABLE %s (pk int PRIMARY KEY, v int)", PARTIAL_REVOKE_TABLE);
+
+        executeNet(format("CREATE ROLE %s WITH login=true AND password='%s'", GRANTEE, PASSWORD));
+        executeNet(createTable);
+        executeNet(format("GRANT SELECT ON %s TO %s", PARTIAL_REVOKE_TABLE, GRANTEE));
+        executeNet(format("GRANT MODIFY ON %s TO %s", PARTIAL_REVOKE_TABLE, GRANTEE));
+        executeNet(format("REVOKE MODIFY ON %s FROM %s", PARTIAL_REVOKE_TABLE, GRANTEE));
+        assertRowsNet(executeNet(format("LIST ALL PERMISSIONS OF %s", GRANTEE)),
+                      row(GRANTEE, GRANTEE, "<table " + PARTIAL_REVOKE_TABLE + ">", "SELECT"));
+
+        executeNet(format("DROP TABLE %s", PARTIAL_REVOKE_TABLE));
+        assertRowsNet(executeNet(format("LIST ALL PERMISSIONS OF %s", GRANTEE)));
+
+        // Recreating a table with the same name must not resurrect the orphaned SELECT grant
+        executeNet(createTable);
+        assertRowsNet(executeNet(format("LIST ALL PERMISSIONS OF %s", GRANTEE)));
     }
 
     @Test

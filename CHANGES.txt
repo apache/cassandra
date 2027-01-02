@@ -1,4 +1,5 @@
 5.0.10
+ * Fix CassandraAuthorizer.revoke dropping the resource-role index entry on partial revoke, orphaning remaining permissions on resource drop (CASSANDRA-21959)
  * Add the ability to run without using a JDK Security Manager (CASSANDRA-21670)
  * Ensure Pessimistic Locking in SkipList memtable locks the correct object (CASSANDRA-21948)
  * ADD IDENTITY validates ALTER permission on the target role (CASSANDRA-21969)
