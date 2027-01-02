@@ -47,6 +47,10 @@
 //  git, workflow-job, workflow-cps, junit, workflow-aggregator, ws-cleanup, pipeline-build-step, test-stability, copyartifact, jmh-report.
 // See .jenkins/k8s/jenkins-deployment.yaml for up to date list of plugins.
 //
+// Optional: GitHub can refuse anonymous clones. To authenticate them, add "Username with password" credentials to Jenkins,
+//  with the id `cassandra-github-readonly-token`, a GitHub user, and as the password its personal access token. The token needs no
+//  more than read access to public repositories.
+//
 // Any functionality that depends upon ASF Infra ( i.e. the canonical ci-cassandra.a.o )
 //  will be ignored when run on other environments.
 // Note there are also differences when CI is being run pre- or post-commit.
@@ -63,6 +67,9 @@ import groovy.transform.Field
 @Field List<String> archsSupported   = ["amd64", "arm64"]
 @Field List<String> pythonsSupported = ["3.8", "3.11", "3.12", "3.13"]
 @Field String       pythonDefault    = "3.8"
+
+// Optional, see above
+@Field String       githubCredentialsId = 'cassandra-github-readonly-token'
 
 // Shell defining cpus(), to prepend to any `sh` script fanning out with `xargs -P` or `xz -T`
 @Field String       cpusShell        = '''
@@ -115,6 +122,7 @@ pipeline {
           echo "Printing parameters used for this build"
           ["Repository: ${params.repository}", "Branch: ${params.branch}", "Profile: ${params.profile}", "Custom Profile Regexp: ${params.profile_custom_regexp}", "Architecture: ${params.architecture}", "JDK: ${params.jdk}", "DTest Repository: ${params.dtest_repository}", "DTest Branch: ${params.dtest_branch}"].each { println it }
           tasks() // once, before the parallel stages below use them
+          hasGithubCredentials() // likewise
         }
       }
     }
@@ -127,7 +135,7 @@ pipeline {
           // the results of these (per jdk, per arch) are then stashed and used for every other build and test step
           steps {
             script {
-              parallel(getJarTasks())
+              withGithubToken { parallel(getJarTasks()) }
             }
           }
         }
@@ -143,7 +151,7 @@ pipeline {
               // starting a thousand branches keeps the controller busy for minutes, which would stall the jars'
               // short steps, so wait until they are all on their long ones
               waitUntil(initialRecurrencePeriod: 5000, quiet: true) { jarsBuilding.size() >= getJarTasks().size() - 1 }
-              parallel(tasks()['tests'])
+              withGithubToken { parallel(tasks()['tests']) }
             }
           }
         }
@@ -561,10 +569,50 @@ def test(command, cell) {
   }
 }
 
+@Field Boolean githubCredentialsFound = null
+
+/**
+ * Does this Jenkins have the optional GitHub credentials? Without them the clones are anonymous.
+ **/
+def hasGithubCredentials() {
+  if (null == githubCredentialsFound) {
+    try {
+      withCredentials(githubCredentialsBinding()) {
+        echo "Cloning from GitHub with the credentials '${githubCredentialsId}'"
+      }
+      githubCredentialsFound = true
+    } catch (hudson.AbortException exc) {
+      // withCredentials found none
+      echo "Cloning from GitHub anonymously: ${exc.message}"
+      githubCredentialsFound = false
+    }
+  }
+  return githubCredentialsFound
+}
+
+def githubCredentialsBinding() {
+  return [usernamePassword(credentialsId: githubCredentialsId, usernameVariable: 'CASSANDRA_GITHUB_USER', passwordVariable: 'CASSANDRA_GITHUB_READONLY_TOKEN')]
+}
+
+// Gives the body CASSANDRA_GITHUB_READONLY_TOKEN, if there is one, for the clones in the containers of .build/docker/*.sh
+// It is for all the cells at once, as a step in each would slow the controller, see cleanAgent
+def withGithubToken(Closure body) {
+  if (hasGithubCredentials()) {
+    withCredentials(githubCredentialsBinding()) { body() }
+  } else {
+    body()
+  }
+}
+
+// The remote to checkout, with the GitHub credentials only when it is on GitHub
+def gitRemote(url) {
+  return url?.startsWith('https://github.com/') && hasGithubCredentials() ? [url: url, credentialsId: githubCredentialsId] : [url: url]
+}
+
 def fetchSource(stage, arch, jdk, mavenCache) {
   cleanAgent(stage)
   if ("jar" == stage) {
-    checkout changelog: false, scm: scmGit(branches: [[name: params.branch ?: 'trunk']], extensions: [cloneOption(depth: 1, noTags: true, reference: '', shallow: true)], userRemoteConfigs: [[url: params.repository]])
+    checkout changelog: false, scm: scmGit(branches: [[name: params.branch ?: 'trunk']], extensions: [cloneOption(depth: 1, noTags: true, reference: '', shallow: true)], userRemoteConfigs: [gitRemote(params.repository)])
     sh "mkdir -p build/stage-logs"
   } else {
     waitForJar("${arch}_${jdk}")
@@ -647,7 +695,7 @@ def unstashCached(name, path = '.') {
 
 def fetchDTestsSource(command, script_vars) {
   if (command.containsKey('python-dtest')) {
-    checkout changelog: false, poll: false, scm: scmGit(branches: [[name: params.dtest_branch ?: 'trunk']], extensions: [cloneOption(depth: 1, noTags: true, reference: '', shallow: true), [$class: 'RelativeTargetDirectory', relativeTargetDir: "${WORKSPACE}/build/cassandra-dtest"]], userRemoteConfigs: [[url: params.dtest_repository]])
+    checkout changelog: false, poll: false, scm: scmGit(branches: [[name: params.dtest_branch ?: 'trunk']], extensions: [cloneOption(depth: 1, noTags: true, reference: '', shallow: true), [$class: 'RelativeTargetDirectory', relativeTargetDir: "${WORKSPACE}/build/cassandra-dtest"]], userRemoteConfigs: [gitRemote(params.dtest_repository)])
     sh "test -f build/cassandra-dtest/requirements.txt || { echo 'Invalid cassandra-dtest fork/branch'; exit 1; }"
     return "${script_vars} cassandra_dtest_dir='${WORKSPACE}/build/cassandra-dtest'"
   }
@@ -985,7 +1033,7 @@ def compressTestResultFilesScript() {
 def generateTestReports() {
   node("cassandra-report") {
     cleanAgent("generateTestReports")
-    checkout changelog: false, scm: scmGit(branches: [[name: params.branch]], extensions: [cloneOption(depth: 1, noTags: true, reference: '', shallow: true)], userRemoteConfigs: [[url: params.repository]])
+    checkout changelog: false, scm: scmGit(branches: [[name: params.branch]], extensions: [cloneOption(depth: 1, noTags: true, reference: '', shallow: true)], userRemoteConfigs: [gitRemote(params.repository)])
     def logfile = "stage-logs/${JOB_NAME}_${BUILD_NUMBER}_generateTestReports.log.xz"
     sh "mkdir -p build/stage-logs"
     def teeSuffix = "2>&1 | tee >( xz -c > build/${logfile} )"
