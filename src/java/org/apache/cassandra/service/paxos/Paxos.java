@@ -726,13 +726,14 @@ public class Paxos
         try (PaxosOperationLock lock = PaxosState.lock(partitionKey, metadata, proposeDeadline, consistencyForConsensus, true))
         {
             Paxos.Async<PaxosCommit.Status> commit = null;
+            Ballot minimumBallot = Ballot.atUnixMicrosWithLsb(minHLC, 0, GLOBAL);
             done: while (true)
             {
                 // read the current values and check they validate the conditions
                 Tracing.trace("Reading existing values for CAS precondition");
 
                 BeginResult begin = begin(proposeDeadline, readCommand, consistencyForConsensus,
-                        true, Ballot.atUnixMicrosWithLsb(minHLC, 0, GLOBAL), failedAttemptsDueToContention, requestTime);
+                        true, minimumBallot, failedAttemptsDueToContention, requestTime);
 
                 if (begin.retryWithNewConsenusProtocol)
                 {
@@ -805,6 +806,7 @@ public class Paxos
                 {
                     // must retry, as only achieved read success in begin
                     Tracing.trace("CAS precondition is met, but ballot stale for proposal; retrying", current);
+                    minimumBallot = Commit.latest(minimumBallot, begin.retryWithAtLeast);
                     continue;
                 }
 
@@ -846,6 +848,7 @@ public class Paxos
                             case NO:
                                 // We have been superseded without our proposal being accepted by anyone, so we can safely retry
                                 Tracing.trace("Paxos proposal not accepted (pre-empted by a higher ballot)");
+                                minimumBallot = Commit.latest(minimumBallot, superseded.by);
                                 if (!waitForContention(proposeDeadline, ++failedAttemptsDueToContention, metadata, partitionKey, consistencyForConsensus, WRITE))
                                     throw MaybeFailure.noResponses(participants).markAndThrowAsTimeoutOrFailure(true, consistencyForConsensus, failedAttemptsDueToContention);
                         }

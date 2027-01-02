@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import com.google.common.util.concurrent.Uninterruptibles;
@@ -31,16 +32,25 @@ import org.junit.Assert;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import org.apache.cassandra.Util;
 import org.apache.cassandra.concurrent.Stage;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IInstanceConfig;
+import org.apache.cassandra.distributed.api.IMessage;
+import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.service.paxos.Ballot;
 import org.apache.cassandra.service.paxos.ContentionStrategy;
+import org.apache.cassandra.service.paxos.PaxosState;
 import org.apache.cassandra.utils.FBUtilities;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.PAXOS_USE_SELF_EXECUTION;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.QUORUM;
+import static org.apache.cassandra.distributed.shared.AssertUtils.assertRows;
+import static org.apache.cassandra.distributed.shared.AssertUtils.row;
 import static org.apache.cassandra.net.Verb.PAXOS2_PREPARE_REQ;
+import static org.apache.cassandra.net.Verb.PAXOS2_PREPARE_RSP;
+import static org.apache.cassandra.service.paxos.PaxosState.MaybePromise.Outcome.PROMISE;
 
 public class CASContentionTest extends CASTestBase
 {
@@ -115,5 +125,88 @@ public class CASContentionTest extends CASTestBase
         }
     }
 
+    @Test
+    public void testRetryAfterDifferentReadPromises() throws Exception
+    {
+        checkRetry(1, 2, Reply.PERMIT_READ);
+    }
 
+    @Test
+    public void testLowerRejectionAfterReadPermission() throws Exception
+    {
+        checkRetry(2, 1, Reply.REJECT);
+    }
+
+    @Test
+    public void testLowerRefreshAfterReadPermission() throws Exception
+    {
+        checkRetry(2, 1, Reply.REFRESH);
+    }
+
+    private enum Reply { PERMIT_READ, REJECT, REFRESH }
+
+    private void checkRetry(int firstHours, int secondHours, Reply secondReply) throws Exception
+    {
+        String table = tableName();
+        String name = KEYSPACE + '.' + table;
+        THREE_NODES.schemaChange("CREATE TABLE " + name + " (pk int PRIMARY KEY, v int)");
+        boolean refresh = secondReply == Reply.REFRESH;
+        if (refresh)
+        {
+            // Only nodes 1 and 2 see the first commit. Node 3 must be refreshed during prepare.
+            try (AutoCloseable ignored = drop(THREE_NODES, 1, to(3), to(3), to(3)))
+            {
+                assertRows(THREE_NODES.coordinator(1).execute("INSERT INTO " + name + " (pk, v) VALUES (1, 1) IF NOT EXISTS", QUORUM), row(true));
+            }
+        }
+
+        long now = FBUtilities.timestampMicros();
+        for (int node = 2; node <= 3; node++)
+        {
+            long micros = now + TimeUnit.HOURS.toMicros(node == 2 ? firstHours : secondHours);
+            boolean write = node == 3 && secondReply == Reply.REJECT;
+            THREE_NODES.get(node).runOnInstance(() -> {
+                Ballot future = Ballot.atUnixMicrosWithLsb(micros, 0, Ballot.Flag.GLOBAL);
+                try (PaxosState state = PaxosState.get(Util.dk(1), Schema.instance.getTableMetadata(KEYSPACE, table)))
+                {
+                    Assert.assertEquals(PROMISE, state.promiseIfNewer(future, write).outcome());
+                }
+            });
+        }
+
+        try
+        {
+            // Force the same prepare quorum on each attempt. Deliver both replies synchronously
+            // so node 1 processes node 2's reply first, regardless of arrival order.
+            THREE_NODES.verbs(PAXOS2_PREPARE_REQ).from(1).to(1).drop();
+            AtomicInteger rounds = new AtomicInteger();
+            IMessage[] replies = new IMessage[2];
+            THREE_NODES.verbs(PAXOS2_PREPARE_RSP).from(2, 3).to(1).outbound().messagesMatching((from, to, message) -> {
+                synchronized (replies)
+                {
+                    replies[from - 2] = message;
+                    if (replies[0] != null && replies[1] != null)
+                    {
+                        rounds.incrementAndGet();
+                        THREE_NODES.get(1).sync(() -> {
+                            THREE_NODES.get(1).receiveMessageWithInvokingThread(replies[0]);
+                            THREE_NODES.get(1).receiveMessageWithInvokingThread(replies[1]);
+                        }).run();
+                        replies[0] = replies[1] = null;
+                    }
+                }
+                return true;
+            }).drop();
+
+            String query = refresh ? "UPDATE " + name + " SET v = 2 WHERE pk = 1 IF v = 1"
+                                   : "INSERT INTO " + name + " (pk, v) VALUES (1, 2) IF NOT EXISTS";
+            assertRows(THREE_NODES.coordinator(1).execute(query, QUORUM), row(true));
+            assertRows(THREE_NODES.coordinator(1).execute("SELECT v FROM " + name + " WHERE pk = 1", QUORUM), row(2));
+            Assert.assertEquals("CAS should retry once above both promises", 2, rounds.get());
+        }
+        finally
+        {
+            THREE_NODES.filters().reset();
+        }
+    }
 }

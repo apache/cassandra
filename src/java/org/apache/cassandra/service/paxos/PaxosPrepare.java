@@ -497,7 +497,7 @@ public class PaxosPrepare extends PaxosRequestCallback<PaxosPrepare.Response> im
         if (response.isRejected())
         {
             Rejected rejected = response.rejected();
-            supersededBy = rejected.supersededBy;
+            supersededBy = Commit.latest(supersededBy, rejected.supersededBy);
             signalDone(SUPERSEDED);
             return;
         }
@@ -562,8 +562,7 @@ public class PaxosPrepare extends PaxosRequestCallback<PaxosPrepare.Response> im
         if (permitted.outcome != PROMISE)
         {
             hasOnlyPromises = false;
-            if (supersededBy == null)
-                supersededBy = permitted.supersededBy;
+            supersededBy = Commit.latest(supersededBy, permitted.supersededBy);
         }
 
         if (permitted.lowBound > maxLowBound)
@@ -945,7 +944,7 @@ public class PaxosPrepare extends PaxosRequestCallback<PaxosPrepare.Response> im
 
         if (isSupersededBy != null)
         {
-            supersededBy = isSupersededBy;
+            supersededBy = Commit.latest(supersededBy, isSupersededBy);
             if (hasProposalStability) signalDone(Outcome.READ_PERMITTED);
             else signalDone(SUPERSEDED);
         }
