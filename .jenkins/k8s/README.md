@@ -72,6 +72,12 @@ This leaves the controller running, a single e2-standard-8 instance. All other n
 
 The shared job setup preserves saved build parameters across redeploys on both GKE and EKS.  New jobs, and existing jobs with blank defaults, get their configured SCM branch (`trunk`, `cassandra-6.0`, or `cassandra-5.0`) and the `skinny` profile.  Parameter forms are available before the first build.  The branch parameter selects the code to test; the job's SCM configuration still selects which Jenkinsfile to load.
 
+## Cloning from GitHub with a token (optional)
+
+GitHub can refuse anonymous clones.  To authenticate them, add credentials in Manage Jenkins → Credentials, of the kind "Username with password" and with the ID `cassandra-github-readonly-token`: the username is a GitHub user, and the password its personal access token.  The token needs no more than read access to public repositories.  Builds clone anonymously when there are no such credentials.
+
+The job fetches its Jenkinsfile before the pipeline starts.  To authenticate that too, add `credentials('cassandra-github-readonly-token')` below the `url(…)` of the job's `remote` in `jenkins-deployment.yaml`, once the credentials exist.
+
 ## Upgrading an existing instance (e.g. pre-ci.cassandra.apache.org)
 
 A long-lived site like pre-ci.cassandra.apache.org may carry customisations: hostname, cloud load-balancer, storage class; that are deliberately absent from `jenkins-deployment.yaml`.
