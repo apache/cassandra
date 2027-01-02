@@ -1189,7 +1189,8 @@ public abstract class SSTableReader extends SSTable implements UnfilteredSource,
     }
 
     /**
-     * Create hardlinks for given set of components
+     * Create hardlinks for given set of components. If linking fails, any hardlinks
+     * created by this call are removed on a best-effort basis before rethrowing.
      *
      * @param descriptor descriptor to use
      * @param components components to create links for
@@ -1199,23 +1200,43 @@ public abstract class SSTableReader extends SSTable implements UnfilteredSource,
      */
     public static void createLinks(Descriptor descriptor, Set<Component> components, String snapshotDirectoryPath, RateLimiter limiter, boolean force)
     {
-        for (Component component : components)
+        List<File> createdLinks = new ArrayList<>(components.size());
+        try
         {
-            File sourceFile = descriptor.fileFor(component);
-            if (!sourceFile.exists())
-                continue;
-            if (null != limiter)
-                limiter.acquire();
-            File targetLink = new File(snapshotDirectoryPath, sourceFile.name());
-            try
+            for (Component component : components)
             {
-                FileUtils.createHardLink(sourceFile, targetLink);
+                File sourceFile = descriptor.fileFor(component);
+                if (!sourceFile.exists())
+                    continue;
+                if (null != limiter)
+                    limiter.acquire();
+                File targetLink = new File(snapshotDirectoryPath, sourceFile.name());
+                try
+                {
+                    FileUtils.createHardLink(sourceFile, targetLink);
+                    createdLinks.add(targetLink);
+                }
+                catch (DuplicateHardlinkException ex)
+                {
+                    if (!force)
+                        throw new RuntimeException(ex.getMessage());
+                }
             }
-            catch (DuplicateHardlinkException ex)
+        }
+        catch (Throwable t)
+        {
+            for (File link : createdLinks)
             {
-                if (!force)
-                    throw new RuntimeException(ex.getMessage());
+                try
+                {
+                    link.deleteIfExists();
+                }
+                catch (Throwable deleteEx)
+                {
+                    t.addSuppressed(deleteEx);
+                }
             }
+            throw t;
         }
     }
 

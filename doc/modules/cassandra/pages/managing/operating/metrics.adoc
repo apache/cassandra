@@ -817,6 +817,8 @@ Reported name format:
 |Name |Type |Description
 |Exceptions |Counter |Number of internal exceptions caught. Under normal
 exceptions this should be zero.
+|IncrementalBackupFailures |Counter |Number of failed attempts to create
+incremental backup hard links for an SSTable.
 |Load |Counter |Size, in bytes, of the on disk data size this node
 manages.
 |TotalHints |Counter |Number of hint messages written to this node since

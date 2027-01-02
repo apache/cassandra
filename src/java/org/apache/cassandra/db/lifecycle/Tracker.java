@@ -17,6 +17,7 @@
  */
 package org.apache.cassandra.db.lifecycle;
 
+import java.io.IOError;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -487,8 +488,18 @@ public class Tracker
 
         for (SSTableReader sstable : sstables)
         {
-            File backupsDir = Directories.getBackupsDirectory(sstable.descriptor);
-            sstable.createLinks(FileUtils.getCanonicalPath(backupsDir));
+            try
+            {
+                File backupsDir = Directories.getBackupsDirectory(sstable.descriptor);
+                sstable.createLinks(FileUtils.getCanonicalPath(backupsDir));
+            }
+            catch (RuntimeException | IOError | AssertionError e)
+            {
+                // The sstable is already written and committed. A failed incremental backup must not
+                // fail the flush, stream, or import, strand the memtable, or trigger the disk failure policy.
+                StorageMetrics.incrementalBackupFailures.inc();
+                logger.error("Could not link {} into its backups directory, it is missing from the incremental backup", sstable, e);
+            }
         }
     }
 

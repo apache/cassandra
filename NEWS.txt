@@ -101,6 +101,14 @@ New features
 
 Upgrading
 ---------
+    - Failures when creating incremental backup hard links (for example, if the backups directory is removed
+      during linking, points to another filesystem, or is a regular file) are now logged and counted in
+      org.apache.cassandra.metrics:type=Storage,name=IncrementalBackupFailures instead of failing the flush,
+      stream, or import and, for FSWriteError on flush or stream, triggering disk_failure_policy. Best-effort
+      rollback removes any hard links created by the failed attempt for that SSTable. Because failed links are
+      not retried and nodetool flush/import now succeed in this case, operators relying on incremental backups
+      should monitor and alert on IncrementalBackupFailures rather than command exit status, and take a fresh
+      snapshot after resolving the underlying issue. (CASSANDRA-16047)
     - Before moving nodes to Java 24 or later, rewrite or drop the Java UDFs that the bytecode sandbox rejects. Nodes
       using the Security Manager sandbox, the default up to Java 23, list them in the log at startup, and CREATE
       FUNCTION warns about them. A function that a node's sandbox rejects stays in the schema but cannot be used on
