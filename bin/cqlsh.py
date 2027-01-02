@@ -112,8 +112,9 @@ if cql_zip:
     ver = os.path.splitext(os.path.basename(cql_zip))[0][len(CQL_LIB_PREFIX):]
     sys.path.insert(0, os.path.join(cql_zip, 'cassandra-driver-' + ver))
 
-# the driver needs dependencies
-third_parties = ('six-', 'pure_sasl-')
+# pyasyncore restores asyncore, removed in Python 3.12, which the python
+# driver's default AsyncoreConnection needs when its C extensions are disabled
+third_parties = ('six-', 'pure_sasl-', 'pyasyncore-')
 
 for lib in third_parties:
     lib_zip = find_zip(lib)
