@@ -148,7 +148,8 @@ container_id=$(docker run --name ${container_name} -d --security-opt seccomp=unc
 
 echo "Running container ${container_name} ${container_id} using image ${image_name}"
 
-docker exec --user root ${container_name} bash -c "\${CASSANDRA_DIR}/.build/docker/_create_user.sh build $(id -u) $(id -g)"
+# CASSANDRA_GITHUB_READONLY_TOKEN is optional. By name only, and not in `docker run`, so that no log or `docker inspect` shows its value
+docker exec ${CASSANDRA_GITHUB_READONLY_TOKEN:+--env CASSANDRA_GITHUB_READONLY_TOKEN} --user root ${container_name} bash -c "\${CASSANDRA_DIR}/.build/docker/_create_user.sh build $(id -u) $(id -g)"
 docker exec --user build ${container_name} bash -c "${docker_command}"
 RETURN=$?
 

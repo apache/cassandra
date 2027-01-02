@@ -63,7 +63,7 @@ class SeedJob {
             runContext(args[0])
         } else if (name == 'branch') {
             scmBranch = args[0]
-        } else if (!(name in ['url', 'scriptPath', 'lightweight'])) {
+        } else if (!(name in ['url', 'credentials', 'scriptPath', 'lightweight'])) {
             throw new MissingMethodException(name, getClass(), args)
         }
     }

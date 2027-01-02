@@ -176,6 +176,17 @@ Debugging test scripts:
     DEBUG=true .build/docker/run-tests.sh -a test
 
 
+Cloning from GitHub with a token
+--------------------------------
+
+GitHub can refuse anonymous clones.  The docker scripts take an optional personal
+access token, for the clones and fetches made inside their containers.  It needs no
+more than read access to public repositories:
+
+    export CASSANDRA_GITHUB_READONLY_TOKEN=<token>
+    .build/docker/run-tests.sh -a jvm-dtest-upgrade
+
+
 Testing the helper scripts
 --------------------------
 
