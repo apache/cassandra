@@ -177,6 +177,7 @@ public abstract class AbstractReadExecutor
      */
     public void executeAsync()
     {
+        handler.markRequestsSent();
         EndpointsForToken selected = replicaPlan().contacts();
         EndpointsForToken fullDataRequests = selected.filter(Replica::isFull, initialDataRequestCount);
         makeFullDataRequests(fullDataRequests);
@@ -342,6 +343,7 @@ public abstract class AbstractReadExecutor
                     traceState.trace("speculating read retry on {}", extraReplica);
                 logger.trace("speculating read retry on {}", extraReplica);
 
+                handler.markSpeculated(extraReplica.endpoint());
                 MessagingService.instance().sendWithCallback(retryCommand.createMessage(false, requestTime), extraReplica.endpoint(), handler);
             }
         }
@@ -407,6 +409,9 @@ public abstract class AbstractReadExecutor
         {
             handler.awaitResults();
             assert digestResolver.isDataPresent() : "awaitResults returned with no data present.";
+            long sampleNanos = handler.speculationLatencySampleNanos();
+            if (sampleNanos >= 0)
+                cfs.metric.replicaReadLatencyForSpeculation.update(sampleNanos, NANOSECONDS);
         }
         catch (ReadTimeoutException e)
         {

@@ -208,6 +208,12 @@ public class TableMetrics
     public final Gauge<Double> mutatedAnticompactionGauge;
 
     public final SnapshottingTimer coordinatorReadLatency;
+    /**
+     * Per single-partition read, the response time of the slowest replica the read waited for, each timed from when
+     * its own request was sent, so the time spent waiting before speculating is not counted. Percentile speculative
+     * retry policies compute the threshold from it, see CASSANDRA-20743.
+     */
+    public final SnapshottingTimer replicaReadLatencyForSpeculation;
     public final Timer coordinatorScanLatency;
     public final SnapshottingTimer coordinatorWriteLatency;
 
@@ -858,6 +864,7 @@ public class TableMetrics
         liveScannedHistogram = createTableHistogram("LiveScannedHistogram", cfs.keyspace.metric.liveScannedHistogram, false);
         colUpdateTimeDeltaHistogram = createTableHistogram("ColUpdateTimeDeltaHistogram", cfs.keyspace.metric.colUpdateTimeDeltaHistogram, false);
         coordinatorReadLatency = createTableTimer("CoordinatorReadLatency");
+        replicaReadLatencyForSpeculation = createTableTimer("ReplicaReadLatencyForSpeculation");
         coordinatorScanLatency = createTableTimer("CoordinatorScanLatency");
         coordinatorWriteLatency = createTableTimer("CoordinatorWriteLatency");
         waitingOnFreeMemtableSpace = createTableHistogram("WaitingOnFreeMemtableSpace", false);
