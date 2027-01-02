@@ -18,6 +18,7 @@
 # and $CQL_TEST_PORT to the associated port.
 
 
+import datetime
 import unittest
 
 from cassandra.metadata import MIN_LONG, Murmur3Token
@@ -25,7 +26,7 @@ from cassandra.policies import SimpleConvictionPolicy
 from cassandra.pool import Host
 from unittest.mock import Mock
 
-from cqlshlib.copyutil import ExportTask
+from cqlshlib.copyutil import ExportTask, ImportConversion
 
 
 class CopyTaskTest(unittest.TestCase):
@@ -114,3 +115,25 @@ class TestExportTask(CopyTaskTest):
             (None, MIN_LONG + 1): {'hosts': ('10.0.0.2', '10.0.0.3', '10.0.0.4'), 'attempts': 0, 'rows': 0, 'workerno': -1}
         }
         self._test_get_ranges_murmur3_base({'endtoken': MIN_LONG + 1}, expected_ranges)
+
+
+class TestImportConversion(unittest.TestCase):
+
+    def convert_timestamp(self, value, date_time_format='%Y-%m-%d %H:%M:%S.%f%z'):
+        conversion = Mock(date_time_format=date_time_format)
+        cql_type = Mock(typename='timestamp')
+        return ImportConversion._get_converter(conversion, cql_type)(value)
+
+    def test_timestamp_keeps_every_millisecond(self):
+        """
+        CASSANDRA-21934: no millisecond may be lost or gained, before or after the epoch
+        """
+        epoch = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+        for second in ('1904-03-01 00:00:00', '1969-12-31 23:59:59', '2004-03-01 00:00:00'):
+            start = datetime.datetime.strptime(second + '+0000', '%Y-%m-%d %H:%M:%S%z')
+            start_millis = (start - epoch) // datetime.timedelta(milliseconds=1)
+            for millis in range(1000):
+                expected = start_millis + millis
+                # the format written by COPY TO, then one that only the CQL formats pattern matches
+                self.assertEqual(expected, self.convert_timestamp('%s.%03d000+0000' % (second, millis)))
+                self.assertEqual(expected, self.convert_timestamp('%s.%03d+0000' % (second, millis), '%d/%m/%Y'))
