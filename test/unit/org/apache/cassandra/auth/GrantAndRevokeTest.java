@@ -76,7 +76,7 @@ public class GrantAndRevokeTest extends CQLTester
     public void tearDown() throws Throwable
     {
         useSuperUser();
-        executeNet("DROP ROLE " + user);
+        executeNet("DROP ROLE IF EXISTS " + user);
     }
 
     @Test
@@ -748,6 +748,134 @@ public class GrantAndRevokeTest extends CQLTester
         {
             useSuperUser();
             for (String role : Arrays.asList(privileged, altered, created))
+                executeNet(String.format("DROP ROLE IF EXISTS %s", role));
+        }
+    }
+
+    @Test
+    public void testAlterRoleWithSuperuserStatus() throws Throwable
+    {
+        String superRole = "super_role";
+        String inheritsSuper = "inherits_super";
+        String inheritsSuperTwoHops = "inherits_super_two_hops";
+        String regular = "regular_role";
+
+        useSuperUser();
+
+        try
+        {
+            executeNet(String.format("CREATE ROLE %s WITH LOGIN = TRUE AND password='%s'", user, pass));
+            executeNet(String.format("GRANT ALTER, AUTHORIZE ON ALL ROLES TO %s", user));
+            executeNet(String.format("CREATE ROLE %s WITH SUPERUSER = true AND LOGIN = false", superRole));
+            executeNet(String.format("CREATE ROLE %s WITH LOGIN = false", inheritsSuper));
+            executeNet(String.format("CREATE ROLE %s WITH LOGIN = false", inheritsSuperTwoHops));
+            executeNet(String.format("CREATE ROLE %s WITH LOGIN = false", regular));
+            executeNet(String.format("GRANT %s TO %s", superRole, inheritsSuper));
+            executeNet(String.format("GRANT %s TO %s", inheritsSuper, inheritsSuperTwoHops));
+
+            useUser(user, pass);
+
+            for (String role : Arrays.asList(superRole, inheritsSuper, inheritsSuperTwoHops))
+                assertUnauthorizedQuery("Only superusers can alter a role with superuser status",
+                                        String.format("ALTER ROLE %s WITH PASSWORD = 'pwned' AND LOGIN = true", role));
+
+            executeNet(String.format("ALTER ROLE %s WITH PASSWORD = 'secret' AND LOGIN = true", regular));
+            executeNet("ALTER ROLE IF EXISTS non_existent_role WITH LOGIN = true");
+
+            // superusers can still alter other superusers
+            useSuperUser();
+            executeNet(String.format("ALTER ROLE %s WITH LOGIN = true", inheritsSuper));
+            executeNet(String.format("ALTER ROLE %s WITH LOGIN = true", inheritsSuperTwoHops));
+        }
+        finally
+        {
+            useSuperUser();
+            for (String role : Arrays.asList(inheritsSuperTwoHops, inheritsSuper, regular, superRole))
+                executeNet(String.format("DROP ROLE IF EXISTS %s", role));
+        }
+    }
+
+    /**
+     * <ul>
+     *   <li>Connect as the default superuser</li>
+     *   <li>Create a superuser role, a non-superuser role, and 'mike'</li>
+     *   <li>Grant CREATE and AUTHORIZE on ALL ROLES to mike</li>
+     *   <li>Connect as mike</li>
+     *   <li>Verify mike can create roles without superuser status, but not roles with superuser status</li>
+     *   <li>Verify mike can grant roles, regardless of their superuser status</li>
+     *   <li>Verify the granted roles are listed for the grantee</li>
+     * </ul>
+     */
+    @Test
+    public void testCreateRegularRolesAndGrantRolesWithSuperuserStatus() throws Throwable
+    {
+        useSuperUser();
+
+        try
+        {
+            executeNet("CREATE ROLE another_superuser WITH SUPERUSER = true AND LOGIN = false");
+            executeNet("CREATE ROLE non_superuser WITH SUPERUSER = false AND LOGIN = false");
+            executeNet("CREATE ROLE mike WITH PASSWORD = '12345' AND SUPERUSER = false AND LOGIN = true");
+            executeNet("GRANT CREATE, AUTHORIZE ON ALL ROLES TO mike");
+
+            useUser("mike", "12345");
+            executeNet("CREATE ROLE role1 WITH SUPERUSER = false");
+            executeNet("GRANT non_superuser TO role1");
+            executeNet("GRANT another_superuser TO role1");
+            assertUnauthorizedQuery("Only superusers can create a role with superuser status",
+                                    "CREATE ROLE role2 WITH SUPERUSER = true");
+
+            useSuperUser();
+            assertRowsNet(executeNet("LIST ROLES OF role1"),
+                          row("another_superuser", true, false, Collections.emptyMap(), "n/a"),
+                          row("non_superuser", false, false, Collections.emptyMap(), "n/a"),
+                          row("role1", false, false, Collections.emptyMap(), "n/a"));
+        }
+        finally
+        {
+            useSuperUser();
+            for (String role : Arrays.asList("role1", "role2", "mike", "non_superuser", "another_superuser"))
+                executeNet(String.format("DROP ROLE IF EXISTS %s", role));
+        }
+    }
+
+    /**
+     * <ul>
+     *   <li>Connect as the default superuser</li>
+     *   <li>Create a superuser role, a non-superuser role, a role granted both, and 'mike'</li>
+     *   <li>Grant DROP and AUTHORIZE on ALL ROLES to mike</li>
+     *   <li>Connect as mike</li>
+     *   <li>Verify mike can revoke roles, regardless of their superuser status</li>
+     *   <li>Verify mike can drop roles without superuser status, but not roles with superuser status</li>
+     * </ul>
+     */
+    @Test
+    public void testRevokeRolesWithSuperuserStatusAndDropRegularRoles() throws Throwable
+    {
+        useSuperUser();
+
+        try
+        {
+            executeNet("CREATE ROLE another_superuser WITH SUPERUSER = true AND LOGIN = false");
+            executeNet("CREATE ROLE non_superuser WITH SUPERUSER = false AND LOGIN = false");
+            executeNet("CREATE ROLE role1 WITH SUPERUSER = false");
+            executeNet("GRANT another_superuser TO role1");
+            executeNet("GRANT non_superuser TO role1");
+            executeNet("CREATE ROLE mike WITH PASSWORD = '12345' AND SUPERUSER = false AND LOGIN = true");
+            executeNet("GRANT DROP, AUTHORIZE ON ALL ROLES TO mike");
+
+            useUser("mike", "12345");
+            executeNet("REVOKE another_superuser FROM role1");
+            executeNet("REVOKE non_superuser FROM role1");
+            executeNet("DROP ROLE non_superuser");
+            executeNet("DROP ROLE role1");
+            assertUnauthorizedQuery("Only superusers can drop a role with superuser status",
+                                    "DROP ROLE another_superuser");
+        }
+        finally
+        {
+            useSuperUser();
+            for (String role : Arrays.asList("role1", "mike", "non_superuser", "another_superuser"))
                 executeNet(String.format("DROP ROLE IF EXISTS %s", role));
         }
     }
