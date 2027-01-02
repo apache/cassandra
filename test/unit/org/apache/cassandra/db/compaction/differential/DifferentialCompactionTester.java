@@ -622,7 +622,7 @@ public abstract class DifferentialCompactionTester extends DifferentialCorpusDri
     }
 
     /** Asserts the cursor path would actually run for this scenario, so it cannot compare iterator vs iterator. */
-    protected void assertCursorPathWillRun(ColumnFamilyStore cfs, Set<SSTableReader> inputs, long gcBefore) throws Exception
+    protected void assertCursorPathWillRun(ColumnFamilyStore cfs, Set<SSTableReader> inputs, long gcBefore)
     {
         assertNotNull("cursor compaction cannot write the selected sstable format; selected=" +
                       DatabaseDescriptor.getSelectedSSTableFormat().name(),
