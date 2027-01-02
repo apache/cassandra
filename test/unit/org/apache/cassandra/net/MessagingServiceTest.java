@@ -27,6 +27,7 @@ import java.net.UnknownHostException;
 import java.nio.channels.AsynchronousSocketChannel;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +47,7 @@ import org.apache.cassandra.auth.IInternodeAuthenticator;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.EncryptionOptions.ServerEncryptionOptions;
 import org.apache.cassandra.db.commitlog.CommitLog;
+import org.apache.cassandra.metrics.InternodeOutboundMetrics;
 import org.apache.cassandra.metrics.MessagingMetrics;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.locator.InetAddressAndPort;
@@ -151,6 +153,53 @@ public class MessagingServiceTest
         assertTrue(Integer.parseInt(matcher.group(3)) > 0);
         assertTrue(Integer.parseInt(matcher.group(4)) > 0);
         assertEquals(7500, (int) messagingService.metrics.getDroppedMessages().get(verb.toString()));
+    }
+
+    @Test
+    public void testOverloadedCallbackIsRecordedAsExpired() throws UnknownHostException
+    {
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.2");
+        List<InetAddressAndPort> latencySamples = new ArrayList<>();
+        messagingService.latencySubscribers.subscribe((address, latency, unit) -> latencySamples.add(address));
+        AtomicInteger overloadedCalls = new AtomicInteger();
+        RequestCallback<Object> callback = new RequestCallback<Object>()
+        {
+            public void onResponse(Message<Object> msg) {}
+            public void onOverloaded(InetAddressAndPort from, ResourceLimits.Outcome outcome) { overloadedCalls.incrementAndGet(); }
+            public boolean invokeOnOverloadedInline() { return true; }
+            public boolean invokeOnFailure() { return true; }
+            public boolean trackLatencyForSnitch() { return true; }
+        };
+        Message<?> message = Message.out(Verb.ECHO_REQ, NoPayload.noPayload);
+        long expiredBefore = InternodeOutboundMetrics.totalExpiredCallbacks.getCount();
+
+        messagingService.callbacks.addWithExpiration(callback, message, peer);
+        messagingService.callbacks.onOverloaded(message, peer, ResourceLimits.Outcome.INSUFFICIENT_ENDPOINT);
+
+        assertEquals(expiredBefore + 1, InternodeOutboundMetrics.totalExpiredCallbacks.getCount());
+        assertEquals(Collections.singletonList(peer), latencySamples);
+        assertEquals(1, overloadedCalls.get());
+    }
+
+    @Test
+    public void testOverloadedCallbackIsRecordedAsExpiredWithoutInvokeOnFailure() throws UnknownHostException
+    {
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.3");
+        AtomicInteger overloadedCalls = new AtomicInteger();
+        RequestCallback<Object> callback = new RequestCallback<Object>()
+        {
+            public void onResponse(Message<Object> msg) {}
+            public void onOverloaded(InetAddressAndPort from, ResourceLimits.Outcome outcome) { overloadedCalls.incrementAndGet(); }
+            public boolean invokeOnOverloadedInline() { return true; }
+        };
+        Message<?> message = Message.out(Verb.ECHO_REQ, NoPayload.noPayload);
+        long expiredBefore = InternodeOutboundMetrics.totalExpiredCallbacks.getCount();
+
+        messagingService.callbacks.addWithExpiration(callback, message, peer);
+        messagingService.callbacks.onOverloaded(message, peer, ResourceLimits.Outcome.INSUFFICIENT_ENDPOINT);
+
+        assertEquals(expiredBefore + 1, InternodeOutboundMetrics.totalExpiredCallbacks.getCount());
+        assertEquals(0, overloadedCalls.get());
     }
 
     @Test

@@ -1836,6 +1836,16 @@ public class DatabaseDescriptor
         conf.read_request_timeout = new DurationSpec.LongMillisecondsBound(timeOutInMillis);
     }
 
+    public static boolean getSpeculativeRetryOnReplicaOverload()
+    {
+        return conf.speculative_retry_on_replica_overload;
+    }
+
+    public static void setSpeculativeRetryOnReplicaOverload(boolean enabled)
+    {
+        conf.speculative_retry_on_replica_overload = enabled;
+    }
+
     public static long getRangeRpcTimeout(TimeUnit unit)
     {
         return conf.range_request_timeout.to(unit);

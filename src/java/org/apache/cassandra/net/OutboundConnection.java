@@ -331,16 +331,33 @@ public class OutboundConnection
             throw new Message.OversizedMessageException(canonicalSize);
 
         submittedUpdater.incrementAndGet(this);
-        switch (acquireCapacity(canonicalSize))
+        Outcome outcome = acquireCapacity(canonicalSize);
+        switch (outcome)
         {
             case INSUFFICIENT_ENDPOINT:
                 // if we're overloaded to one endpoint, we may be accumulating expirable messages, so
                 // attempt an expiry to see if this makes room for our newer message.
                 // this is an optimisation only; messages will be expired on ~100ms cycle, and by Delivery when it runs
-                if (queue.maybePruneExpired() && SUCCESS == acquireCapacity(canonicalSize))
-                    break;
+                if (queue.maybePruneExpired())
+                {
+                    Outcome retryOutcome = acquireCapacity(canonicalSize);
+                    if (retryOutcome == SUCCESS)
+                    {
+                        break;
+                    }
+                    if (retryOutcome == INSUFFICIENT_ENDPOINT)
+                    {
+                        onOverloaded(message, INSUFFICIENT_ENDPOINT);
+                    }
+                    if (retryOutcome == INSUFFICIENT_GLOBAL)
+                    {
+                        onOverloaded(message, INSUFFICIENT_GLOBAL);
+                    }
+                }
+                onOverloaded(message, INSUFFICIENT_ENDPOINT);
+                return;
             case INSUFFICIENT_GLOBAL:
-                onOverloaded(message);
+                onOverloaded(message, INSUFFICIENT_GLOBAL);
                 return;
         }
 
@@ -452,7 +469,7 @@ public class OutboundConnection
         }
     }
 
-    private void onOverloaded(Message<?> message)
+    private void onOverloaded(Message<?> message, Outcome outcome)
     {
         overloadedCountUpdater.incrementAndGet(this);
         
@@ -463,7 +480,7 @@ public class OutboundConnection
                           this, FBUtilities.prettyPrintMemory(canonicalSize),
                           readablePendingBytes, readableReserveEndpointUsing, readableReserveGlobalUsing);
         
-        callbacks.onOverloaded(message, template.to);
+        callbacks.onOverloaded(message, template.to, outcome);
     }
 
     /**
