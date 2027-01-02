@@ -27,6 +27,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Iterables;
 
+import org.apache.cassandra.index.sai.disk.format.IndexComponent;
 import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.io.sstable.format.SSTableFormat.Components.Types;
 
@@ -120,6 +121,7 @@ public class Component
         @VisibleForTesting
         public static Type fromRepresentation(String repr, SSTableFormat<?, ?> format)
         {
+            IndexTypes.ensureRegistered();
             for (Type type : Type.all)
             {
                 if (type.repr != null && Pattern.matches(type.repr, repr) && type.formatClass.isAssignableFrom(format.getClass()))
@@ -167,6 +169,35 @@ public class Component
         {
             Preconditions.checkArgument(singleton == null);
             return new Component(this, repr);
+        }
+    }
+
+    /**
+     * Registers the SAI index component types before component names are parsed. Otherwise, files
+     * opened at startup are parsed as {@link Types#CUSTOM}, and the same file is later registered again under
+     * its real type, which makes entire-SSTable streaming send it twice.
+     */
+    private final static class IndexTypes
+    {
+        static
+        {
+            initialize(IndexComponent.class);
+        }
+
+        private static void initialize(Class<?> clazz)
+        {
+            try
+            {
+                Class.forName(clazz.getName(), true, clazz.getClassLoader());
+            }
+            catch (ClassNotFoundException e)
+            {
+                throw new AssertionError(e);
+            }
+        }
+
+        static void ensureRegistered()
+        {
         }
     }
 
