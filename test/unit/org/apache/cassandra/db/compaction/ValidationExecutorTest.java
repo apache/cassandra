@@ -87,23 +87,21 @@ public class ValidationExecutorTest
         taskComplete.await(10, TimeUnit.SECONDS);
         validationExecutor.shutdownNow();
     }
-
     @Test
-    public void testAdjustPoolSize()
+    public void testSetConcurrentValidations()
     {
-        // adjusting the pool size should dynamically set core and max pool
-        // size to DatabaseDescriptor::getConcurrentValidations
+        assertThat(CompactionManager.instance.getCoreValidationThreads()).isEqualTo(2);
+        assertThat(CompactionManager.instance.getMaximumValidatorThreads()).isEqualTo(2);
 
-        validationExecutor = new CompactionManager.ValidationExecutor();
+        DatabaseDescriptor.setConcurrentValidations(4);
+        CompactionManager.instance.setConcurrentValidations();
+        assertThat(CompactionManager.instance.getCoreValidationThreads()).isEqualTo(4);
+        assertThat(CompactionManager.instance.getMaximumValidatorThreads()).isEqualTo(4);
 
-        int corePoolSize = validationExecutor.getCorePoolSize();
-        int maxPoolSize = validationExecutor.getMaximumPoolSize();
-
-        DatabaseDescriptor.setConcurrentValidations(corePoolSize * 2);
-        validationExecutor.adjustPoolSize();
-        assertThat(validationExecutor.getCorePoolSize()).isEqualTo(corePoolSize * 2);
-        assertThat(validationExecutor.getMaximumPoolSize()).isEqualTo(maxPoolSize * 2);
-        validationExecutor.shutdownNow();
+        DatabaseDescriptor.setConcurrentValidations(1);
+        CompactionManager.instance.setConcurrentValidations();
+        assertThat(CompactionManager.instance.getCoreValidationThreads()).isEqualTo(1);
+        assertThat(CompactionManager.instance.getMaximumValidatorThreads()).isEqualTo(1);
     }
 
     private static class Task implements Runnable

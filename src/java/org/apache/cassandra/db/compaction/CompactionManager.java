@@ -2321,12 +2321,6 @@ public class CompactionManager implements CompactionManagerMBean, ICompactionMan
                   "ValidationExecutor",
                   Integer.MAX_VALUE);
         }
-
-        public void adjustPoolSize()
-        {
-            setMaximumPoolSize(DatabaseDescriptor.getConcurrentValidations());
-            setCorePoolSize(DatabaseDescriptor.getConcurrentValidations());
-        }
     }
 
     private static class ViewBuildExecutor extends CompactionExecutor
@@ -2451,7 +2445,7 @@ public class CompactionManager implements CompactionManagerMBean, ICompactionMan
 
     public void setConcurrentValidations()
     {
-        validationExecutor.adjustPoolSize();
+        adjustCoreSize(validationExecutor, DatabaseDescriptor.getConcurrentValidations());
     }
 
     public void setConcurrentViewBuilders(int value)
