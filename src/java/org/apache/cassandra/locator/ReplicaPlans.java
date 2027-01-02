@@ -216,7 +216,7 @@ public class ReplicaPlans
 
         return new ReplicaPlan.ForWrite(keyspace, keyspace.getReplicationStrategy(), ConsistencyLevel.ONE, empty, replicas.right, one, one,
                                         (newClusterMetadata) -> forSingleReplicaWrite(newClusterMetadata, keyspace, token, replicasSupplier),
-                                        metadata.epoch);
+                                        metadata.epoch, metadata.locator);
     }
 
     /**
@@ -361,7 +361,8 @@ public class ReplicaPlans
                                         liveAndDown.all().filter(FailureDetector.isReplicaAlive),
                                         contacts,
                                         (newMetadata) -> forBatchlogWrite(newMetadata, isAny),
-                                        metadata.epoch) {
+                                        metadata.epoch,
+                                        metadata.locator) {
             @Override
             public boolean stillAppliesTo(ClusterMetadata newMetadata)
             {
@@ -556,7 +557,8 @@ public class ReplicaPlans
                                         live.all(),
                                         contacts,
                                         (newClusterMetadata) -> forReadRepair(forRead, newClusterMetadata, keyspace, tableId, consistencyLevel, token, isAlive, coordinator),
-                                        metadata.epoch);
+                                        metadata.epoch,
+                                        metadata.locator);
     }
 
     public static ReplicaPlan.ForWrite forWrite(Keyspace keyspace, ConsistencyLevel consistencyLevel, Token token, Selector selector) throws UnavailableException
@@ -607,7 +609,8 @@ public class ReplicaPlans
                                         live.all(),
                                         contacts,
                                         (newClusterMetadata) -> forWrite(newClusterMetadata, keyspace, consistencyLevel, liveAndDownSupplier, isAlive, selector),
-                                        metadata.epoch);
+                                        metadata.epoch,
+                                        metadata.locator);
     }
 
     public interface Selector
@@ -793,7 +796,8 @@ public class ReplicaPlans
                                              live.all(),
                                              requiredParticipants,
                                              (newClusterMetadata) -> forPaxos(newClusterMetadata, keyspace, key, consistencyForPaxos, false),
-                                             metadata.epoch);
+                                             metadata.epoch,
+                                             metadata.locator);
     }
 
     private static <E extends Endpoints<E>> E candidatesForRead(Keyspace keyspace,

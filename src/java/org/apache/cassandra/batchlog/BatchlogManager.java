@@ -648,7 +648,7 @@ public class BatchlogManager implements BatchlogManagerMBean
             return new ReplicaPlan.ForWrite(keyspace, liveAndDown.replicationStrategy(),
                                             ConsistencyLevel.ONE, liveRemoteOnly.pending(), liveRemoteOnly.all(), liveRemoteOnly.all(), liveRemoteOnly.all(),
                                             (cm) -> forReplayMutation(cm, keyspace, token),
-                                            metadata.epoch);
+                                            metadata.epoch, metadata.locator);
         }
         private static int gcgs(Collection<Mutation> mutations)
         {

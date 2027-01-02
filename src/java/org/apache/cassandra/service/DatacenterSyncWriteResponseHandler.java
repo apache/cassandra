@@ -22,12 +22,10 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
-import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.MessageParams;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.WriteType;
-import org.apache.cassandra.locator.Locator;
 import org.apache.cassandra.locator.NetworkTopologyStrategy;
 import org.apache.cassandra.locator.Replica;
 import org.apache.cassandra.locator.ReplicaPlan;
@@ -42,8 +40,6 @@ import org.apache.cassandra.utils.FBUtilities;
  */
 public class DatacenterSyncWriteResponseHandler<T> extends AbstractWriteResponseHandler<T>
 {
-    private static final Locator locator = DatabaseDescriptor.getLocator();
-
     private final Map<String, AtomicInteger> responses = new HashMap<String, AtomicInteger>();
     private final AtomicInteger acks = new AtomicInteger(0);
 
@@ -68,14 +64,14 @@ public class DatacenterSyncWriteResponseHandler<T> extends AbstractWriteResponse
         }
         else
         {
-            responses.put(locator.local().datacenter, new AtomicInteger(ConsistencyLevel.quorumFor(replicaPlan.replicationStrategy())));
+            responses.put(replicaPlan.locator().local().datacenter, new AtomicInteger(ConsistencyLevel.quorumFor(replicaPlan.replicationStrategy())));
         }
 
         // During bootstrap, we have to include the pending endpoints or we may fail the consistency level
         // guarantees (see #833)
         for (Replica pending : replicaPlan.pending())
         {
-            responses.get(locator.location(pending.endpoint()).datacenter).incrementAndGet();
+            responses.get(replicaPlan.locator().location(pending.endpoint()).datacenter).incrementAndGet();
         }
     }
 
@@ -89,13 +85,13 @@ public class DatacenterSyncWriteResponseHandler<T> extends AbstractWriteResponse
             if (message != null)
             {
                 params = message.header.params();
-                dataCenter = locator.location(message.from()).datacenter;
+                dataCenter = replicaPlan.locator().location(message.from()).datacenter;
                 replicaPlan.collectSuccess(message.from());
             }
             else
             {
                 params = MessageParams.capture();
-                dataCenter = locator.local().datacenter;
+                dataCenter = replicaPlan.locator().local().datacenter;
                 replicaPlan.collectSuccess(FBUtilities.getBroadcastAddressAndPort());
             }
 
