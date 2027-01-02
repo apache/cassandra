@@ -17,6 +17,7 @@
  */
 package org.apache.cassandra.cql3.statements.schema;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
@@ -52,6 +53,7 @@ import org.apache.cassandra.tcm.ClusterMetadata;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.transport.Event.SchemaChange;
 import org.apache.cassandra.transport.messages.ResultMessage;
+import org.apache.cassandra.utils.Pair;
 
 import static org.apache.cassandra.io.compress.IDictionaryCompressor.DEFAULT_TRAINING_MIN_FREQUENCY;
 import static org.apache.cassandra.io.compress.IDictionaryCompressor.TRAINING_MIN_FREQUENCY_PARAMETER_NAME;
@@ -107,6 +109,21 @@ abstract public class AlterSchemaStatement implements CQLStatement.SingleKeyspac
         ClientState localState = state;
         if (localState != null)
             localState.resumeGuardrails();
+    }
+
+    @Override
+    public void validateAgain(ClusterMetadata metadata)
+    {
+        if (state != null)
+            validate(state);
+        apply(metadata);
+
+        // the client doesn't need the same warning twice
+        List<String> warnings = ClientWarn.instance.getWarnings();
+        if (warnings != null)
+            for (int i = warnings.size() - 1; i > 0; i--)
+                if (warnings.indexOf(warnings.get(i)) < i)
+                    warnings.remove(i);
     }
 
     // TODO: validation should be performed during application
@@ -197,9 +214,8 @@ abstract public class AlterSchemaStatement implements CQLStatement.SingleKeyspac
         if (localDiff.isEmpty())
             return new ResultMessage.Void();
 
-        ClusterMetadata result = commit(metadata);
-
-        KeyspacesDiff diff = Keyspaces.diff(metadata.schema.getKeyspaces(), result.schema.getKeyspaces());
+        Pair<ClusterMetadata, KeyspacesDiff> result = commit(metadata);
+        KeyspacesDiff diff = result.right;
         clientWarnings(diff).forEach(ClientWarn.instance::warn);
 
         // Even though the preliminary local application produced a non-empty diff, there may have been concurrent
@@ -221,14 +237,14 @@ abstract public class AlterSchemaStatement implements CQLStatement.SingleKeyspac
             createdResources(diff).forEach(r -> grantPermissionsOnResource(r, user));
 
         // if the changes affected accord, wait for accord to apply them
-        AccordTopology.awaitTopologyReadiness(diff, result.epoch);
+        AccordTopology.awaitTopologyReadiness(diff, result.left.epoch);
 
         return new ResultMessage.SchemaChange(schemaChangeEvent(diff));
     }
 
-    protected ClusterMetadata commit(ClusterMetadata metadata)
+    protected Pair<ClusterMetadata, KeyspacesDiff> commit(ClusterMetadata metadata)
     {
-        return Schema.instance.submit(this);
+        return Schema.instance.submitWithDiff(this, metadata);
     }
 
     protected void validateDefaultTimeToLive(TableParams params)

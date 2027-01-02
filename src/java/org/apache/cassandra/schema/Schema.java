@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
 import com.google.common.base.Preconditions;
@@ -38,19 +39,27 @@ import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.virtual.VirtualKeyspaceRegistry;
 import org.apache.cassandra.exceptions.AlreadyExistsException;
 import org.apache.cassandra.exceptions.ConfigurationException;
+import org.apache.cassandra.exceptions.ExceptionCode;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.SyntaxException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.locator.LocalStrategy;
+import org.apache.cassandra.schema.Keyspaces.KeyspacesDiff;
 import org.apache.cassandra.service.accord.AccordKeyspace;
 import org.apache.cassandra.tcm.ClusterMetadata;
 import org.apache.cassandra.tcm.ClusterMetadataService;
+import org.apache.cassandra.tcm.Transformation;
+import org.apache.cassandra.tcm.serialization.Version;
 import org.apache.cassandra.tcm.transformations.AlterSchema;
+import org.apache.cassandra.utils.Pair;
+import org.apache.cassandra.utils.concurrent.UncheckedInterruptedException;
 
 import static com.google.common.collect.Iterables.size;
+import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static org.apache.cassandra.config.DatabaseDescriptor.isDaemonInitialized;
 import static org.apache.cassandra.config.DatabaseDescriptor.isToolInitialized;
+import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 
 /**
  * Manages shared schema, keyspace instances and table metadata refs. Provides methods to initialize, modify and query
@@ -93,6 +102,8 @@ public final class Schema implements SchemaProvider
     private final Keyspaces localKeyspaces;
     private final SchemaChangeNotifier schemaChangeNotifier = new SchemaChangeNotifier();
     private final Map<String, Supplier<Keyspace>> localKeyspaceInstances = new HashMap<>();
+    // Only one of the changes made for the same epoch can be committed, so those of this node take turns
+    private final ReentrantLock submitLock = new ReentrantLock(true);
 
     /**
      * Initialize empty schema object and load the hardcoded system tables
@@ -299,28 +310,103 @@ public final class Schema implements SchemaProvider
     @Override
     public ClusterMetadata submit(SchemaTransformation transformation)
     {
+        return submitWithDiff(transformation, ClusterMetadata.current()).left;
+    }
+
+    @Override
+    public Pair<ClusterMetadata, KeyspacesDiff> submitWithDiff(SchemaTransformation transformation, ClusterMetadata validated)
+    {
         logger.debug("Submitting schema transformation {}", transformation);
 
+        long deadlineNanos = nanoTime() + DatabaseDescriptor.getCmsAwaitTimeout().to(NANOSECONDS);
+        try
+        {
+            if (!submitLock.tryLock(deadlineNanos - nanoTime(), NANOSECONDS))
+                throw concurrentChangesTimeout();
+        }
+        catch (InterruptedException e)
+        {
+            throw new UncheckedInterruptedException(e);
+        }
+
+        try
+        {
+            return submitWithDiff(transformation, validated, deadlineNanos);
+        }
+        finally
+        {
+            submitLock.unlock();
+        }
+    }
+
+    private static Pair<ClusterMetadata, KeyspacesDiff> submitWithDiff(SchemaTransformation transformation, ClusterMetadata validated, long deadlineNanos)
+    {
+        AlterSchema alterSchema = new AlterSchema(transformation);
+        while (true)
+        {
+            ClusterMetadata metadata = ClusterMetadata.current();
+            boolean changed = !AlterSchema.dependsOnSameState(validated, metadata);
+            if (changed)
+                transformation.validateAgain(metadata);
+
+            // nodes that don't know V11 execute the statement again
+            if (metadata.directory.commonSerializationVersion.isBefore(Version.V11) || !alterSchema.eligibleToCommit(metadata))
+            {
+                ClusterMetadata committed = commit(alterSchema, (code, reason) -> { throw onRejected(code, reason); }, Long.MAX_VALUE);
+                return Pair.create(committed, Keyspaces.diff(metadata.schema.getKeyspaces(), committed.schema.getKeyspaces()));
+            }
+
+            Transformation.Result result = alterSchema.execute(metadata);
+            if (result.isRejected())
+                throw onRejected(result.rejected().code, result.rejected().reason);
+
+            KeyspacesDiff diff = Keyspaces.diff(metadata.schema.getKeyspaces(), result.success().metadata.schema.getKeyspaces());
+            // for example IF NOT EXISTS after another node created it
+            if (changed && diff.isEmpty())
+                return Pair.create(metadata, diff);
+
+            ClusterMetadata committed = commit(alterSchema.resolve(metadata, result.success()), (code, reason) -> {
+                // Another change can have been committed first, so do this one again with its result. A commit that failed
+                // without being rejected may have been committed, so it must not be repeated.
+                if (code != ExceptionCode.INVALID || AlterSchema.dependsOnSameState(metadata, ClusterMetadata.current()))
+                    throw onRejected(code, reason);
+                if (nanoTime() > deadlineNanos)
+                    throw concurrentChangesTimeout();
+                return null;
+            }, deadlineNanos);
+            if (committed != null)
+                return Pair.create(committed, diff);
+            logger.debug("The metadata changed since epoch {}, retrying {}", metadata.epoch, transformation);
+        }
+    }
+
+    private static ClusterMetadata commit(AlterSchema alterSchema, ClusterMetadataService.CommitFailureHandler<ClusterMetadata> onFailure, long deadlineNanos)
+    {
         // result of this execution can be either a complete failure/timeout, or a success, but together with a log of
         // operations that have to be applied before we can do anything
-        return ClusterMetadataService.instance()
-                                     .commit(new AlterSchema(transformation),
-                                             (metadata) -> metadata,
-                                             (code, reason) -> {
-                                                 switch (code)
-                                                 {
-                                                     case ALREADY_EXISTS:
-                                                         throw new AlreadyExistsException(reason);
-                                                     case CONFIG_ERROR:
-                                                         throw new ConfigurationException(reason);
-                                                     case SYNTAX_ERROR:
-                                                         throw new SyntaxException(reason);
-                                                     case UNAUTHORIZED:
-                                                         throw new UnauthorizedException(reason);
-                                                     default:
-                                                         throw new InvalidRequestException(reason);
-                                                 }
-                                             });
+        return ClusterMetadataService.instance().commit(alterSchema, metadata -> metadata, onFailure, deadlineNanos);
+    }
+
+    private static InvalidRequestException concurrentChangesTimeout()
+    {
+        return new InvalidRequestException("Timed out because of concurrent schema changes, try again");
+    }
+
+    private static RuntimeException onRejected(ExceptionCode code, String reason)
+    {
+        switch (code)
+        {
+            case ALREADY_EXISTS:
+                return new AlreadyExistsException(reason);
+            case CONFIG_ERROR:
+                return new ConfigurationException(reason);
+            case SYNTAX_ERROR:
+                return new SyntaxException(reason);
+            case UNAUTHORIZED:
+                return new UnauthorizedException(reason);
+            default:
+                return new InvalidRequestException(reason);
+        }
     }
 
     // We need to lazy-initialize schema for test purposes: since column families are initialized

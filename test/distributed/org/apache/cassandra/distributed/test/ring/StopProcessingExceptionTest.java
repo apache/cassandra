@@ -28,12 +28,11 @@ import net.bytebuddy.implementation.bind.annotation.SuperCall;
 
 import org.junit.Test;
 
-import org.apache.cassandra.cql3.statements.schema.CreateKeyspaceStatement;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.test.log.FuzzTestBase;
 import org.apache.cassandra.schema.Keyspaces;
-import org.apache.cassandra.tcm.ClusterMetadata;
+import org.apache.cassandra.schema.SchemaDelta;
 
 import static net.bytebuddy.matcher.ElementMatchers.named;
 
@@ -59,8 +58,8 @@ public class StopProcessingExceptionTest extends FuzzTestBase
         static void install(ClassLoader cl, int nodeNumber)
         {
             if (nodeNumber == 2)
-                new ByteBuddy().rebase(CreateKeyspaceStatement.class)
-                               .method(named("apply"))
+                new ByteBuddy().rebase(SchemaDelta.class)
+                               .method(named("applyTo"))
                                .intercept(MethodDelegation.to(BBFailHelper.class))
                                .make()
                                .load(cl, ClassLoadingStrategy.Default.INJECTION);
@@ -68,7 +67,7 @@ public class StopProcessingExceptionTest extends FuzzTestBase
 
         public static AtomicBoolean enabled = new AtomicBoolean(false);
 
-        public static Keyspaces apply(ClusterMetadata metadata, @SuperCall Callable<Keyspaces> zuper) throws Exception
+        public static Keyspaces applyTo(Keyspaces keyspaces, @SuperCall Callable<Keyspaces> zuper) throws Exception
         {
             if (enabled.get())
                 throw new RuntimeException();

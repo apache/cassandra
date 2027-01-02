@@ -17,6 +17,8 @@
  */
 package org.apache.cassandra.schema;
 
+import java.util.regex.Pattern;
+
 import com.google.common.collect.ImmutableSet;
 
 import org.apache.cassandra.cql3.CQL3Type;
@@ -31,6 +33,7 @@ import static org.apache.cassandra.utils.LocalizeString.toUpperCaseLocalized;
 
 public final class CQLTypeParser
 {
+    private static final Pattern UNQUOTED_NAME = Pattern.compile("\\w+");
     private static final ImmutableSet<String> PRIMITIVE_TYPES;
 
     static
@@ -50,7 +53,7 @@ public final class CQLTypeParser
             return CQL3Type.Native.valueOf(toUpperCaseLocalized(unparsed)).getType();
 
         // special-case top-level UDTs
-        UserType udt = userTypes.getNullable(bytes(lowercased));
+        UserType udt = UNQUOTED_NAME.matcher(unparsed).matches() ? userTypes.getNullable(bytes(lowercased)) : null;
         if (udt != null)
             return udt;
 

@@ -20,7 +20,11 @@ package org.apache.cassandra.schema;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 import com.google.common.collect.ImmutableMap;
@@ -35,17 +39,29 @@ import org.junit.runner.RunWith;
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.cql3.functions.FunctionName;
+import org.apache.cassandra.cql3.functions.UDAggregate;
+import org.apache.cassandra.cql3.functions.UDFunction;
 import org.apache.cassandra.cql3.statements.schema.CreateTableStatement;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.Mutation;
+import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.AsciiType;
+import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.rows.UnfilteredRowIterators;
 import org.apache.cassandra.exceptions.ConfigurationException;
+import org.apache.cassandra.io.util.DataInputBuffer;
+import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.service.reads.repair.ReadRepairStrategy;
+import org.apache.cassandra.tcm.serialization.Version;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 
 import static org.apache.cassandra.cql3.QueryProcessor.executeOnceInternal;
@@ -188,6 +204,41 @@ public class SchemaKeyspaceTest
 
         assertEquals(metadata.params, params);
         assertEquals(new HashSet<>(metadata.columns()), columns);
+    }
+
+    /**
+     * Cassandra 5.0 lets a statement replace the state function of an aggregate by one that returns text instead of ascii.
+     */
+    @Test
+    public void testAggregateWithOtherStateFunctionReturnType() throws IOException
+    {
+        String ks = "test_aggregate_state_type";
+        UDFunction stateFunction = function(ks, "state", Arrays.asList(AsciiType.instance, Int32Type.instance), UTF8Type.instance, "return a0;");
+        UDFunction finalFunction = function(ks, "final", Collections.singletonList(AsciiType.instance), Int32Type.instance, "return 1;");
+        UDAggregate aggregate = UDAggregate.create(Arrays.asList(stateFunction, finalFunction), new FunctionName(ks, "agg"),
+                                                   Collections.singletonList(Int32Type.instance), Int32Type.instance,
+                                                   stateFunction.name(), finalFunction.name(), AsciiType.instance, ByteBufferUtil.bytes("a"));
+        UserFunctions functions = UserFunctions.builder().add(stateFunction, finalFunction, aggregate).build();
+
+        for (Version version : new Version[]{ Version.V8, Version.V11 })
+        {
+            DataOutputBuffer out = new DataOutputBuffer();
+            UserFunctions.serializer.serialize(functions, out, version);
+            assertEquals(out.getLength(), UserFunctions.serializer.serializedSize(functions, version));
+            assertEquals(functions, UserFunctions.serializer.deserialize(new DataInputBuffer(out.toByteArray()), Types.none(), version));
+        }
+
+        KeyspaceMetadata keyspace = KeyspaceMetadata.create(ks, KeyspaceParams.simple(1)).withSwapped(functions);
+        SchemaKeyspace.applyChanges(Collections.singleton(SchemaKeyspace.makeCreateKeyspaceMutation(keyspace, FBUtilities.timestampMicros()).build()));
+        assertEquals(functions, SchemaKeyspace.fetchKeyspaces(Collections.singleton(ks)).getNullable(ks).userFunctions);
+    }
+
+    private static UDFunction function(String ks, String name, List<AbstractType<?>> argTypes, AbstractType<?> returnType, String body)
+    {
+        List<ColumnIdentifier> argNames = new ArrayList<>();
+        for (int i = 0; i < argTypes.size(); i++)
+            argNames.add(ColumnIdentifier.getInterned("a" + i, false));
+        return UDFunction.create(new FunctionName(ks, name), argNames, argTypes, returnType, true, "java", body);
     }
 
     @Test(expected = SchemaKeyspace.MissingColumns.class)

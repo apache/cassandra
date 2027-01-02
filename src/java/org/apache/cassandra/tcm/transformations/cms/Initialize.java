@@ -20,19 +20,15 @@ package org.apache.cassandra.tcm.transformations.cms;
 
 import java.io.IOException;
 
-import org.apache.cassandra.auth.AuthKeyspace;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.schema.DistributedSchema;
-import org.apache.cassandra.schema.Keyspaces;
-import org.apache.cassandra.schema.SystemDistributedKeyspace;
 import org.apache.cassandra.tcm.ClusterMetadata;
 import org.apache.cassandra.tcm.Transformation;
 import org.apache.cassandra.tcm.sequences.LockedRanges;
 import org.apache.cassandra.tcm.serialization.AsymmetricMetadataSerializer;
 import org.apache.cassandra.tcm.serialization.Version;
 import org.apache.cassandra.tcm.transformations.ForceSnapshot;
-import org.apache.cassandra.tracing.TraceKeyspace;
 
 public class Initialize extends ForceSnapshot
 {
@@ -71,19 +67,9 @@ public class Initialize extends ForceSnapshot
         ClusterMetadata next = baseState;
         // when upgrading the schema is read from disk and set correctly in baseState, but we still need to
         // make sure that lastModified is bumped, otherwise the keyspace instances are not created
-        DistributedSchema initialSchema = new DistributedSchema(next.schema.getKeyspaces().get(SystemDistributedKeyspace.NAME).isEmpty()
-                                                                ? setUpDistributedSystemKeyspaces(next)
-                                                                : next.schema.getKeyspaces());
+        DistributedSchema initialSchema = new DistributedSchema(next.schema.withDistributedSystemKeyspaces().getKeyspaces());
         ClusterMetadata.Transformer transformer = next.transformer().with(initialSchema);
         return Transformation.success(transformer, LockedRanges.AffectedRanges.EMPTY);
-    }
-
-    public Keyspaces setUpDistributedSystemKeyspaces(ClusterMetadata next)
-    {
-        Keyspaces keyspaces = next.schema.getKeyspaces();
-        return keyspaces.withAddedOrReplaced(Keyspaces.of(TraceKeyspace.metadata(),
-                                                          SystemDistributedKeyspace.metadata(),
-                                                          AuthKeyspace.metadata()));
     }
 
     @Override

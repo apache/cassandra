@@ -72,7 +72,7 @@ public class UDFSchemaLoadTest extends TestBaseImpl
     }
 
     @Test
-    public void testCmsRejectsFunctionItCannotCompile() throws Exception
+    public void testCmsFollowsTheLogWithFunctionItCannotCompile() throws Exception
     {
         assumeSecurityManagerSandbox();
         try (Cluster cluster = init(Cluster.build(2)
@@ -82,17 +82,16 @@ public class UDFSchemaLoadTest extends TestBaseImpl
             // node 1, the CMS, uses the bytecode sandbox and node 2 the Security Manager sandbox
             restartWithBytecodeSandbox(cluster.get(1));
             cluster.schemaChange(withKeyspace("CREATE TABLE %s.t (k int PRIMARY KEY, v double)"));
-            assertThatThrownBy(() -> cluster.coordinator(2).execute(withKeyspace("CREATE FUNCTION %s.f(v double) CALLED ON NULL INPUT " +
-                                                                                 "RETURNS double LANGUAGE java AS '" + BYTECODE_REJECTED_BODY + "'"), ALL))
-            .hasMessageContaining("Java UDF validation failed");
+            // only the node that gets the statement compiles the function to validate it
+            cluster.schemaChange(withKeyspace("CREATE FUNCTION %s.f(v double) CALLED ON NULL INPUT RETURNS double " +
+                                              "LANGUAGE java AS '" + BYTECODE_REJECTED_BODY + "'"), false, cluster.get(2));
             cluster.schemaChange(withKeyspace("CREATE TABLE %s.t2 (k int PRIMARY KEY)"), false, cluster.get(2));
             ClusterUtils.waitForCMSToQuiesce(cluster, cluster.get(1));
 
             for (IInvokableInstance node : cluster)
-            {
                 assertTableExists(node, "t2");
-                assertNoFunction(node, "f");
-            }
+            assertTrue(isBroken(cluster.get(1), "f"));
+            assertFalse(isBroken(cluster.get(2), "f"));
         }
     }
 
