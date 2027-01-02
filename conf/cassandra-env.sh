@@ -199,7 +199,9 @@ fi
 JVM_OPTS="$JVM_OPTS -XX:CompileCommandFile=$CASSANDRA_CONF/hotspot_compiler"
 
 # add the jamm javaagent
-JVM_OPTS="$JVM_OPTS -javaagent:$CASSANDRA_HOME/lib/jamm-0.4.0.jar"
+for jamm_jar in "$CASSANDRA_HOME"/lib/cassandra-jamm-*.jar; do
+    JVM_OPTS="$JVM_OPTS -javaagent:$jamm_jar"
+done
 
 
 if [ "x$CASSANDRA_HEAPDUMP_DIR" = "x" ]; then

@@ -65,7 +65,7 @@ import static org.apache.cassandra.simulator.cluster.ClusterActions.Options.noAc
  *
  -Dstorage-config=$MODULE_DIR$/test/conf
  -Djava.awt.headless=true
- -javaagent:$MODULE_DIR$/lib/jamm-0.4.0.jar
+ -javaagent:$MODULE_DIR$/lib/cassandra-jamm-&lt;version&gt;.jar
  -ea
  -Dcassandra.debugrefcount=true
  -Xss384k
