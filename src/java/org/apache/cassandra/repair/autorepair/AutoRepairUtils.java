@@ -40,6 +40,7 @@ import java.util.stream.Stream;
 import javax.annotation.Nullable;
 
 import com.clearspring.analytics.stream.cardinality.CardinalityMergeException;
+import com.clearspring.analytics.stream.cardinality.ICardinality;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.MoreObjects;
 import com.google.common.collect.Lists;
@@ -57,6 +58,9 @@ import org.apache.cassandra.cql3.statements.ModificationStatement;
 import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.PartitionPosition;
+import org.apache.cassandra.db.lifecycle.SSTableIntervalTree;
+import org.apache.cassandra.db.lifecycle.View;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.marshal.UUIDType;
 import org.apache.cassandra.dht.Range;
@@ -1415,6 +1419,14 @@ public class AutoRepairUtils
     static SizeEstimate getSizesForRangeOfSSTables(RepairType repairType, String keyspace, String table,
                                                    Range<Token> tokenRange, Refs<SSTableReader> refs)
     {
+        return getSizesForRangeOfSSTables(repairType, keyspace, table, tokenRange, refs, new HashMap<>());
+    }
+
+    /** {@code sketches} caches each sstable's key cardinality sketch so it is read from disk once across ranges. */
+    static SizeEstimate getSizesForRangeOfSSTables(RepairType repairType, String keyspace, String table,
+                                                   Range<Token> tokenRange, Iterable<SSTableReader> refs,
+                                                   Map<SSTableReader, ICardinality> sketches)
+    {
         List<Range<Token>> singletonRange = Collections.singletonList(tokenRange);
         PartitionKeyUnion partitionKeys = new PartitionKeyUnion();
         long approxBytesInRange = 0L;
@@ -1426,9 +1438,18 @@ public class AutoRepairUtils
             {
                 if (reader.openReason == SSTableReader.OpenReason.EARLY)
                     continue;
-                CompactionMetadata metadata = (CompactionMetadata) reader.descriptor.getMetadataSerializer().deserialize(reader.descriptor, MetadataType.COMPACTION);
-                if (metadata != null)
-                    partitionKeys.add(metadata.cardinalityEstimator);
+                ICardinality sketch = sketches.get(reader);
+                if (sketch == null)
+                {
+                    CompactionMetadata metadata = (CompactionMetadata) reader.descriptor.getMetadataSerializer().deserialize(reader.descriptor, MetadataType.COMPACTION);
+                    if (metadata != null)
+                    {
+                        sketch = metadata.cardinalityEstimator;
+                        sketches.put(reader, sketch);
+                    }
+                }
+                if (sketch != null)
+                    partitionKeys.add(sketch);
 
                 // use onDiskLength, which is the actual size of the SSTable data file.
                 long sstableSize = reader.onDiskLength();
@@ -1501,10 +1522,17 @@ public class AutoRepairUtils
             String ksTable = getKeyspaceTableName(keyspaceName, tableName);
             ksTablesEstimatedBytes.computeIfAbsent(ksTable, k -> new HashMap<>());
             Map<Range<Token>, SizeEstimate> tokenToSize = ksTablesEstimatedBytes.get(ksTable);
-            for (Range<Token> tokenRange : tokenRanges)
+            // one view snapshot, interval tree and sketch read per sstable for all ranges, not per range
+            try (Refs<SSTableReader> refs = RepairTokenRangeSplitter.getSSTableReaderRefs(repairType, keyspaceName, tableName))
             {
-                SizeEstimate tableAssignments = getRangeSizeEstimate(repairType, keyspaceName, tableName, tokenRange);
-                tokenToSize.put(tokenRange, tableAssignments);
+                SSTableIntervalTree tree = SSTableIntervalTree.buildSSTableIntervalTree(refs);
+                Map<SSTableReader, ICardinality> sketches = new HashMap<>();
+                for (Range<Token> tokenRange : tokenRanges)
+                {
+                    Range<PartitionPosition> r = Range.makeRowRange(tokenRange);
+                    List<SSTableReader> inRange = View.sstablesInBounds(r.left, r.right, tree);
+                    tokenToSize.put(tokenRange, getSizesForRangeOfSSTables(repairType, keyspaceName, tableName, tokenRange, inRange, sketches));
+                }
             }
         }
         return ksTablesEstimatedBytes;

@@ -617,6 +617,27 @@ public class RepairTokenRangeSplitter implements IAutoRepairTokenRangeSplitter
         return refs;
     }
 
+    /** All canonical sstables of the table, minus repaired ones for incremental repair. */
+    static Refs<SSTableReader> getSSTableReaderRefs(AutoRepairConfig.RepairType repairType, String keyspaceName, String tableName)
+    {
+        final ColumnFamilyStore cfs = ColumnFamilyStore.getIfExists(keyspaceName, tableName);
+        if (cfs == null)
+        {
+            logSkippingTable(keyspaceName, tableName);
+            return Refs.ref(Collections.emptyList());
+        }
+
+        Refs<SSTableReader> refs = null;
+        while (refs == null)
+        {
+            List<SSTableReader> sstables = ImmutableList.copyOf(cfs.getTracker().getView().select(SSTableSet.CANONICAL));
+            if (repairType == AutoRepairConfig.RepairType.INCREMENTAL)
+                sstables = sstables.stream().filter((sstable) -> !sstable.isRepaired()).collect(Collectors.toList());
+            refs = Refs.tryRef(sstables);
+        }
+        return refs;
+    }
+
     @Override
     public void setParameter(String key, String value)
     {
