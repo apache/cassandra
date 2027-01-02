@@ -18,9 +18,13 @@
 
 package org.apache.cassandra.security;
 
+import java.io.IOException;
+import java.lang.management.ManagementFactory;
+import java.nio.charset.StandardCharsets;
 import java.security.Provider;
 import java.security.Security;
 import java.util.HashMap;
+import java.util.Locale;
 
 import org.junit.Before;
 import org.junit.BeforeClass;
@@ -31,6 +35,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.ParameterizedClass;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.ConfigurationException;
+import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.FBUtilities;
 import org.mockito.MockedStatic;
 
@@ -38,6 +43,8 @@ import static com.google.common.collect.ImmutableMap.of;
 import static java.lang.String.format;
 import static org.apache.cassandra.config.CassandraRelevantProperties.CRYPTO_PROVIDER_CLASS_NAME;
 import static org.apache.cassandra.config.CassandraRelevantProperties.FAIL_ON_MISSING_CRYPTO_PROVIDER;
+import static org.apache.cassandra.config.CassandraRelevantProperties.OS_ARCH;
+import static org.apache.cassandra.config.CassandraRelevantProperties.OS_NAME;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TEST_SKIP_CRYPTO_PROVIDER_INSTALLATION;
 import static org.apache.cassandra.security.AbstractCryptoProvider.FAIL_ON_MISSING_PROVIDER_KEY;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -204,14 +211,27 @@ public class CryptoProviderTest
         Provider originalProvider = Security.getProviders()[0];
 
         provider.install();
-        assertTrue(provider.isHealthyInstallation());
-        Provider installedProvider = Security.getProviders()[0];
-        assertEquals(installedProvider.getName(), provider.getProviderName());
+        if (isAccpSupportedPlatform())
+        {
+            assertTrue(provider.isHealthyInstallation());
+            Provider installedProvider = Security.getProviders()[0];
+            assertEquals(installedProvider.getName(), provider.getProviderName());
 
-        provider.uninstall();
-        Provider currentProvider = Security.getProviders()[0];
-        assertNotEquals(currentProvider.getName(), installedProvider.getName());
-        assertEquals(originalProvider.getName(), currentProvider.getName());
+            provider.uninstall();
+            Provider currentProvider = Security.getProviders()[0];
+            assertNotEquals(currentProvider.getName(), installedProvider.getName());
+            assertEquals(originalProvider.getName(), currentProvider.getName());
+        }
+        else
+        {
+            assertFalse(provider.isHealthyInstallation());
+            assertEquals(originalProvider.getName(), Security.getProviders()[0].getName());
+            assertNotInstalledDefaultProvider();
+
+            AbstractCryptoProvider strictProvider = new DefaultCryptoProvider(of(FAIL_ON_MISSING_PROVIDER_KEY, "true"));
+            assertThatExceptionOfType(ConfigurationException.class).isThrownBy(strictProvider::install);
+            assertNotInstalledDefaultProvider();
+        }
     }
 
     @Test
@@ -314,6 +334,18 @@ public class CryptoProviderTest
         AbstractCryptoProvider provider = new DefaultCryptoProvider(new HashMap<>());
         provider.install();
 
+        if (!isAccpSupportedPlatform())
+        {
+            assertEquals(originalProvider.getName(), Security.getProviders()[0].getName());
+            assertEquals(originalProvidersCount, Security.getProviders().length);
+
+            provider.install();
+
+            assertEquals(originalProvider.getName(), Security.getProviders()[0].getName());
+            assertEquals(originalProvidersCount, Security.getProviders().length);
+            return;
+        }
+
         assertEquals(provider.getProviderName(), Security.getProviders()[0].getName());
         assertEquals(originalProvidersCount + 1, Security.getProviders().length);
 
@@ -328,6 +360,41 @@ public class CryptoProviderTest
 
         assertEquals(originalProvider.getName(), Security.getProviders()[0].getName());
         assertEquals(originalProvidersCount, Security.getProviders().length);
+    }
+
+    public static boolean isAccpSupportedPlatform()
+    {
+        String osName = OS_NAME.getString("").toLowerCase(Locale.ROOT);
+        String osArch = OS_ARCH.getString("").toLowerCase(Locale.ROOT);
+        boolean isArm = osArch.equals("aarch64") || osArch.equals("arm64");
+        boolean isX86 = osArch.equals("amd64") || osArch.equals("x86_64");
+        if (osName.startsWith("linux") && (isArm || isX86))
+            return isAtLeast(glibcVersion(), "2.34");
+        if (osName.startsWith("mac") && isArm)
+            return isAtLeast(ManagementFactory.getOperatingSystemMXBean().getVersion(), "15.0");
+        return false;
+    }
+
+    private static boolean isAtLeast(String version, String minimum)
+    {
+        return version != null && new CassandraVersion(version).compareTo(new CassandraVersion(minimum)) >= 0;
+    }
+
+    /**
+     * @return the version of glibc, or null on systems with another C library
+     */
+    private static String glibcVersion()
+    {
+        try
+        {
+            Process process = new ProcessBuilder("getconf", "GNU_LIBC_VERSION").start();
+            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+            return output.startsWith("glibc ") ? output.substring("glibc ".length()) : null;
+        }
+        catch (IOException e)
+        {
+            return null;
+        }
     }
 
     @Test
