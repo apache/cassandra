@@ -362,7 +362,8 @@ if [ -f "${build_dir}/deps-resolved" ] ; then
     esac
 fi
 
-docker exec --user root ${container_name} bash -c "\${CASSANDRA_DIR}/.build/docker/_create_user.sh cassandra $(id -u) $(id -g) ${build_caches}" | tee -a ${logfile}
+# CASSANDRA_GITHUB_READONLY_TOKEN is optional. By name only, and not in `docker run`, so that no log or `docker inspect` shows its value
+docker exec ${CASSANDRA_GITHUB_READONLY_TOKEN:+--env CASSANDRA_GITHUB_READONLY_TOKEN} --user root ${container_name} bash -c "\${CASSANDRA_DIR}/.build/docker/_create_user.sh cassandra $(id -u) $(id -g) ${build_caches}" | tee -a ${logfile}
 docker exec --user root ${container_name} update-alternatives --set python /usr/bin/python${python_version} | tee -a ${logfile}
 docker exec --user root ${container_name} update-alternatives --set python3 /usr/bin/python${python_version} | tee -a ${logfile}
 
