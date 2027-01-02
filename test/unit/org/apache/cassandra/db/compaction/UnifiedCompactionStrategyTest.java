@@ -54,6 +54,7 @@ import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.DiskBoundaries;
 import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.db.compaction.unified.Controller;
+import org.apache.cassandra.db.compaction.unified.TimeBucket;
 import org.apache.cassandra.db.compaction.unified.UnifiedCompactionTask;
 import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
 import org.apache.cassandra.db.lifecycle.PartialLifecycleTransaction;
@@ -1481,6 +1482,296 @@ public class UnifiedCompactionStrategyTest
                 }
             }
         }
+    }
+
+    private static final long DAY_MICROS = TimeUnit.DAYS.toMicros(1);
+    // A fixed time, so that the tests below do not depend on the wall clock: 12:00 UTC on day 20000 since the epoch.
+    private static final long NOW_MICROS = 20000 * DAY_MICROS + TimeUnit.HOURS.toMicros(12);
+
+    private Controller mockTimeBucketController(String scalingParameters, long baseSizeBytes)
+    {
+        Controller controller = Mockito.mock(Controller.class);
+        when(controller.getTimeBuckets()).thenReturn(TimeBucket.parse(scalingParameters));
+        when(controller.currentTimeMicros()).thenReturn(NOW_MICROS);
+        when(controller.getSurvivalFactor(anyInt())).thenReturn(1.0);
+        when(controller.getNumShards(anyDouble())).thenReturn(1);
+        when(controller.getBaseSstableSize(anyInt())).thenReturn((double) baseSizeBytes);
+        when(controller.maxConcurrentCompactions()).thenReturn(1000);
+        when(controller.maxThroughput()).thenReturn(Double.MAX_VALUE);
+        when(controller.maxSSTablesToCompact()).thenReturn(1000);
+        when(controller.random()).thenCallRealMethod();
+        return controller;
+    }
+
+    private List<SSTableReader> mockFullRangeSSTables(int count, long bytesOnDisk, long minTimestampMicros)
+    {
+        DecoratedKey first = new BufferDecoratedKey(partitioner.getMinimumToken(), ByteBuffer.allocate(0));
+        DecoratedKey last = new BufferDecoratedKey(partitioner.getMaximumTokenForSplitting(), ByteBuffer.allocate(0));
+        List<SSTableReader> sstables = new ArrayList<>(count);
+        for (int i = 0; i < count; ++i)
+            sstables.add(mockSSTable(bytesOnDisk, minTimestampMicros, first, last));
+        return sstables;
+    }
+
+    private UnifiedCompactionStrategy createStrategy(Controller controller, List<SSTableReader> sstables)
+    {
+        UnifiedCompactionStrategy strategy = new UnifiedCompactionStrategy(cfs, new HashMap<>(), controller);
+        strategy.addSSTables(sstables);
+        dataTracker.addInitialSSTables(sstables);
+        return strategy;
+    }
+
+    @Test
+    public void testTimeBucketLevels()
+    {
+        List<SSTableReader> young = mockFullRangeSSTables(3, ONE_MB, NOW_MICROS - TimeUnit.MINUTES.toMicros(1));
+        List<SSTableReader> middle = mockFullRangeSSTables(2, ONE_MB, NOW_MICROS - TimeUnit.MINUTES.toMicros(30));
+        List<SSTableReader> old = mockFullRangeSSTables(5, ONE_MB, NOW_MICROS - TimeUnit.HOURS.toMicros(2));
+        List<SSTableReader> all = new ArrayList<>();
+        all.addAll(old);
+        all.addAll(young);
+        all.addAll(middle);
+
+        Controller controller = mockTimeBucketController("N until 10m; T4 until 1h; L10", 2 * ONE_MB);
+        UnifiedCompactionStrategy strategy = createStrategy(controller, all);
+
+        // Each time group forms its own levels, with the scaling parameters of its bucket, youngest group first.
+        List<UnifiedCompactionStrategy.Level> levels = strategy.getLevels();
+        assertEquals(3, levels.size());
+        assertLevel(levels.get(0), "N until 10m", 0, 0, young);
+        assertLevel(levels.get(1), "T4 until 1h", 0, 2, middle);
+        assertLevel(levels.get(2), "L10", 0, -8, old);
+        assertEquals(2, levels.get(0).threshold);
+        assertEquals(4, levels.get(1).threshold);
+        assertEquals(2, levels.get(2).threshold);
+
+        // Compactions never mix time groups: the base group is picked first as it has the highest overlap, then the
+        // youngest one; the middle group has fewer sstables than its threshold.
+        UnifiedCompactionStrategy.CompactionPick pick = strategy.getNextCompactionPick(0);
+        assertEquals(new HashSet<>(old), new HashSet<>(pick));
+        strategy.removeSSTables(pick);
+        pick = strategy.getNextCompactionPick(0);
+        assertEquals(new HashSet<>(young), new HashSet<>(pick));
+        strategy.removeSSTables(pick);
+        assertNull(strategy.getNextCompactionPick(0));
+
+        // Once the sstables age, they move to the base group and are compacted together.
+        when(controller.currentTimeMicros()).thenReturn(NOW_MICROS + TimeUnit.HOURS.toMicros(2));
+        pick = strategy.getNextCompactionPick(0);
+        assertEquals(new HashSet<>(middle), new HashSet<>(pick));
+    }
+
+    @Test
+    public void testTimeBucketFanoutUsedForPickSize()
+    {
+        // 5 sstables with W = 0 are too many to compact at once (see selectPickSize), which the pick must determine
+        // using the fanout of the time bucket rather than that of the base scaling parameters.
+        List<SSTableReader> young = mockFullRangeSSTables(5, ONE_MB, NOW_MICROS - TimeUnit.MINUTES.toMicros(1));
+        Controller controller = mockTimeBucketController("N until 1h; L10", 2 * ONE_MB);
+        UnifiedCompactionStrategy strategy = createStrategy(controller, young);
+
+        UnifiedCompactionStrategy.CompactionPick pick = strategy.getNextCompactionPick(0);
+        assertEquals(4, pick.size());
+
+        // In the base group, L10 compacts all of them.
+        when(controller.currentTimeMicros()).thenReturn(NOW_MICROS + TimeUnit.HOURS.toMicros(2));
+        pick = strategy.getNextCompactionPick(0);
+        assertEquals(5, pick.size());
+    }
+
+    @Test
+    public void testTimeGroupTies()
+    {
+        long today = NOW_MICROS - NOW_MICROS % DAY_MICROS;
+        List<SSTableReader> young = mockFullRangeSSTables(2, ONE_MB, NOW_MICROS - TimeUnit.MINUTES.toMicros(1));
+        List<SSTableReader> window = mockFullRangeSSTables(2, ONE_MB, today - 3 * DAY_MICROS);
+        List<SSTableReader> all = new ArrayList<>(young);
+        all.addAll(window);
+
+        // The young group has the same overlap but no pick (T4 needs 4 sstables), so the window is compacted.
+        UnifiedCompactionStrategy strategy = createStrategy(mockTimeBucketController("T4 until 1d; L1000000 every 1d", 2 * ONE_MB), all);
+        assertPick(window, strategy.getNextCompactionPick(0));
+
+        // If both have a pick with the same overlap, the younger group is compacted first.
+        strategy = new UnifiedCompactionStrategy(cfs, new HashMap<>(), mockTimeBucketController("N until 1d; L1000000 every 1d", 2 * ONE_MB));
+        strategy.addSSTables(all);
+        assertPick(young, strategy.getNextCompactionPick(0));
+    }
+
+    @Test
+    public void testTimeBucketBaseDensityIsPerWindow()
+    {
+        long today = NOW_MICROS - NOW_MICROS % DAY_MICROS;
+        List<SSTableReader> windowA = new ArrayList<>();
+        windowA.addAll(mockFullRangeSSTables(1, 100 * ONE_MB, today - 5 * DAY_MICROS + 1));
+        windowA.addAll(mockFullRangeSSTables(1, 300 * ONE_MB, today - 5 * DAY_MICROS + 2));
+        UnifiedCompactionStrategy strategy = createStrategy(mockTimeBucketController("L4 every 1d", ONE_MB), windowA);
+
+        // The base of the window is raised to its smallest sstable, which puts both on level 0.
+        assertPick(windowA, strategy.getNextCompactionPick(0));
+
+        // A small sstable in another window does not lower the base of the first one.
+        List<SSTableReader> windowB = mockFullRangeSSTables(1, ONE_MB, today - 2 * DAY_MICROS + 1);
+        strategy.addSSTables(windowB);
+        dataTracker.addInitialSSTables(windowB);
+        assertPick(windowA, strategy.getNextCompactionPick(0));
+    }
+
+    @Test
+    public void testYoungerGroupsRaiseOnlyOpenWindows()
+    {
+        testYoungerGroupRaisesWindow(1, true); // ends less than a day ago, can still receive sstables from 'until 1d'
+        testYoungerGroupRaisesWindow(10, false);
+    }
+
+    private void testYoungerGroupRaisesWindow(int daysAgo, boolean raised)
+    {
+        long start = NOW_MICROS - NOW_MICROS % DAY_MICROS - daysAgo * DAY_MICROS;
+        List<SSTableReader> window = new ArrayList<>();
+        window.addAll(mockFullRangeSSTables(1, 10 * ONE_MB, start));
+        window.addAll(mockFullRangeSSTables(1, 100 * ONE_MB, start));
+        UnifiedCompactionStrategy strategy = createStrategy(mockTimeBucketController("T4 until 1d; L4 every 1d", ONE_MB), window);
+        // With a base of 10 MiB the sstables are on levels 0 and 1.
+        assertNull(strategy.getNextCompactionPick(0));
+
+        // A base of 30 MiB puts both on level 0.
+        List<SSTableReader> young = mockFullRangeSSTables(1, 30 * ONE_MB, NOW_MICROS - TimeUnit.HOURS.toMicros(1));
+        strategy.addSSTables(young);
+        dataTracker.addInitialSSTables(young);
+        if (raised)
+            assertPick(window, strategy.getNextCompactionPick(0));
+        else
+            assertNull(strategy.getNextCompactionPick(0));
+    }
+
+    @Test
+    public void testTimeBucketBoundaries()
+    {
+        long hour = TimeUnit.HOURS.toMicros(1);
+        List<SSTableReader> future = mockFullRangeSSTables(1, ONE_MB, Long.MAX_VALUE);
+        List<SSTableReader> lastYoung = mockFullRangeSSTables(1, ONE_MB, NOW_MICROS - hour + 1);
+        List<SSTableReader> firstOld = mockFullRangeSSTables(1, ONE_MB, NOW_MICROS - hour);
+        List<SSTableReader> oldest = mockFullRangeSSTables(1, ONE_MB, Long.MIN_VALUE);
+        List<SSTableReader> all = new ArrayList<>();
+        for (List<SSTableReader> sstables : List.of(oldest, firstOld, lastYoung, future))
+            all.addAll(sstables);
+        UnifiedCompactionStrategy strategy = createStrategy(mockTimeBucketController("T4 until 1h; L10 every 1d", 2 * ONE_MB), all);
+
+        List<List<SSTableReader>> groups = strategy.splitForForcedCompaction(new ArrayList<>(all));
+        assertEquals(List.of(List.of(future.get(0), lastYoung.get(0)), firstOld, oldest), groups);
+        assertEquals(3, strategy.getLevels().size());
+
+        // Anticompaction only pairs sstables of the same group.
+        assertEquals(Set.of(Set.of(future.get(0), lastYoung.get(0)), Set.of(firstOld.get(0)), Set.of(oldest.get(0))),
+                     strategy.groupSSTablesForAntiCompaction(all).stream().map(Set::copyOf).collect(Collectors.toSet()));
+    }
+
+    @Test
+    public void testTimeBucketEveryWindows()
+    {
+        long today = NOW_MICROS - NOW_MICROS % DAY_MICROS;
+        List<SSTableReader> young = mockFullRangeSSTables(2, ONE_MB, NOW_MICROS - TimeUnit.MINUTES.toMicros(10));
+        List<SSTableReader> earlierToday = mockFullRangeSSTables(3, ONE_MB, today + TimeUnit.HOURS.toMicros(1));
+        List<SSTableReader> daysAgo = mockFullRangeSSTables(2, ONE_MB, today - 3 * DAY_MICROS + 1);
+        List<SSTableReader> beforeEpoch = mockFullRangeSSTables(1, ONE_MB, -1);
+        List<SSTableReader> all = new ArrayList<>();
+        all.addAll(beforeEpoch);
+        all.addAll(daysAgo);
+        all.addAll(young);
+        all.addAll(earlierToday);
+
+        Controller controller = mockTimeBucketController("T4 until 1h; L10 every 1d", 2 * ONE_MB);
+        UnifiedCompactionStrategy strategy = createStrategy(controller, all);
+
+        // 'every' windows are ordered from the most recent, after the 'until' groups.
+        List<UnifiedCompactionStrategy.Level> levels = strategy.getLevels();
+        assertEquals(4, levels.size());
+        assertLevel(levels.get(0), "T4 until 1h", 0, 2, young);
+        assertLevel(levels.get(1), "L10 every 1d from 2024-10-04T00:00:00Z", 0, -8, earlierToday);
+        assertLevel(levels.get(2), "L10 every 1d from 2024-10-01T00:00:00Z", 0, -8, daysAgo);
+        assertLevel(levels.get(3), "L10 every 1d from 1969-12-31T00:00:00Z", 0, -8, beforeEpoch);
+
+        UnifiedCompactionStrategy.CompactionPick pick = strategy.getNextCompactionPick(0);
+        assertEquals(new HashSet<>(earlierToday), new HashSet<>(pick));
+    }
+
+    private static void assertPick(List<SSTableReader> expected, UnifiedCompactionStrategy.CompactionPick pick)
+    {
+        assertNotNull(pick);
+        assertEquals(new HashSet<>(expected), new HashSet<>(pick));
+    }
+
+    private static void assertLevel(UnifiedCompactionStrategy.Level level, String timeGroup, int index, int scalingParameter, List<SSTableReader> sstables)
+    {
+        assertEquals(level.toString(), index, level.getIndex());
+        assertTrue(level.toString(), level.toString().contains("index: " + timeGroup + '/' + index + ','));
+        assertEquals(level.toString(), scalingParameter, level.scalingParameter);
+        assertEquals(level.toString(), new HashSet<>(sstables), new HashSet<>(level.getSSTables()));
+    }
+
+    @Test
+    public void testTimeBucketBaseDensityAdjustment()
+    {
+        // With a base size of 1 MiB and fanout 2, level 0 is below 2 MiB, level 1 below 4 MiB, level 2 below 8 MiB.
+        List<SSTableReader> old = new ArrayList<>();
+        old.addAll(mockFullRangeSSTables(1, 7 * ONE_MB, NOW_MICROS - 2 * DAY_MICROS));
+        old.addAll(mockFullRangeSSTables(1, 3 * ONE_MB, NOW_MICROS - 3 * DAY_MICROS));
+        Controller controller = mockTimeBucketController("N until 1d; N", ONE_MB);
+        UnifiedCompactionStrategy strategy = createStrategy(controller, old);
+
+        // The base is raised to the smallest old sstable (3 MiB), which still leaves the two on different levels.
+        List<UnifiedCompactionStrategy.Level> levels = strategy.getLevels();
+        assertEquals(2, levels.size());
+        assertEquals(6 * ONE_MB, levels.get(0).max, 1);
+        assertNull(strategy.getNextCompactionPick(0));
+
+        // A large young sstable raises the base of the older group to its size (4 MiB): both old sstables are now on
+        // level 0 and can be compacted, instead of being stranded on separate levels.
+        List<SSTableReader> young = mockFullRangeSSTables(1, 4 * ONE_MB, NOW_MICROS - TimeUnit.HOURS.toMicros(1));
+        strategy.addSSTables(young);
+        dataTracker.addInitialSSTables(young);
+
+        levels = strategy.getLevels();
+        assertEquals(2, levels.size());
+        assertLevel(levels.get(0), "N until 1d", 0, 0, young);
+        assertEquals(8 * ONE_MB, levels.get(0).max, 1);
+        assertLevel(levels.get(1), "N", 0, 0, old);
+        assertEquals(8 * ONE_MB, levels.get(1).max, 1);
+
+        UnifiedCompactionStrategy.CompactionPick pick = strategy.getNextCompactionPick(0);
+        assertEquals(new HashSet<>(old), new HashSet<>(pick));
+    }
+
+    @Test
+    public void testTimeBucketOversizeShardPick()
+    {
+        // F=4 and a factor of 2 give a per-shard threshold of 8, which applies to each time group separately.
+        Controller controller = mockTimeBucketController("T4 until 1d; T4", 90 * ONE_MB);
+        when(controller.getMaxSstablesPerShardFactor()).thenReturn(2.0);
+        List<SSTableReader> young = mockNonOverlappingSSTables(6, 0, 100 * ONE_MB / 6);
+        List<SSTableReader> old = mockNonOverlappingSSTables(8, 0, 100 * ONE_MB / 8);
+        setMinTimestamp(young, NOW_MICROS);
+        setMinTimestamp(old, NOW_MICROS - 2 * DAY_MICROS);
+        List<SSTableReader> all = new ArrayList<>(young);
+        all.addAll(old);
+        UnifiedCompactionStrategy strategy = createStrategy(controller, all);
+
+        // 14 sstables together, but neither group is above the threshold.
+        assertNull(strategy.getNextCompactionPick(0));
+
+        // One more old sstable takes that group over the threshold, and only its sstables are compacted.
+        List<SSTableReader> extra = mockNonOverlappingSSTables(1, 0, 100 * ONE_MB);
+        setMinTimestamp(extra, NOW_MICROS - 2 * DAY_MICROS);
+        strategy.addSSTables(extra);
+        dataTracker.addInitialSSTables(extra);
+        old.addAll(extra);
+        assertPick(old, strategy.getNextCompactionPick(0));
+    }
+
+    private static void setMinTimestamp(List<SSTableReader> sstables, long minTimestampMicros)
+    {
+        for (SSTableReader sstable : sstables)
+            when(sstable.getMinTimestamp()).thenReturn(minTimestampMicros);
     }
 
     @Test

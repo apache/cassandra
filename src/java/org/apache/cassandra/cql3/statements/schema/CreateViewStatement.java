@@ -133,7 +133,7 @@ public final class CreateViewStatement extends AlterSchemaStatement
     @Override
     public boolean compatibleWith(ClusterMetadata metadata)
     {
-        return metadata.directory.commonSerializationVersion.isAtLeast(Version.V0);
+        return metadata.directory.commonSerializationVersion.isAtLeast(Version.V0) && attrs.compatibleWith(metadata, true);
     }
 
     @Override

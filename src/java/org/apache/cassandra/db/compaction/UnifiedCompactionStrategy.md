@@ -383,6 +383,22 @@ compaction thread count by default. Using a jobs of 0 will let the compaction us
 as quickly as possible, but this will prevent other compaction operations from running until it completes and thus
 should be used with caution, only while the database is known to not receive any writes.
 
+## Time-driven levels
+
+The `scaling_parameters` option can split sstables into time groups by their minimum timestamp, e.g.
+`T4 until 1d; L1000000 every 1d`. Each `until` segment is a group of the sstables younger than its duration. Older
+sstables form one group, or one group per epoch-aligned UTC window if the last segment ends in `every <duration>`.
+Each group has its own levels and scaling parameters, and only user-defined compactions mix groups. Among levels with
+the same overlap, the youngest group is compacted first. The syntax and examples are in the UCS page of the user
+documentation.
+
+The groups are recalculated whenever UCS looks for compactions. To stop an unusually small sstable from being stranded
+on a low level, the base density of each group is the maximum of:
+1. the configured base sstable size divided by the local token space coverage,
+2. the density of the smallest sstable in the group,
+3. if the group can still receive sstables from younger `until` groups, the density of the largest sstable in them, so
+   that arriving sstables start at level 0. Windows that closed longer ago than the last `until` duration are excluded.
+
 ## Differences with STCS and LCS
 
 Note that there are some differences between the tiered flavors of UCS (UCS-tiered) and STCS, and between the leveled
@@ -453,7 +469,8 @@ UCS accepts these compaction strategy parameters:
   N is the middle ground that has the features of levelled (one sstable run per level) as well as tiered (one
   compaction to be promoted to the next level) and a fan factor of 2. This can also be specified as T2 or L2.  
   The default value is T4, matching the default STCS behaviour with threshold 4. To select an equivalent of LCS
-  with its default fan factor 10, use L10.
+  with its default fan factor 10, use L10.  
+  Segments with `until <duration>` or `every <duration>` configure [time-driven levels](#time-driven-levels).
 * **target_sstable_size**. The target sstable size $t$, specified as a human-friendly size in bytes (e.g. 100 MiB =
   $100\cdot 2^{20}$ B or (10 MB = 10,000,000 B)). The strategy will split data in shards that aim to produce sstables
   of size between $t / \sqrt 2$ and $t \cdot \sqrt 2$.  

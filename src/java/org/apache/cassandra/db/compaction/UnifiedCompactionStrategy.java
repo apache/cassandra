@@ -18,15 +18,22 @@
 
 package org.apache.cassandra.db.compaction;
 
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.IntUnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
@@ -45,6 +52,7 @@ import org.apache.cassandra.db.commitlog.CommitLogPosition;
 import org.apache.cassandra.db.commitlog.IntervalSet;
 import org.apache.cassandra.db.compaction.unified.Controller;
 import org.apache.cassandra.db.compaction.unified.ShardedMultiWriter;
+import org.apache.cassandra.db.compaction.unified.TimeBucket;
 import org.apache.cassandra.db.compaction.unified.UnifiedCompactionTask;
 import org.apache.cassandra.db.lifecycle.CompositeLifecycleTransaction;
 import org.apache.cassandra.db.lifecycle.ILifecycleTransaction;
@@ -180,13 +188,17 @@ public class UnifiedCompactionStrategy extends AbstractCompactionStrategy
             // compaction should combine non-overlapping sets if they are split on a boundary that is no longer
             // in effect.
             final ShardManager shardManager = getShardManager();
-            List<Set<SSTableReader>> groups =
-                    shardManager.splitSSTablesInShards(sstables,
-                            controller.getNumShards(shardManager.calculateCombinedDensity(sstables)),
-                            (sstableShard, shardRange) -> Sets.newHashSet(sstableShard));
+            List<Set<SSTableReader>> groups = new ArrayList<>();
+            for (TimeGroup timeGroup : splitIntoTimeGroups(sstables))
+            {
+                List<Set<SSTableReader>> shards =
+                        shardManager.splitSSTablesInShards(timeGroup.sstables,
+                                controller.getNumShards(shardManager.calculateCombinedDensity(timeGroup.sstables)),
+                                (sstableShard, shardRange) -> Sets.newHashSet(sstableShard));
 
-            // Now combine all of these groups that share an sstable so that we have valid independent transactions.
-            groups = combineSetsWithCommonElement(groups);
+                // Now combine all of these shards that share an sstable so that we have valid independent transactions.
+                groups.addAll(combineSetsWithCommonElement(shards));
+            }
 
             for (Collection<SSTableReader> set : groups)
             {
@@ -465,9 +477,9 @@ public class UnifiedCompactionStrategy extends AbstractCompactionStrategy
     private CompactionPick chooseCompactionPick(List<SSTableReader> suitable, SelectionContext context)
     {
         // Select the level with the highest overlap; when multiple levels have the same overlap, prefer the lower one
-        // (i.e. reduction of RA for bigger token coverage). Levels without a pick are skipped: an oversize shard
-        // pick has an overlap below the threshold, and a later level with a higher overlap but no pick would
-        // otherwise replace it with null.
+        // (i.e. reduction of RA for bigger token coverage), from the youngest time group. Levels without a pick are
+        // skipped: an oversize shard pick has an overlap below the threshold, and a later level with a higher overlap
+        // but no pick would otherwise replace it with null.
         int maxOverlap = -1;
         CompactionPick selected = null;
         for (Level level : formLevels(suitable))
@@ -587,12 +599,45 @@ public class UnifiedCompactionStrategy extends AbstractCompactionStrategy
     private List<Level> formLevels(List<SSTableReader> suitable)
     {
         maybeUpdateShardManager();
-        List<Level> levels = new ArrayList<>(MAX_LEVELS);
-        suitable.sort(shardManager::compareByDensity);
+        List<TimeBucket> timeBuckets = controller.getTimeBuckets();
+        if (timeBuckets.isEmpty())
+        {
+            suitable.sort(shardManager::compareByDensity);
+            return formLevels(suitable, null, controller.getBaseSstableSize(controller.getFanout(0)) / shardManager.localSpaceCoverage());
+        }
 
-        double maxDensity = controller.getMaxLevelDensity(0, controller.getBaseSstableSize(controller.getFanout(0)) / shardManager.localSpaceCoverage());
+        // Sstables in the 'until' buckets are newer than this, so windows that end before it can't receive them.
+        long untilEndMicros = controller.currentTimeMicros();
+        if (timeBuckets.size() > 1)
+            untilEndMicros -= timeBuckets.get(timeBuckets.size() - 2).durationMicros;
+
+        List<Level> levels = new ArrayList<>(MAX_LEVELS);
+        double youngerMaxDensity = 0;
+        for (TimeGroup group : splitIntoTimeGroups(suitable))
+        {
+            // Raise the base density to the smallest sstable of the group, so that its levels do not shift down when
+            // larger ones move in, and to the largest sstable that can still move in, so that it starts at level 0.
+            TimeBucket bucket = group.timeBucket;
+            group.sstables.sort(shardManager::compareByDensity);
+            double baseSize = controller.getBaseSstableSize(fanoutFromScalingParameter(bucket.getScalingParameter(0)));
+            double baseDensity = Math.max(baseSize / shardManager.localSpaceCoverage(), getDensity(group.sstables.get(0)));
+            if (group.windowIndex >= bucket.windowIndex(untilEndMicros)) // always true if the group is not a window
+                baseDensity = Math.max(baseDensity, youngerMaxDensity);
+            if (bucket.mode == TimeBucket.Mode.UNTIL)
+                youngerMaxDensity = Math.max(youngerMaxDensity, getDensity(Iterables.getLast(group.sstables)));
+            levels.addAll(formLevels(group.sstables, group, baseDensity));
+        }
+        return levels;
+    }
+
+    /**
+     * @param suitable the sstables of the time group, sorted by density
+     */
+    private List<Level> formLevels(List<SSTableReader> suitable, @Nullable TimeGroup timeGroup, double baseDensity)
+    {
+        List<Level> levels = new ArrayList<>(MAX_LEVELS);
         int index = 0;
-        Level level = new Level(controller, index, 0, maxDensity);
+        Level level = new Level(controller, timeGroup, index, 0, baseDensity);
         for (SSTableReader candidate : suitable)
         {
             final double density = getDensity(candidate);
@@ -607,10 +652,7 @@ public class UnifiedCompactionStrategy extends AbstractCompactionStrategy
 
             while (true)
             {
-                ++index;
-                double minDensity = maxDensity;
-                maxDensity = controller.getMaxLevelDensity(index, minDensity);
-                level = new Level(controller, index, minDensity, maxDensity);
+                level = new Level(controller, timeGroup, ++index, level.max, level.max);
                 if (density < level.max)
                 {
                     level.add(candidate);
@@ -630,6 +672,77 @@ public class UnifiedCompactionStrategy extends AbstractCompactionStrategy
         }
 
         return levels;
+    }
+
+    /**
+     * Splits the sstables by time bucket and window, from the youngest to the oldest. SSTables of different groups are
+     * only compacted together by user-defined compactions. Without time buckets, there is a single group.
+     */
+    private List<TimeGroup> splitIntoTimeGroups(List<SSTableReader> sstables)
+    {
+        List<TimeBucket> timeBuckets = controller.getTimeBuckets();
+        if (timeBuckets.isEmpty())
+            return List.of(new TimeGroup(null, 0, sstables));
+
+        long nowMicros = controller.currentTimeMicros();
+        List<TimeGroup> groups = new ArrayList<>();
+        TimeGroup group = null;
+        int i = 0;
+        sstables.sort(Comparator.comparingLong(SSTableReader::getMinTimestamp).reversed());
+        for (SSTableReader sstable : sstables)
+        {
+            long timestamp = sstable.getMinTimestamp();
+            // The last bucket is never an 'until' one. This form of the comparison can't overflow.
+            while (timeBuckets.get(i).mode == TimeBucket.Mode.UNTIL && timestamp <= nowMicros - timeBuckets.get(i).durationMicros)
+                ++i;
+            TimeBucket bucket = timeBuckets.get(i);
+            long windowIndex = bucket.windowIndex(timestamp);
+            if (group == null || group.timeBucket != bucket || group.windowIndex != windowIndex)
+            {
+                group = new TimeGroup(bucket, windowIndex, new ArrayList<>());
+                groups.add(group);
+            }
+            group.sstables.add(sstable);
+        }
+        return groups;
+    }
+
+    @Override
+    public List<List<SSTableReader>> splitForForcedCompaction(List<SSTableReader> sstables)
+    {
+        return splitIntoTimeGroups(sstables).stream().map(group -> group.sstables).collect(Collectors.toList());
+    }
+
+    @Override
+    public Collection<Collection<SSTableReader>> groupSSTablesForAntiCompaction(Collection<SSTableReader> sstablesToGroup)
+    {
+        Collection<Collection<SSTableReader>> groups = new ArrayList<>();
+        for (TimeGroup timeGroup : splitIntoTimeGroups(new ArrayList<>(sstablesToGroup)))
+            groups.addAll(super.groupSSTablesForAntiCompaction(timeGroup.sstables));
+        return groups;
+    }
+
+    private static class TimeGroup
+    {
+        @Nullable
+        final TimeBucket timeBucket; // null if time buckets are not used
+        final long windowIndex;
+        final List<SSTableReader> sstables;
+
+        TimeGroup(@Nullable TimeBucket timeBucket, long windowIndex, List<SSTableReader> sstables)
+        {
+            this.timeBucket = timeBucket;
+            this.windowIndex = windowIndex;
+            this.sstables = sstables;
+        }
+
+        @Override
+        public String toString()
+        {
+            return timeBucket.mode == TimeBucket.Mode.EVERY
+                   ? timeBucket + " from " + Instant.EPOCH.plus(windowIndex * timeBucket.durationMicros, ChronoUnit.MICROS)
+                   : timeBucket.toString();
+        }
     }
 
     List<SSTableReader> getSuitableSSTables()
@@ -680,19 +793,25 @@ public class UnifiedCompactionStrategy extends AbstractCompactionStrategy
         final int threshold; // number of SSTables that trigger a compaction
         final double min; // min density of sstables for this level
         final double max; // max density of sstables for this level
+        @Nullable
+        final TimeGroup timeGroup; // null if time buckets are not used
+        final IntUnaryOperator scaling; // scaling parameter for each level index of the time group
         int maxOverlap = -1; // maximum number of overlapping sstables, i.e. maximum number of sstables that need
                              // to be queried on this level for any given key
 
-        Level(Controller controller, int index, double minSize, double maxSize)
+        Level(Controller controller, @Nullable TimeGroup timeGroup, int index, double minSize, double baseSize)
         {
             this.index = index;
             this.survivalFactor = controller.getSurvivalFactor(index);
-            this.scalingParameter = controller.getScalingParameter(index);
-            this.fanout = controller.getFanout(index);
-            this.threshold = controller.getThreshold(index);
-            this.sstables = new ArrayList<>(threshold);
+            this.timeGroup = timeGroup;
+            this.scaling = timeGroup == null ? controller::getScalingParameter : timeGroup.timeBucket::getScalingParameter;
+            this.scalingParameter = scaling.applyAsInt(index);
+            this.fanout = fanoutFromScalingParameter(scalingParameter);
+            this.threshold = thresholdFromScalingParameter(scalingParameter);
+            this.sstables = new ArrayList<>();
             this.min = minSize;
-            this.max = maxSize;
+            this.max = timeGroup == null ? controller.getMaxLevelDensity(index, baseSize)
+                                         : Math.floor(baseSize * fanout * survivalFactor);
         }
 
         public Collection<SSTableReader> getSSTables()
@@ -703,6 +822,11 @@ public class UnifiedCompactionStrategy extends AbstractCompactionStrategy
         public int getIndex()
         {
             return index;
+        }
+
+        private String name()
+        {
+            return timeGroup == null ? Integer.toString(index) : timeGroup + "/" + index;
         }
 
         void add(SSTableReader sstable)
@@ -731,7 +855,7 @@ public class UnifiedCompactionStrategy extends AbstractCompactionStrategy
             {
                 if (logger.isDebugEnabled())
                     logger.debug("Level {} sstables {} max overlap {} buckets with compactions {} tasks {}",
-                                 index, sstables.size(), maxOverlap, 0, 0);
+                                 name(), sstables.size(), maxOverlap, 0, 0);
                 // Nothing crosses the threshold in this level. Check if some shard has too many sstables instead.
                 return getOversizeShardPick(context);
             }
@@ -757,7 +881,7 @@ public class UnifiedCompactionStrategy extends AbstractCompactionStrategy
 
             if (logger.isDebugEnabled())
                 logger.debug("Level {} sstables {} max overlap {} buckets with compactions {} tasks {}",
-                             index, sstables.size(), maxOverlap, buckets.size(), estimatedRemainingTasks);
+                             name(), sstables.size(), maxOverlap, buckets.size(), estimatedRemainingTasks);
 
             CompactionPick selected = selectedBucket.constructPick(controller);
             logger.trace("Returning compaction pick with selected compaction {}", selected);
@@ -851,7 +975,7 @@ public class UnifiedCompactionStrategy extends AbstractCompactionStrategy
 
             if (logger.isDebugEnabled())
                 logger.debug("Level {} sstables {} has a shard with more than {} sstables, compacting {} sstables",
-                             index, sstables.size(), shardThreshold, selected.size());
+                             name(), sstables.size(), shardThreshold, selected.size());
             return new CompactionPick(index, maxOverlap, selected);
         }
 
@@ -865,11 +989,11 @@ public class UnifiedCompactionStrategy extends AbstractCompactionStrategy
         @Override
         public String toString()
         {
-            return String.format("W: %d, T: %d, F: %d, index: %d, min: %s, max %s, %d sstables, overlap %s",
+            return String.format("W: %d, T: %d, F: %d, index: %s, min: %s, max %s, %d sstables, overlap %s",
                                  scalingParameter,
                                  threshold,
                                  fanout,
-                                 index,
+                                 name(),
                                  densityAsString(min),
                                  densityAsString(max),
                                  sstables.size(),
@@ -952,7 +1076,7 @@ public class UnifiedCompactionStrategy extends AbstractCompactionStrategy
                  */
                 return new CompactionPick(index, count, allSSTablesSorted);
             }
-            else if (count <= fanout * controller.getFanout(index + 1) || maxSSTablesToCompact == fanout)
+            else if (count <= fanout * fanoutFromScalingParameter(level.scaling.applyAsInt(index + 1)) || maxSSTablesToCompact == fanout)
             {
                 // Compaction is a bit late, but not enough to jump levels via layout compactions. We need a special
                 // case to cap compaction pick at maxSSTablesToCompact.
@@ -972,12 +1096,12 @@ public class UnifiedCompactionStrategy extends AbstractCompactionStrategy
                 // - for levelled compaction (w < 0), compact all that would reach a level.
                 //   for w=-2 and 55, this means pick a compaction of 48 (on the next calls, given no new files, one of
                 //   4, and one of 3 sstables).
-                int pickSize = selectPickSize(controller, maxSSTablesToCompact);
+                int pickSize = selectPickSize(maxSSTablesToCompact);
                 return new CompactionPick(index, pickSize, pullOldestSSTables(pickSize));
             }
         }
 
-        private int selectPickSize(Controller controller, int maxSSTablesToCompact)
+        private int selectPickSize(int maxSSTablesToCompact)
         {
             int pickSize;
             int fanout = level.fanout;
@@ -987,7 +1111,7 @@ public class UnifiedCompactionStrategy extends AbstractCompactionStrategy
             do
             {
                 pickSize = nextStep;
-                fanout = controller.getFanout(++index);
+                fanout = fanoutFromScalingParameter(level.scaling.applyAsInt(++index));
                 nextStep *= fanout;
             }
             while (nextStep <= limit);

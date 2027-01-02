@@ -25,6 +25,8 @@ import com.google.common.collect.Sets;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.statements.PropertyDefinitions;
+import org.apache.cassandra.db.compaction.unified.Controller;
+import org.apache.cassandra.db.compaction.unified.TimeBucket;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.SyntaxException;
 import org.apache.cassandra.schema.AutoRepairParams;
@@ -42,6 +44,8 @@ import org.apache.cassandra.service.consensus.TransactionalMode;
 import org.apache.cassandra.service.consensus.migration.TransactionalMigrationFromMode;
 import org.apache.cassandra.service.reads.SpeculativeRetryPolicy;
 import org.apache.cassandra.service.reads.repair.ReadRepairStrategy;
+import org.apache.cassandra.tcm.ClusterMetadata;
+import org.apache.cassandra.utils.CassandraVersion;
 
 import static java.lang.String.format;
 import static org.apache.cassandra.schema.TableParams.Option.ADDITIONAL_WRITE_POLICY;
@@ -83,6 +87,21 @@ public final class TableAttributes extends PropertyDefinitions
     {
         validate(validKeywords, obsoleteKeywords);
         build(TableParams.builder()).validate();
+    }
+
+    /**
+     * Nodes older than 7.0 cannot parse the time-driven levels of the Unified Compaction Strategy.
+     *
+     * @param useDefaults whether the statement uses the default compaction parameters if it does not specify any
+     */
+    boolean compatibleWith(ClusterMetadata metadata, boolean useDefaults)
+    {
+        Map<String, String> compaction = hasOption(COMPACTION) ? getMap(COMPACTION)
+                                                               : useDefaults ? CompactionParams.DEFAULT.options() : Map.of();
+        String scaling = compaction.get(Controller.SCALING_PARAMETERS_OPTION);
+        return scaling == null
+               || metadata.directory.clusterMinVersion.cassandraVersion.compareTo(CassandraVersion.CASSANDRA_7_0) >= 0
+               || TimeBucket.parse(scaling).isEmpty();
     }
 
     TableParams asNewTableParams(String keyspaceName)

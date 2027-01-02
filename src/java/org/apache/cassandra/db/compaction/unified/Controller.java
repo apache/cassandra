@@ -20,10 +20,13 @@ package org.apache.cassandra.db.compaction.unified;
 
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+
+import com.google.common.collect.Iterables;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -34,6 +37,7 @@ import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.compaction.CompactionManager;
 import org.apache.cassandra.db.compaction.UnifiedCompactionStrategy;
 import org.apache.cassandra.exceptions.ConfigurationException;
+import org.apache.cassandra.utils.Clock;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.MonotonicClock;
 import org.apache.cassandra.utils.Overlaps;
@@ -49,6 +53,7 @@ public class Controller
     /**
      * The scaling parameters W, one per bucket index and separated by a comma.
      * Higher indexes will use the value of the last index with a W specified.
+     * Can also define time-driven levels, see {@link TimeBucket}.
      */
     public final static String SCALING_PARAMETERS_OPTION = "scaling_parameters";
     private final static String DEFAULT_SCALING_PARAMETERS =
@@ -173,6 +178,7 @@ public class Controller
     protected final ColumnFamilyStore cfs;
     protected final MonotonicClock clock;
     private final int[] scalingParameters;
+    private final List<TimeBucket> timeBuckets;
     protected final double[] survivalFactors;
     protected volatile long minSSTableSize;
     protected final long flushSizeOverride;
@@ -199,6 +205,7 @@ public class Controller
     Controller(ColumnFamilyStore cfs,
                MonotonicClock clock,
                int[] scalingParameters,
+               List<TimeBucket> timeBuckets,
                double[] survivalFactors,
                long minSSTableSize,
                long flushSizeOverride,
@@ -215,6 +222,7 @@ public class Controller
         this.cfs = cfs;
         this.clock = clock;
         this.scalingParameters = scalingParameters;
+        this.timeBuckets = timeBuckets;
         this.survivalFactors = survivalFactors;
         this.minSSTableSize = minSSTableSize;
         this.flushSizeOverride = flushSizeOverride;
@@ -257,10 +265,19 @@ public class Controller
     @Override
     public String toString()
     {
-        return String.format("Controller, m: %s, o: %s, Ws: %s",
+        return String.format("Controller, m: %s, o: %s, Ws: %s%s",
                              FBUtilities.prettyPrintBinary(targetSSTableSize, "B", ""),
                              Arrays.toString(survivalFactors),
-                             printScalingParameters(scalingParameters));
+                             printScalingParameters(scalingParameters),
+                             timeBuckets.isEmpty() ? "" : ", time buckets: " + timeBuckets);
+    }
+
+    /**
+     * @return the time buckets from the youngest to the oldest, empty if time-driven levels are not used
+     */
+    public List<TimeBucket> getTimeBuckets()
+    {
+        return timeBuckets;
     }
 
     public int getFanout(int index) {
@@ -445,7 +462,10 @@ public class Controller
 
     public static Controller fromOptions(ColumnFamilyStore cfs, Map<String, String> options)
     {
-        int[] Ws = parseScalingParameters(options.getOrDefault(SCALING_PARAMETERS_OPTION, DEFAULT_SCALING_PARAMETERS));
+        String scalingParameters = options.getOrDefault(SCALING_PARAMETERS_OPTION, DEFAULT_SCALING_PARAMETERS);
+        List<TimeBucket> timeBuckets = TimeBucket.parse(scalingParameters);
+        int[] Ws = timeBuckets.isEmpty() ? parseScalingParameters(scalingParameters)
+                                         : Iterables.getLast(timeBuckets).scalingParameters;
 
         long flushSizeOverride = FBUtilities.parseHumanReadableBytes(options.getOrDefault(FLUSH_SIZE_OVERRIDE_OPTION,
                                                                                           "0MiB"));
@@ -495,6 +515,7 @@ public class Controller
         return new Controller(cfs,
                               MonotonicClock.Global.preciseTime,
                               Ws,
+                              timeBuckets,
                               DEFAULT_SURVIVAL_FACTORS,
                               minSSTableSize,
                               flushSizeOverride,
@@ -515,7 +536,7 @@ public class Controller
         String s;
 
         s = options.remove(SCALING_PARAMETERS_OPTION);
-        if (s != null)
+        if (s != null && TimeBucket.parse(s).isEmpty())
             parseScalingParameters(s);
 
         s = options.remove(BASE_SHARD_COUNT_OPTION);
@@ -783,6 +804,14 @@ public class Controller
     public Random random()
     {
         return ThreadLocalRandom.current();
+    }
+
+    /**
+     * The current time, used to assign sstables to time buckets.
+     */
+    public long currentTimeMicros()
+    {
+        return Clock.Global.currentTimeMicros();
     }
 
     /**

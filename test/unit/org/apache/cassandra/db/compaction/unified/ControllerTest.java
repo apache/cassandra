@@ -710,4 +710,18 @@ public class ControllerTest
         .isThrownBy(() -> Controller.validateOptions(options))
         .withMessageContaining(format("Invalid configuration, %s (%s) should be less than 70%% of the targetSSTableSize (%s)", Controller.MIN_SSTABLE_SIZE_OPTION, FBUtilities.prettyPrintMemory(limit + 1), FBUtilities.prettyPrintMemory(Controller.MIN_TARGET_SSTABLE_SIZE * 2)));
     }
+
+    @Test
+    public void testTimeBuckets()
+    {
+        Map<String, String> options = new HashMap<>();
+        options.put(Controller.SCALING_PARAMETERS_OPTION, "T6, N until 1d; L10 every 2w");
+        Controller controller = testFromOptions(options);
+        assertEquals("[T6, N until 1d, L10 every 2w]", controller.getTimeBuckets().toString());
+        assertEquals(-8, controller.getScalingParameter(0)); // the last segment also gives the controller's own parameters
+        assertTrue(Controller.validateOptions(options).isEmpty());
+
+        options.put(Controller.SCALING_PARAMETERS_OPTION, "T4 until 1d");
+        assertThatExceptionOfType(ConfigurationException.class).isThrownBy(() -> Controller.validateOptions(options));
+    }
 }
