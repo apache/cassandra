@@ -26,6 +26,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import java.util.function.BiPredicate;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -137,6 +138,7 @@ public class OverlapsTest
 
         List<String> result = mapOverlapSetsToStrings(overlaps);
         assertEquals(subsumed, result);
+        assertMaxOverlap(4, false, input);
     }
 
     private static List<String> mapOverlapSetsToStrings(List<Set<Interval<Integer, String>>> overlaps)
@@ -178,6 +180,7 @@ public class OverlapsTest
                                           Comparator.comparingInt(x -> x.max));
             List<String> result = mapOverlapSetsToStrings(overlaps);
             assertEquals("Input " + Arrays.asList(input), expected, result);
+            assertMaxOverlap(overlaps.stream().mapToInt(Set::size).max().getAsInt(), endInclusive, input);
         }
     }
 
@@ -236,6 +239,37 @@ public class OverlapsTest
         return as;
     }
 
+    @SafeVarargs
+    private static void assertMaxOverlap(int expected, boolean endInclusive, Interval<Integer, String>... input)
+    {
+        List<Interval<Integer, String>> items = new ArrayList<>(Arrays.asList(input));
+        BiPredicate<Interval<Integer, String>, Interval<Integer, String>> startsAfter =
+        endInclusive ? (x, y) -> x.min > y.max : (x, y) -> x.min >= y.max;
+        int actual = Overlaps.maxOverlap(items, startsAfter, Comparator.comparingInt(x -> x.min), Comparator.comparingInt(x -> x.max));
+        assertEquals("maxOverlap " + Arrays.asList(input), expected, actual);
+    }
+
+    @Test
+    public void testMaxOverlapEdgeCases()
+    {
+        // empty
+        assertMaxOverlap(0, true);
+        // single
+        assertMaxOverlap(1, true, Interval.create(0, 5, "A"));
+        // disjoint
+        assertMaxOverlap(1, true, Interval.create(0, 1, "A"), Interval.create(2, 3, "B"), Interval.create(4, 5, "C"));
+        // touching: both include the shared endpoint, so they overlap
+        assertMaxOverlap(2, true, Interval.create(0, 2, "A"), Interval.create(2, 4, "B"));
+        // nested
+        assertMaxOverlap(3, true, Interval.create(0, 10, "A"), Interval.create(1, 9, "B"), Interval.create(2, 8, "C"));
+        // identical
+        assertMaxOverlap(3, true, Interval.create(0, 5, "A"), Interval.create(0, 5, "B"), Interval.create(0, 5, "C"));
+        // chain: each overlaps only its neighbours
+        assertMaxOverlap(2, true, Interval.create(0, 3, "A"), Interval.create(2, 5, "B"),
+                                  Interval.create(4, 7, "C"), Interval.create(6, 9, "D"));
+        // order-independent: same intervals given in reverse start order
+        assertMaxOverlap(3, true, Interval.create(2, 8, "C"), Interval.create(1, 9, "B"), Interval.create(0, 10, "A"));
+    }
 
     @Test
     public void testAssignOverlapsIntoBuckets()
@@ -325,6 +359,7 @@ public class OverlapsTest
                                                                                           Comparator.comparingInt(x -> x.max));
             String[] overlapSets = mapOverlapSetsToStrings(overlaps).toArray(new String[0]);
             int maxOverlap = Arrays.stream(overlapSets).mapToInt(String::length).max().getAsInt();
+            assertMaxOverlap(maxOverlap, false, input);
             for (int limit = 1; limit <= maxOverlap + 1; ++limit)
             {
                 String pulled = pullLast(limit, overlapSets);
